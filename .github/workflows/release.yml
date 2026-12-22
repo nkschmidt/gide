@@ -119,6 +119,10 @@ jobs:
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: '24'
+      - name: Validate publication version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node -e "if(process.env.RELEASE_TAG!=='v'+require('./applications/electron/package.json').version)throw Error('Release tag must match the application version');"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: release-*

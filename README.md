@@ -147,7 +147,7 @@ yarn --cwd applications/electron package:windows   # Windows x64
 
 Packaging builds both desktop and headless profiles and includes their native dependencies. If your Node installation omits its distribution license, set `GIDE_NODE_LICENSE` to the official matching Node `LICENSE` file before packaging.
 
-[Release automation](.github/workflows/release.yml) builds on native GitHub runners, runs standalone startup checks, and publishes versioned assets and checksums. See [packaging documentation](packaging/README.md) for Linux/NixOS details.
+[Release automation](.github/workflows/release.yml) builds on native GitHub runners, runs standalone startup checks, and publishes versioned assets and checksums. See [release operations](packaging/release/README.md) and [packaging documentation](packaging/README.md) for Linux/NixOS details.
 
 ### Run the checks
 
