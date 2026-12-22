@@ -20,9 +20,9 @@ test('bad checksums never become usable; retry repairs the file and preferences 
  await service.onStop();const next=new SpeechModels(root,catalog,async()=>{throw Error('must use cache');});next.onStart();const state=await settled(next);assert.equal(state.state,'ready');assert.equal(state.language,'auto');assert.equal(state.model,'base');await next.onStop();
  }finally{await service.onStop();await fs.rm(root,{recursive:true,force:true});}
 });
-test('changing model cancels the previous download; stale setup cannot replace the selected status',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-speech-switch-'));let aborted=false;
- const service=new SpeechModels(root,catalog,async(url,options)=>{if(String(url).includes('/tiny/'))return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{aborted=true;reject(new Error('aborted'));},{once:true}));return new Response(payload);});
- try{service.onStart();await new Promise(r=>setTimeout(r,20));await service.save({model:'base',language:'auto'});const state=await settled(service);assert.equal(state.state,'ready');assert.equal(state.model,'base');assert.equal(aborted,true);
+test('changing model cancels the previous download; stale setup cannot replace the selected status',{timeout:10000},async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-speech-switch-'));let aborted=false;let signalStarted;const started=new Promise(resolve=>{signalStarted=resolve;});
+ const service=new SpeechModels(root,catalog,async(url,options)=>{if(String(url).includes('/tiny/'))return new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>{aborted=true;reject(new Error('aborted'));},{once:true});signalStarted();});return new Response(payload);});
+ try{service.onStart();await started;await service.save({model:'base',language:'auto'});const state=await settled(service);assert.equal(state.state,'ready');assert.equal(state.model,'base');assert.equal(aborted,true);
  }finally{await service.onStop();await fs.rm(root,{recursive:true,force:true});}
 });
