@@ -11,15 +11,15 @@ on:
       targets:
         description: Native build matrix JSON; use a subset to retry selected platforms
         default: '[{"name":"macos-arm64","os":"macos-26"},{"name":"macos-x64","os":"macos-15-intel"},{"name":"linux-x64","os":"ubuntu-22.04"},{"name":"windows-x64","os":"windows-2022"}]'
+      reuse_runs:
+        description: JSON array of earlier run IDs containing already verified platform artifacts
+        default: '[]'
       publish:
         description: Publish verified packages to GitHub Releases
         type: boolean
         default: false
 permissions:
   contents: read
-concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
 jobs:
   package:
     name: ${{ matrix.name }}
@@ -102,6 +102,9 @@ jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/') || inputs.publish
     needs: package
+    concurrency:
+      group: publish-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -115,6 +118,12 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: release-assets
+      - name: Reuse verified platform artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REUSE_RUNS: ${{ inputs.reuse_runs || '[]' }}
+        run: |
+          node -e 'const {spawnSync}=require("node:child_process");const runs=JSON.parse(process.env.REUSE_RUNS);if(!Array.isArray(runs)||runs.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error("Invalid run IDs");for(const run of runs){const r=spawnSync("gh",["run","download",String(run),"--pattern","release-*","--dir","release-assets"],{stdio:"inherit"});if(r.error)throw r.error;}'
       - name: Merge previously verified packages from this release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
