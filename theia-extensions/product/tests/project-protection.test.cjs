@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -14,7 +15,7 @@ const { ProjectFileSystemProvider } = require('../lib/node/project-file-system-p
 
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-protection-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    registerCleanup(t,() => fs.rm(root, { recursive: true, force: true }));
     const project = path.join(root, 'project'); await fs.mkdir(project);
     await fs.writeFile(path.join(project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedProject: { name: 'Synthetic' }, governedRepositories: [] }));
     return { root, project };
@@ -54,7 +55,7 @@ test('configuration rejects a linked service directory without touching external
 
 test('filesystem provider rejects delete, move and overwrite-copy, while saving and source deletion work', async t => {
     const { project, root } = await fixture(t); const provider = new ProjectFileSystemProvider();
-    const uri = file => new URI(`file://${file}`);
+    const uri = file => require('@theia/core/lib/common/file-uri').FileUri.create(file);
     const directory = path.join(project, 'context'); await fs.mkdir(directory);
     const file = path.join(directory, 'memory.md'); await fs.writeFile(file, 'Before');
     for (const useTrash of [false, true]) await assert.rejects(() => provider.delete(uri(file), { recursive: false, useTrash }), /protected/);
@@ -80,7 +81,7 @@ test('filesystem provider rejects delete, move and overwrite-copy, while saving 
 });
 
 test('generated context snapshots and index are read-only through the IDE, while kernel publication remains writable',async t=>{
- const {project,root}=await fixture(t);const provider=new ProjectFileSystemProvider();t.after(()=>provider.dispose());const uri=file=>new URI(`file://${file}`);
+ const {project,root}=await fixture(t);const provider=new ProjectFileSystemProvider();registerCleanup(t,()=>provider.dispose());const uri=file=>require('@theia/core/lib/common/file-uri').FileUri.create(file);
  const folder=path.join(project,'context','memory','repositories','back');await fs.mkdir(folder,{recursive:true});const snapshot=path.join(folder,'generation.json');await fs.writeFile(snapshot,'{"version":1}');const index=path.join(project,'context','memory','index.json');await fs.writeFile(index,'{}');const alias=path.join(root,'snapshot-alias.json');await fs.symlink(snapshot,alias);
  for(const file of [snapshot,index,alias]){assert.equal((await provider.stat(uri(file))).permissions,FilePermission.Readonly);await assert.rejects(()=>provider.writeFile(uri(file),Buffer.from('changed'),{create:false,overwrite:true}),/read-only/);await assert.rejects(()=>provider.open(uri(file),{create:true}),/read-only/);}
  await assert.rejects(()=>provider.writeFile(uri(path.join(folder,'injected.json')),Buffer.from('{}'),{create:true,overwrite:true}),/read-only/);

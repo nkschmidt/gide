@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
@@ -19,7 +20,7 @@ async function fixture(t, provider) {
     const tools = new ToolRegistry(); tools.register(new AskUserTool()); let store = new SqliteStore(database);
     const create = () => new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider(provider)]), tools, new DefaultPolicy(), new OutputSizeLimit()); let runtime = create();
     const task = runtime.create(root);
-    t.after(async () => { runtime.shutdown(); await new Promise(r => setTimeout(r, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime.shutdown(); await new Promise(r => setTimeout(r, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     return { get store() { return store; }, get runtime() { return runtime; }, task, restart() { runtime.shutdown(); store.close(); store = new SqliteStore(database); runtime = create(); } };
 }
 test('question pauses before further model calls, survives restart, and returns the exact selected answer once', async t => {

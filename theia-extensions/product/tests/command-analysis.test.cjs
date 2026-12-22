@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
@@ -71,7 +72,7 @@ test('kernel fingerprints semantics, preserves handler preparation and invalidat
  tools.register({definition:{name:'fixture',description:'fixture',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},access:{categories:[{id:'execute',label:'Execute',defaultDecision:'ask'}],classify:()=> 'execute',analyze:()=>({category:'execute',effects:[effect]})},prepare:async()=>({scope:'execute',marker:true}),execute:async(_args,prepared)=>{assert.deepEqual(prepared,{scope:'execute',marker:true});executed++;return 'ok';}});
  const provider=scriptedProvider({id:'fixture',respond:async()=>++turn%2?{text:'',calls:[{id:'call-'+turn,tool:'fixture',args:{}}]}:{text:'done',calls:[]}});
  const runtime=new TaskRuntime(store,new ModelProviderRegistry([provider]),tools,new DefaultPolicy(),new OutputSizeLimit());
- t.after(async()=>{runtime.shutdown();store.close();await fs.rm(directory,{recursive:true,force:true});});
+ registerCleanup(t,async()=>{runtime.shutdown();store.close();await fs.rm(directory,{recursive:true,force:true});});
  const until=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,10));}throw Error('Timed out');};
  const task=runtime.create(directory);runtime.send(task.id,'Run','one');await until(()=>store.task(task.id).state==='awaiting_approval');
  let snapshot=runtime.snapshot(task.id);assert.deepEqual(snapshot.actions[0].operation,{category:'execute',effects:['write']});assert.deepEqual(store.actions(snapshot.actions[0].runId)[0].prepared,{scope:'execute',marker:true});

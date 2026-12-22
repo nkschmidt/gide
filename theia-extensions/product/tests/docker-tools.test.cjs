@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const { test } = require('node:test'); const assert = require('node:assert/strict'); const fs = require('node:fs/promises'); const path = require('node:path'); const os = require('node:os'); const { execFileSync } = require('node:child_process');
@@ -38,7 +39,7 @@ async function fixture(t) {
  const git=args=>execFileSync('git',args,{cwd:repo,stdio:'pipe'}).toString();git(['init','-b','main']);git(['add','.']);git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fixture']);await fs.symlink(repo,path.join(project,'repositories/sample'));await fs.writeFile(path.join(project,'project.theia-workspace'),JSON.stringify({folders:[{path:'.'}],governedRepositories:[{id:'sample',path:repo}]}));
  const f=host('linux','unix:///engine.sock'); let ran=0;
  const provider=new DockerConnectionProvider(f.machine);const runner=async request=>{ran++;return {state:'passed',exitCode:0,signal:null,output:JSON.stringify(request.arguments),truncated:false};};
- t.after(()=>fs.rm(root,{recursive:true,force:true}));return {root,project,repo,provider,machine:f.machine,runner,ran:()=>ran,git,context:{projectPath:project,signal:new AbortController().signal}};
+ registerCleanup(t,()=>fs.rm(root,{recursive:true,force:true}));return {root,project,repo,provider,machine:f.machine,runner,ran:()=>ran,git,context:{projectPath:project,signal:new AbortController().signal}};
 }
 test('Docker methods classify mutations independently of model-selected permission', async t=>{
  const f=await fixture(t);const read=new DockerToolMethod('read',f.provider,f.runner);
@@ -63,10 +64,10 @@ test('Docker connection inspection does not execute a daemon command', async t=>
 });
 test('installed Docker is one project tool; editable method policies control real runtime approval',async t=>{
  const f=await fixture(t);const registry=new ToolRegistry();registry.registerModule({id:'builtin.docker',version:'1.0.0',register:r=>{for(const method of require('../lib/node/harness/modules/docker-tools').dockerMethods)r.register(new DockerToolMethod(method,f.provider,f.runner));}});registry.registerFamily(require('../lib/node/harness/core/tool-families').BuiltinFamilies.find(x=>x.id==='docker'));
- const policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(f.root,'executions.sqlite'));t.after(()=>tools.close());const catalog=await tools.list(f.project);assert.deepEqual(catalog.errors,[]);assert.deepEqual(catalog.tools.map(x=>x.tool.id),['builtin.docker']);assert.equal(catalog.tools[0].methods.length,8);await registry.refreshProject(f.project);assert.throws(()=>registry.get('docker_build',f.project),/not available/);
+ const policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(f.root,'executions.sqlite'));registerCleanup(t,()=>tools.close());const catalog=await tools.list(f.project);assert.deepEqual(catalog.errors,[]);assert.deepEqual(catalog.tools.map(x=>x.tool.id),['builtin.docker']);assert.equal(catalog.tools[0].methods.length,8);await registry.refreshProject(f.project);assert.throws(()=>registry.get('docker_build',f.project),/not available/);
  const {SqliteStore}=require('../lib/node/harness/storage/sqlite-store');const {TaskRuntime}=require('../lib/node/harness/core/runtime');const {OutputSizeLimit}=require('../lib/node/harness/modules/file-tools');const {scriptedProvider}=require('./scripted-provider.cjs');const store=new SqliteStore(path.join(f.root,'tasks.sqlite'));let turn=0;
  const model=scriptedProvider({id:'fixture',respond:async()=>++turn===1?{text:'',calls:[{id:'call-build',tool:'docker',args:{call:{method:'build',arguments:{repository:'sample',arguments:['build','.']}}}}]}:{text:'Completed',calls:[]}});
- const runtime=new TaskRuntime(store,new ModelProviderRegistry([model]),registry,policies,new OutputSizeLimit());t.after(()=>{runtime.shutdown();store.close();});const task=runtime.create(f.project);runtime.send(task.id,'Build','one');
+ const runtime=new TaskRuntime(store,new ModelProviderRegistry([model]),registry,policies,new OutputSizeLimit());registerCleanup(t,()=>{runtime.shutdown();store.close();});const task=runtime.create(f.project);runtime.send(task.id,'Build','one');
  const until=async fn=>{for(let n=0;n<300;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw new Error('Timed out');};
  await until(()=>store.task(task.id).state==='awaiting_approval');assert.equal(f.ran(),0);const request=runtime.snapshot(task.id).interactions[0];assert.equal(request.review.endpoint,'unix:///engine.sock');await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');assert.equal(f.ran(),1);const action=runtime.snapshot(task.id).actions[0];assert.equal(action.tool,'docker');assert.equal(action.method,'build');assert.equal(JSON.parse(action.result).exitCode,0);
  const saved=await tools.get(f.project,'builtin.docker');await tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'build--execute':'deny'}},saved.revision);const verdict=await policies.evaluate({...action,state:'requested'},registry.registration('docker',f.project,'build').access,f.context);assert.equal(verdict.decision,'deny');
@@ -93,7 +94,7 @@ test('cleanup fails closed for missing containers, malformed or truncated inspec
 
 test('saved flag permissions compose per method and cannot expose denied methods',async t=>{
  const f=await fixture(t);const registry=new ToolRegistry();registry.registerModule({id:'builtin.docker',version:'1.0.0',register:r=>{for(const method of require('../lib/node/harness/modules/docker-tools').dockerMethods)r.register(new DockerToolMethod(method,f.provider,f.runner));}});registry.registerFamily(require('../lib/node/harness/core/tool-families').BuiltinFamilies.find(x=>x.id==='docker'));
- const policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(f.root,'flags.sqlite'));t.after(()=>tools.close());await tools.list(f.project);await registry.refreshProject(f.project);
+ const policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(f.root,'flags.sqlite'));registerCleanup(t,()=>tools.close());await tools.list(f.project);await registry.refreshProject(f.project);
  const action={tool:'docker',method:'read',args:{repository:'sample',arguments:['inspect','--future-flag','container']},prepared:{}};
  const evaluate=()=>policies.evaluate(action,registry.registration('docker',f.project,'read').access,f.context);
  assert.equal((await evaluate()).decision,'ask');

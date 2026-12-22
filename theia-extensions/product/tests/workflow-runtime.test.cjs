@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
@@ -37,7 +38,7 @@ async function fixture(t, steps, respond, observers = []) {
     const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Need clarification.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const task = runtime.create(project); const context = { projectPath: project, taskId: task.id, signal: new AbortController().signal, purpose: 'chat' };
     const execute = async (name, args) => { const tool = tools.get(name); const prepared = await tool.prepare(args, context); return JSON.parse(await tool.execute(args, prepared, context)); };
-    t.after(async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 40)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 40)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     return { root, project, repo, database, store, definition, definitions, tools, engine, runtime, task, context, execute };
 }
 

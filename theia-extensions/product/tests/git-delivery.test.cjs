@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const { test } = require('node:test');
@@ -13,7 +14,7 @@ const gitTools = require('../lib/node/harness/modules/git-tools');
 
 test('commit includes only recorded task edits and remote publication targets the exact reviewed commit', async t => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'governed-git-delivery-')));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    registerCleanup(t,() => rm(directory, { recursive: true, force: true }));
     const repo = join(directory, 'repo');
     const project = join(directory, 'project');
     await mkdir(repo);
@@ -132,7 +133,7 @@ test('a required approval still blocks execution under an Allow project policy',
     const runtime = new TaskRuntime(store, new ModelProviderRegistry([provider]), registry, {
         evaluate: async () => ({ decision: 'allow', revision: 'fixture', category: 'publish' })
     }, new OutputSizeLimit());
-    t.after(async () => { runtime.shutdown(); store.close(); await rm(directory, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime.shutdown(); store.close(); await rm(directory, { recursive: true, force: true }); });
     const task = runtime.create(tmpdir());
     runtime.send(task.id, 'Publish', 'send');
     for (let i = 0; i < 100 && store.task(task.id).state !== 'awaiting_approval'; i++) {

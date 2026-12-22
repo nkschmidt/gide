@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { FixedRunBudget } = require('../lib/node/harness/core/run-budget');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
@@ -42,7 +43,7 @@ async function fixture(t, respond, budget) {
     registerMemoryTools(tools, { memory, store, index: (project, signal) => memory.index(project, signal), analyze: async (project, repository) => runtime.analyzeRepository(project, repository) });
     runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Done.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), memory, undefined, undefined, budget);
     const context = { projectPath: project, signal: new AbortController().signal };
-    t.after(async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 50)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 50)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     return { root, project, repo, memory, store, runtime, tools, context };
 }
 async function observed(f) {

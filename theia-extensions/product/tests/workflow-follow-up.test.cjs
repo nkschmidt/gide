@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const { test } = require('node:test');
@@ -29,7 +30,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
     const database = path.join(root, 'tasks.sqlite');
     const store = new SqliteStore(database);
     let runtime;
-    t.after(async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 20)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 20)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review') };
     const definitions = { get: async (_project, id) => {
         if (!docs[id]) throw new Error('Workflow not found.');
@@ -128,7 +129,7 @@ test('workflow completion leaves the task writable; repeated workflows isolate a
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-chain-'));
     const store = new SqliteStore(path.join(root, 'tasks.sqlite'));
     let runtime;
-    t.after(async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review', ['development']) };
     for (const doc of Object.values(docs)) doc.steps[0].approval = true;
     const definitions = { get: async (_project, id) => structuredClone(docs[id]), list: async () => Object.values(docs) };
@@ -184,7 +185,7 @@ test('workflow completion leaves the task writable; repeated workflows isolate a
 test('a chat continuation proposal uses the same selection protocol and does not invalidate its own answer', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-route-'));
     const store = new SqliteStore(path.join(root, 'tasks.sqlite')); let runtime;
-    t.after(async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review') };
     const tools = new ToolRegistry(); const engine = new WorkflowEngine(store, { get: async (_project, id) => structuredClone(docs[id]) }, tools); engine.register(tools); tools.register(new AskUserTool());
     let count = 0;

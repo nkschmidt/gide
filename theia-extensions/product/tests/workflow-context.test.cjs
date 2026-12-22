@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,7 +21,7 @@ test('all template steps expose searchable published context through effective g
     await fs.writeFile(path.join(root, 'project.theia-workspace'), '{}');
     const registry = new ToolRegistry();
     const tools = new ProjectTools(registry, new ToolPolicies(registry), path.join(root, 'executions.sqlite'));
-    t.after(async () => { await tools.onStop(); tools.close(); await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { await tools.onStop(); tools.close(); await fs.rm(root, { recursive: true, force: true }); });
     registry.registerModule({ id: 'builtin.context', version: '1.0.0', register: r => registerMemoryTools(r, {
         memory: {}, store: {}, index: async () => ({ repositories: [] }), analyze: async () => { throw new Error('Not used'); }
     }) });

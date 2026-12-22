@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +15,7 @@ const summary = sources => ({ goal: { text: 'Implement the requested change; pre
 async function fixture(t) {
  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-task-context-')); const file = path.join(root, 'tasks.sqlite'); const store = new SqliteStore(file);
  const task = { providerId: 'fixture', id: crypto.randomUUID(), projectPath: root, title: 'Context test', state: 'idle', draft: '', createdAt: 1, updatedAt: 1 }; store.putTask(task);
- t.after(async () => { try { store.close(); } catch {} await fs.rm(root, { recursive: true, force: true }); });
+ registerCleanup(t,async () => { try { store.close(); } catch {} await fs.rm(root, { recursive: true, force: true }); });
  const message = (id, role, text, more = {}) => { const item = { id, taskId: task.id, role, text, createdAt: Date.now(), ...more }; store.putMessage(item); return item; };
  return { root, file, store, task, message };
 }
@@ -145,7 +146,7 @@ test('runtime reports memory preparation failures explicitly and retry does not 
  f.store.putRun({ id: 'completed-run', taskId: f.task.id, state: 'completed', kind: 'model', steps: 1, createdAt: 1, updatedAt: 1 });
  f.store.putAction({ id: 'completed-action', taskId: f.task.id, runId: 'completed-run', callId: 'completed-call', tool: 'mutation', args: {}, state: 'succeeded', reason: '', result: 'Performed once.', createdAt: 1, updatedAt: 1 });
  const runtime = new TaskRuntime(f.store, new ModelProviderRegistry([{ id: 'fixture', respond: async () => { modelCalls++; return { outcome: 'message', text: 'Continued using task memory.', calls: [] }; } }]), new ToolRegistry(), new DefaultPolicy(), new OutputSizeLimit(), undefined, undefined, memory);
- t.after(() => runtime.shutdown());
+ registerCleanup(t,() => runtime.shutdown());
  const until = async predicate => { for (let n = 0; n < 300; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); } assert.fail('Runtime did not settle.'); };
  runtime.send(f.task.id, 'Retry verification after starting the environment.', 'retry'); await until(() => f.store.task(f.task.id).state === 'failed');
  assert.match(f.store.runs(f.task.id).at(-1).error, /Could not prepare task memory/); assert.equal(modelCalls, 0); assert.equal(f.store.action('completed-action').state, 'succeeded');

@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -12,7 +13,7 @@ const { registerWorkflowTools } = require('../lib/node/harness/workflows/workflo
 const { ToolRegistry } = require('../lib/node/harness/core/contracts');
 const { DefaultPolicy } = require('../lib/node/harness/modules/file-tools');
 const copy = value => structuredClone(value);
-async function fixture(t, templates = new BuiltinWorkflowTemplates()) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-workflow-')); t.after(() => fs.rm(root, { recursive: true, force: true })); await new WorkflowRepository(templates).initialize(root); return root; }
+async function fixture(t, templates = new BuiltinWorkflowTemplates()) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-workflow-')); registerCleanup(t,() => fs.rm(root, { recursive: true, force: true })); await new WorkflowRepository(templates).initialize(root); return root; }
 const draft = view => ({ expectedRevision: view.revision, steps: view.steps.map(editableStep) });
 const custom = () => ({ id: 'project-api-review', title: 'Review API compatibility', instructions: 'Compare the public API with existing clients and record any compatibility changes.', definitionOfReady: [], definitionOfDone: ['Compatibility risks are documented.'], tools: [], approval: true, enabled: true });
 
@@ -137,7 +138,7 @@ test('result dependencies, configured rework and review safeguards persist in in
 
 test('IDE templates are cloned only by explicit project initialization; reads never restore missing workflows', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-explicit-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    registerCleanup(t,() => fs.rm(root, { recursive: true, force: true }));
     const repository = new WorkflowRepository();
     await assert.rejects(() => repository.get(root), /not found/);
     await assert.rejects(() => fs.access(path.join(root, 'workflows')));

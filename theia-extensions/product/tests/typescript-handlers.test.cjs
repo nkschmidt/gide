@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs/promises');const path=require('node:path');const os=require('node:os');const {execFileSync}=require('node:child_process');
@@ -8,13 +9,13 @@ async function fixture(t){
  const git=args=>execFileSync('git',args,{cwd:repo,stdio:'pipe'});git(['init','-b','main']);git(['add','.']);git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fixture']);await fs.symlink(repo,path.join(project,'repositories/back'),'dir');await fs.writeFile(path.join(project,'project.theia-workspace'),JSON.stringify({governedRepositories:[{id:'back',path:repo}]}));
  const registry=new ToolRegistry(),policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(base,'executions.sqlite'));registerProjectToolManagement(registry,tools);
  const tool={schemaVersion:2,id:'ts-fixture',toolName:'project_ts_fixture',name:'TS fixture',description:'Run a reviewed TypeScript handler.',implementation:{executor:'typescript-handler',configuration:{source:'import { basename } from "node:path"; export default async function(input: {message: string}, context: {repository: {id: string, root: string}}) { return {message:input.message, repository:context.repository.id, folder:basename(context.repository.root), pid:process.pid, inherited:process.env.GIDE_TS_PRIVATE}; }',inputSchema:{type:'object',properties:{message:{type:'string'}},required:['message'],additionalProperties:false},timeoutSeconds:5,outputLimit:32768}},policy:{execute:'ask'}};
- t.after(async()=>{await tools.onStop();tools.close();await fs.rm(base,{recursive:true,force:true});});return{base,project,repo,registry,policies,tools,tool};
+ registerCleanup(t,async()=>{await tools.onStop();tools.close();await fs.rm(base,{recursive:true,force:true});});return{base,project,repo,registry,policies,tools,tool};
 }
-function runtimeFixture(t,f,respond){const store=new SqliteStore(path.join(f.base,'tasks.sqlite')),runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fixture',respond})]),f.registry,f.policies,new OutputSizeLimit()),task=runtime.create(f.project);t.after(async()=>{runtime.shutdown();await sleep(30);store.close();});return{store,runtime,task};}
+function runtimeFixture(t,f,respond){const store=new SqliteStore(path.join(f.base,'tasks.sqlite')),runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fixture',respond})]),f.registry,f.policies,new OutputSizeLimit()),task=runtime.create(f.project);registerCleanup(t,async()=>{runtime.shutdown();await sleep(30);store.close();});return{store,runtime,task};}
 const resultObject=output=>JSON.parse(output.split('\n').filter(line=>line.startsWith('{')).at(-1));
 const inputs={repository:'back',input:{message:'literal $(echo hi)'}};
 test('TS proposal approval installs without executing, exposes its schema, then separately approves a child process run',async t=>{
- const f=await fixture(t);process.env.GIDE_TS_PRIVATE='not-inherited';t.after(()=>delete process.env.GIDE_TS_PRIVATE);let turn=0,result;
+ const f=await fixture(t);process.env.GIDE_TS_PRIVATE='not-inherited';registerCleanup(t,()=>delete process.env.GIDE_TS_PRIVATE);let turn=0,result;
  const r=runtimeFixture(t,f,async(messages,definitions)=>{
   if(++turn===1)return{text:'',calls:[{id:'propose',tool:'tools_propose',args:{tool:JSON.stringify(f.tool),expectedRevision:null}}]};
   if(turn===2){const definition=definitions.find(x=>x.name===f.tool.toolName);assert.deepEqual(definition.parameters.properties.input,f.tool.implementation.configuration.inputSchema);return{text:'',calls:[{id:'run',tool:f.tool.toolName,args:inputs}]};}

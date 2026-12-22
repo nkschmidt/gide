@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 require('reflect-metadata');
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const {ModelConnections}=require('../lib/node/model-connections');
@@ -14,7 +15,7 @@ test('provider HTTP errors preserve status and safe cause without leaking raw me
  assert.equal((await providerHttpError('fixture',new Response('invalid_grant',{status:400}),true)).problem.kind,'authentication');
 });
 test('expired credentials refresh failure is distinguished from network failure and provider errors survive the model adapter',async t=>{
- const original=global.fetch;t.after(()=>global.fetch=original);const service=new ChatGptService();service.readCredentials=async()=>({clientId:'fixture',refreshToken:'fake-refresh',expiresAt:0,scopes:['chatgpt.tokens.use.direct']});
+ const original=global.fetch;registerCleanup(t,()=>global.fetch=original);const service=new ChatGptService();service.readCredentials=async()=>({clientId:'fixture',refreshToken:'fake-refresh',expiresAt:0,scopes:['chatgpt.tokens.use.direct']});
  global.fetch=async()=>new Response(JSON.stringify({error:'invalid_grant',error_description:'private diagnostic'}),{status:400});
  await assert.rejects(()=>service.accessToken(),error=>error instanceof ModelConnectionError&&error.problem.kind==='authentication'&&!error.message.includes('private'));
  const status=await service.status();assert.equal(status.problem.kind,'authentication');assert.equal(status.planEnabled,false);
@@ -22,7 +23,7 @@ test('expired credentials refresh failure is distinguished from network failure 
  const provider=new OpenAiProvider({streamResponse:async()=>{throw new ModelConnectionError(modelProblem('openai-chatgpt','access',403))}});await assert.rejects(()=>provider.respond([],[],'',new AbortController().signal),error=>error.problem.kind==='access'&&error.problem.httpStatus===403);
 });
 test('HTTP request rejection, transport failure and cancellation stay distinct in ChatGPT requests',async t=>{
- const original=global.fetch;t.after(()=>global.fetch=original);const service=new ChatGptService();service.accessToken=async()=>'FAKE-TOKEN';
+ const original=global.fetch;registerCleanup(t,()=>global.fetch=original);const service=new ChatGptService();service.accessToken=async()=>'FAKE-TOKEN';
  global.fetch=async()=>new Response('private response body',{status:401});await assert.rejects(()=>service.streamResponse([],''),e=>e.problem.kind==='authentication');
  let call=0;global.fetch=async()=>++call===1?new Response(JSON.stringify({models:[{slug:'fixture',visibility:'list'}]})):new Response(JSON.stringify({error:{code:'context_length_exceeded',message:'private source'}}),{status:400});await assert.rejects(()=>service.streamResponse([],''),e=>e.problem.kind==='context_limit');
  global.fetch=async()=>{throw new Error('private transport info')};await assert.rejects(()=>service.streamResponse([],''),e=>e.problem.kind==='network'&&!e.message.includes('private'));

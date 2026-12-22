@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
@@ -31,7 +32,7 @@ async function fixture(t, model) {
     registerRepositoryTools(tools);
     const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider(model || { id: 'test', respond: async () => ({ text: 'Done.', calls: [] }) })]), tools, new DefaultPolicy(), new OutputSizeLimit());
     const task = runtime.create(project);
-    t.after(async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); try { store.close(); } catch { } await fs.rm(root, { recursive: true, force: true }); });
+    registerCleanup(t,async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); try { store.close(); } catch { } await fs.rm(root, { recursive: true, force: true }); });
     return { root, project, database, store, tools, runtime, task };
 }
 function readReply(id = randomUUID()) {
@@ -356,7 +357,7 @@ test('bundled rg searches literal flags and Unicode paths, ignores user config a
  await fs.writeFile(path.join(directory,'long.txt'),'x'.repeat(1000000)+'needle\n');
  await fs.writeFile(path.join(directory,'late-binary.bin'),'needle\n'+String.fromCharCode(0)+'binary');
  const configuration=path.join(f.root,'rg-config');await fs.writeFile(configuration,'--glob=!**\n');const previous=process.env.RIPGREP_CONFIG_PATH;process.env.RIPGREP_CONFIG_PATH=configuration;
- t.after(()=>{if(previous===undefined)delete process.env.RIPGREP_CONFIG_PATH;else process.env.RIPGREP_CONFIG_PATH=previous;});
+ registerCleanup(t,()=>{if(previous===undefined)delete process.env.RIPGREP_CONFIG_PATH;else process.env.RIPGREP_CONFIG_PATH=previous;});
  const args={repository:'back',path:'space ü',offset:0,query:'--option',mode:'content'};const literal=await f.call('repository_search',args);
  assert.equal(literal.executor,'ripgrep');assert.equal(literal.matches.length,1);assert.match(literal.matches[0].path,/-flags\.txt$/);
  const result=await f.call('repository_search',{...args,query:'needle'});assert.equal(result.matches.length,1);assert.match(result.matches[0].path,/long\.txt$/);assert.ok(result.matches[0].text.length<=320);assert.ok(JSON.stringify(result).length<2000);

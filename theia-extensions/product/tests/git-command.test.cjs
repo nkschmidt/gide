@@ -1,3 +1,4 @@
+const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs/promises');const os=require('node:os');const path=require('node:path');const {execFileSync}=require('node:child_process');
@@ -9,7 +10,7 @@ async function fixture(t){
  const git=args=>execFileSync('git',args,{cwd:repo,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'},stdio:'pipe'}).toString();
  git(['init','-b','main']);git(['config','user.name','Fixture']);git(['config','user.email','fixture@example.invalid']);await fs.writeFile(path.join(repo,'app.txt'),'original\n');git(['add','.']);git(['commit','-m','fixture']);git(['branch','feature']);await fs.symlink(repo,path.join(root,'repositories','back'),'dir');await fs.writeFile(path.join(root,'project.theia-workspace'),JSON.stringify({governedRepositories:[{id:'back',path:repo}]}));
  const context={projectPath:root,signal:new AbortController().signal};const tool=new GitCommand();const run=async arguments_=>{const args={repository:'back',arguments:arguments_};return JSON.parse(await tool.execute(args,await tool.prepare(args,context),context));};
- t.after(()=>fs.rm(base,{recursive:true,force:true}));return{base,root,repo,git,context,tool,run};
+ registerCleanup(t,()=>fs.rm(base,{recursive:true,force:true}));return{base,root,repo,git,context,tool,run};
 }
 test('one Git tool lists, switches and rebases native Git without invoking checkout hooks',async t=>{
  const f=await fixture(t);assert.match((await f.run(['branch','--list'])).output,/feature/);
@@ -32,9 +33,9 @@ test('dirty source cannot be switched or silently stashed; edits after review in
  const branch={repository:'back',arguments:['branch','another']};const reviewed=await f.tool.prepare(branch,f.context);await fs.writeFile(path.join(f.repo,'app.txt'),'different uncommitted contents');await assert.rejects(()=>f.tool.execute(branch,reviewed,f.context),/changed after review/);
 });
 test('runtime runs Git reads automatically and pauses a switch until its exact project-policy permission',async t=>{
- const f=await fixture(t);const tools=new ToolRegistry();tools.registerModule({id:'builtin.git',version:'1.0.0',register:r=>r.register(f.tool)});const policies=new ToolPolicies(tools);const manifests=new ProjectTools(tools,policies,path.join(f.base,'executions.sqlite'));t.after(async()=>{await manifests.onStop();manifests.close();});const store=new SqliteStore(path.join(f.base,'tasks.sqlite'));let turn=0;
+ const f=await fixture(t);const tools=new ToolRegistry();tools.registerModule({id:'builtin.git',version:'1.0.0',register:r=>r.register(f.tool)});const policies=new ToolPolicies(tools);const manifests=new ProjectTools(tools,policies,path.join(f.base,'executions.sqlite'));registerCleanup(t,async()=>{await manifests.onStop();manifests.close();});const store=new SqliteStore(path.join(f.base,'tasks.sqlite'));let turn=0;
  const provider=scriptedProvider({id:'fixture',respond:async()=>++turn===1?{text:'',calls:[{id:'status',tool:'git',args:{repository:'back',arguments:['status','--short']}}]}:turn===2?{text:'',calls:[{id:'switch',tool:'git',args:{repository:'back',arguments:['switch','feature']}}]}:{text:'done',calls:[]}});
- const runtime=new TaskRuntime(store,new ModelProviderRegistry([provider]),tools,policies,new OutputSizeLimit());t.after(()=>{runtime.shutdown();store.close();});const task=runtime.create(f.root);runtime.send(task.id,'Switch branch','start');await until(()=>store.task(task.id).state==='awaiting_approval');assert.equal(turn,2);assert.equal(f.git(['branch','--show-current']).trim(),'main');const request=runtime.snapshot(task.id).interactions.find(i=>i.kind==='action_approval');assert.deepEqual(request.review.arguments,['switch','feature']);assert.equal(request.review.category,'local');
+ const runtime=new TaskRuntime(store,new ModelProviderRegistry([provider]),tools,policies,new OutputSizeLimit());registerCleanup(t,()=>{runtime.shutdown();store.close();});const task=runtime.create(f.root);runtime.send(task.id,'Switch branch','start');await until(()=>store.task(task.id).state==='awaiting_approval');assert.equal(turn,2);assert.equal(f.git(['branch','--show-current']).trim(),'main');const request=runtime.snapshot(task.id).interactions.find(i=>i.kind==='action_approval');assert.deepEqual(request.review.arguments,['switch','feature']);assert.equal(request.review.category,'local');
  await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');assert.equal(f.git(['branch','--show-current']).trim(),'feature');assert.equal(runtime.snapshot(task.id).actions.length,2);
 });
 test('workflow branch binding cannot be bypassed by allowing a universal Git command',async t=>{
