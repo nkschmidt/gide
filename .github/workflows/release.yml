@@ -132,8 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REUSE_RUNS: ${{ inputs.reuse_runs || '[]' }}
-        run: |
-          node -e 'const {spawnSync}=require("node:child_process");const runs=JSON.parse(process.env.REUSE_RUNS);if(!Array.isArray(runs)||runs.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error("Invalid run IDs");for(const run of runs){const r=spawnSync("gh",["run","download",String(run),"--pattern","release-*","--dir","release-assets"],{stdio:"inherit"});if(r.error)throw r.error;}'
+        run: node packaging/release/reuse-artifacts.cjs
       - name: Merge previously verified packages from this release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
