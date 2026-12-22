@@ -49,6 +49,15 @@ async function afterPack(context) {
     fs.copyFileSync(path.join(__dirname, 'runtime.cjs'), path.join(target.resources, 'launcher', 'runtime.cjs'));
     const desktop = path.join(path.dirname(target.executable), target.desktopName);
     fs.renameSync(target.executable, desktop);
+    if (process.platform === 'darwin') {
+        // Sign the renamed Electron child before the replacement main executable.
+        // codesign treats the latter as the bundle entry point and verifies its
+        // sibling components even when both have the same directory depth.
+        const signed = spawnSync('codesign', ['--force', '--sign', '-', '--timestamp=none',
+            '--entitlements', path.resolve(__dirname, '../../applications/electron/entitlements.plist'), desktop], { stdio: 'inherit' });
+        if (signed.error) throw signed.error;
+        if (signed.status !== 0) throw new Error('Could not ad-hoc sign the nested Electron executable.');
+    }
     fs.writeFileSync(path.join(target.resources, 'runtime.json'), JSON.stringify({ version: 1, nodeVersion: process.versions.node,
         profiles: { desktop: { entry: path.relative(target.resources, desktop) }, headless: { entry: 'headless/lib/backend/main.js' } } }, null, 2));
     compileLauncher(target.executable);
