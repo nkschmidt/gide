@@ -18,8 +18,8 @@ async function until(fn) { for (let n=0;n<300;n++) { if (fn()) return; await sle
 function tool(name='sample_tool', access) { return { definition: { name, description: 'Fixture tool', parameters: { type:'object',properties:{},required:[],additionalProperties:false } }, access, prepare: async () => ({}), execute: async () => 'fixture result' }; }
 async function fixture(t, item=tool()) {
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'governed-policy-'))); await fs.writeFile(path.join(root,'project.theia-workspace'),'{}');
- const tools=new ToolRegistry(); tools.registerModule({id:'sample.module',version:'1.0.0',register:r=>r.register(item)}); const policies=new ToolPolicies(tools);const manifests=new ProjectTools(tools,policies,path.join(root,'executions.sqlite'));registerCleanup(t,async()=>{await manifests.onStop();manifests.close();});
  registerCleanup(t,()=>fs.rm(root,{recursive:true,force:true}));
+ const tools=new ToolRegistry(); tools.registerModule({id:'sample.module',version:'1.0.0',register:r=>r.register(item)}); const policies=new ToolPolicies(tools);const manifests=new ProjectTools(tools,policies,path.join(root,'executions.sqlite'));registerCleanup(t,async()=>{await manifests.onStop();manifests.close();});
  return {root,tools,policies,manifests,file:path.join(manifests.repository.root,'tools','builtin.'+item.definition.name+'.json'),context:{projectPath:root,signal:new AbortController().signal},action:{tool:item.definition.name,args:{},prepared:{}}};
 }
 test('registered module automatically gets a project policy; direct edits apply and defaults never overwrite choices', async t=>{
