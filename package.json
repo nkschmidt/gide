@@ -65,7 +65,7 @@
     "license:check:fetch-jar": "node scripts/fetch-dash-licenses-jar.js",
     "license:check": "yarn license:check:fetch-jar && npx dash-licenses-wrapper  --configFile=./configs/license-check-config.json",
     "license:check:review": "yarn license:check:fetch-jar && npx dash-licenses-wrapper  --configFile=./configs/license-check-config.json --review",
-    "postinstall": "theia-patch && npx patch-package --patch-dir patches --error-on-fail",
+    "postinstall": "node scripts/postinstall.cjs",
     "desktop:build": "yarn --cwd theia-extensions/product build && yarn --cwd applications/electron build",
     "desktop:package": "yarn desktop:build && yarn --cwd applications/electron package:mac"
   },

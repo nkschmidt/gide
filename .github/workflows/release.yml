@@ -8,6 +8,9 @@ on:
         description: Release tag matching the application version
         required: true
         default: v0.2.0
+      targets:
+        description: Native build matrix JSON; use a subset to retry selected platforms
+        default: '[{"name":"macos-arm64","os":"macos-26"},{"name":"macos-x64","os":"macos-15-intel"},{"name":"linux-x64","os":"ubuntu-22.04"},{"name":"windows-x64","os":"windows-2022"}]'
       publish:
         description: Publish verified packages to GitHub Releases
         type: boolean
@@ -23,11 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos-arm64, os: macos-15 }
-          - { name: macos-x64, os: macos-15-intel }
-          - { name: linux-x64, os: ubuntu-22.04 }
-          - { name: windows-x64, os: windows-2022 }
+        include: ${{ fromJSON(inputs.targets || '[{"name":"macos-arm64","os":"macos-26"},{"name":"macos-x64","os":"macos-15-intel"},{"name":"linux-x64","os":"ubuntu-22.04"},{"name":"windows-x64","os":"windows-2022"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -116,8 +115,16 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: release-assets
-      - name: Generate checksums
-        run: node packaging/release/build.cjs checksums
+      - name: Merge previously verified packages from this release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --dir release-assets --skip-existing || true
+          fi
+      - name: Validate complete downloads and generate checksums
+        run: node packaging/release/build.cjs complete
       - name: Publish tested release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

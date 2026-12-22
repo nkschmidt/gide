@@ -43,4 +43,4 @@ async function collect(){
   execute('tar',['-czf',path.join(out,`GIDE-${version}-nixos-x86_64.tar.gz`),'-C',bundle,'.']);
  }
 }
-(async()=>{const action=process.argv[2];if(action==='package')await packageApp();else if(action==='verify')await verify();else if(action==='collect')await collect();else if(action==='checksums')await checksums(out);else throw Error('Choose package, verify, collect or checksums.');})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{const action=process.argv[2];if(action==='package')await packageApp();else if(action==='verify')await verify();else if(action==='collect')await collect();else if(action==='checksums')await checksums(out);else if(action==='complete'){for(const name of [`GIDE-${version}-macos-arm64.dmg`,`GIDE-${version}-macos-arm64.zip`,`GIDE-${version}-macos-x64.dmg`,`GIDE-${version}-macos-x64.zip`,`GIDE-${version}-linux-x64.AppImage`,`GIDE-${version}-windows-x64.exe`,`GIDE-${version}-nixos-x86_64.tar.gz`])await fs.access(path.join(out,name));await checksums(out);}else throw Error('Choose package, verify, collect or checksums.');})().catch(error=>{console.error(error);process.exitCode=1;});
