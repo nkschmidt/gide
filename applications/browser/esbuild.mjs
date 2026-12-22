@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import { buildSpeechAssets } from '../../packaging/speech/build-assets.cjs';
 /**
  * This file can be edited to adjust the ESBuild build process.
  * To reset, delete this file and rerun theia build again.
@@ -35,6 +37,7 @@ browserOptions.plugins.push(
     }
 );
 
+await buildSpeechAssets(fileURLToPath(new URL('./lib/frontend', import.meta.url)));
 const browserContext = await esbuild.context(browserOptions);
 const nodeContext = await esbuild.context(nodeOptions);
 

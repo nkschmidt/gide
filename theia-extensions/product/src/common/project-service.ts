@@ -5,7 +5,7 @@ export interface CreateProjectRequest { name: string; description: string; paren
 export interface RepositoryRequest { projectPath: string; id: string; source: string; kind: 'local' | 'remote'; access: 'read-write' | 'read-only'; }
 export interface ConnectedRepository { id: string; path: string; source: 'local' | 'remote'; }
 export const DEFAULT_LOCAL_MODEL = 'qwen3:8b';
-export interface ChatGptStatus { signedIn: boolean; planEnabled: boolean; pending: boolean; email?: string; error?: string; }
+export interface ChatGptStatus { signedIn: boolean; planEnabled: boolean; pending: boolean; email?: string; error?: string; problem?: import('./model-connection').ModelProblem; }
 export interface LocalModelStatus { running: boolean; models: string[]; memoryGB: number; cpu: string; credentials: { openai: boolean; anthropic: boolean }; job?: { state: 'running' | 'done' | 'error'; phase: string; completed: number; total: number; error?: string }; }
 
 export const ProjectService = Symbol('ProjectService');
@@ -18,8 +18,6 @@ export interface ProjectService {
     removeRepository(projectPath: string, id: string): Promise<void>;
     modelStatus(): Promise<LocalModelStatus>;
     installLocalModel(): Promise<void>;
-    saveModels(projectPath: string): Promise<void>;
-    chatGptStatus(): Promise<ChatGptStatus>;
-    startChatGptLogin(): Promise<{ authUrl: string }>;
-    cancelChatGptLogin(): Promise<void>;
+    saveModels(projectPath: string, providerId: string): Promise<void>;
+    modelSettings(projectPath: string): Promise<{ providerId: string } | undefined>;
 }

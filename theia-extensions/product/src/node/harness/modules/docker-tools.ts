@@ -1,3 +1,4 @@
+import { validateDockerHostPaths } from './docker-host-paths';
 import { ToolContext, ToolExecutor, ToolRegistry } from '../core/contracts';
 import { commandFlagAccess, ToolAccess } from '../core/tool-access';
 import { DockerConnectionProvider } from '../connections/docker';
@@ -54,12 +55,13 @@ export class DockerToolMethod implements ToolExecutor {
     private async inspect(args: Record<string, unknown>, context: ToolContext) {
         const argv = this.validate(args); const connection = await this.connection.resolve(context);
         const root = this.method === 'connection' ? undefined : await gitRoot(args.repository, context);
+        if (root) await validateDockerHostPaths(root, argv);
         const fingerprint = this.method === 'connection' || this.method === 'read' ? undefined : await sourceIdentity(String(args.repository), context);
         const removal = this.method === 'remove' ? containerRemoval(argv) : undefined;
         const containers: { name: string; id: string }[] = [];
         if (removal) {
             for (const name of removal.names) {
-                const inspected = await this.runner({ program: connection.program, arguments: [...connection.argumentsPrefix, 'container', 'inspect', '--format', '{{.Id}}', name], cwd: root!, environment: connection.environment, timeoutMs: 10000, outputLimit: 1024 }, context.signal);
+                const inspected = await this.runner({ outputPurpose: 'protocol', program: connection.program, arguments: [...connection.argumentsPrefix, 'container', 'inspect', '--format', '{{.Id}}', name], cwd: root!, environment: connection.environment, timeoutMs: 10000, outputLimit: 1024 }, context.signal);
                 const id = inspected.output.trim();
                 if (inspected.state !== 'passed' || inspected.exitCode !== 0 || inspected.truncated || !/^[a-f0-9]{64}$/.test(id)) throw new SafeToolError(`Cannot verify container "${name}" on the selected Docker connection. Nothing was removed.`);
                 containers.push({ name, id });

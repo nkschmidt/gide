@@ -1,3 +1,12 @@
+import { SpeechSetup } from './speech/speech-setup';
+import { DictationSession } from './speech/dictation-session';
+import { BrowserAudioCapture } from './speech/browser-audio';
+import { NativeSpeechRecognizer } from './speech/recognizer';
+import { ProjectService } from '../common/project-service';
+import { ToolRiskResolution, ToolRiskAssessment } from '../common/tool-risk';
+import { ChatPanel, ChatToolCard, ChatDisclosure, ChatCodeBlock } from './chat-tool-card';
+import { ModelConnectionService, modelProblem } from '../common/model-connection';
+import { ModelConnectionRecovery } from './model-connection-recovery';
 import { WorkflowSummary } from '../common/workflow-service';
 import { WindowService } from '@theia/core/lib/browser/window/window-service';
 import { ProjectContextIndex } from '../common/project-context';
@@ -18,8 +27,8 @@ import { ChatMarkdown, CompactChatReport } from './chat-markdown';
 import { chatLink } from '../common/chat-markdown';
 import URI from '@theia/core/lib/common/uri';
 
-const stateLabel = (state: string) => ({ idle: 'Draft', paused: 'Paused', waiting_input: 'Waiting for answer', waiting_review: 'Needs review', blocked: 'Blocked', running: 'Working', awaiting_approval: 'Needs approval', completed: 'Completed', failed: 'Stopped with an error', cancelled: 'Cancelled', interrupted: 'Interrupted', requested: 'Checking', succeeded: 'Completed', denied: 'Denied' }[state] || state);
-const toolLabel = (tool: string) => ({ tools_list: 'List project tools', tools_get: 'Read tool definition', tools_propose: 'Propose tool', jobs_get: 'Inspect execution', jobs_cancel: 'Stop execution', files_read: 'Read files', git_status: 'Inspect Git state', git_diff: 'Review changes', git_branch_create: 'Prepare feature branch', git_commit_changeset: 'Commit ChangeSet', git_pull_request: 'Publish branch', github_pull_request: 'Create GitHub pull request', repository_edit: 'Apply file change', repository_replace: 'Replace text', changeset_list: 'List ChangeSets', changeset_read: 'Read ChangeSet', changeset_write: 'Save ChangeSet plan', changeset_notes: 'Update execution notes', context_update: 'Review memory update', workflow_ready: 'Check prerequisites', workflow_report: 'Report step result', workflow_revise: 'Revise workflow step', workflow_route: 'Choose workflow', repositories_list: 'List repositories', repository_list: 'Browse repository', repository_search: 'Search files', repository_analyze: 'Start repository research', context_index: 'Find project context', context_get: 'Load context topics', context_publish: 'Save repository context', workflow_get: 'Load project workflow' }[tool] || tool.replace(/_/g, ' ').replace(/^./, letter => letter.toUpperCase()));
+const stateLabel = (state: string) => ({ idle: 'Draft', paused: 'Paused', waiting_input: 'Waiting for answer', waiting_review: 'Needs review', waiting_workflow: 'Choose next workflow', blocked: 'Blocked', running: 'Working', awaiting_approval: 'Needs approval', completed: 'Completed', failed: 'Stopped with an error', cancelled: 'Cancelled', interrupted: 'Interrupted', requested: 'Checking', succeeded: 'Completed', passed: 'Completed', timed_out: 'Timed out', denied: 'Denied' }[state] || state);
+const toolLabel = (tool: string) => ({ tools_list: 'List project tools', tools_get: 'Read tool definition', tools_propose: 'Propose tool', jobs_get: 'Inspect execution', jobs_cancel: 'Stop execution', files_read: 'Read files', git_status: 'Inspect Git state', git_diff: 'Review changes', git_branch_create: 'Prepare feature branch', git_commit_changeset: 'Commit ChangeSet', git_pull_request: 'Publish branch', github_pull_request: 'Create GitHub pull request', repository_edit: 'Apply file change', repository_replace: 'Replace text', file_find: 'Find occurrences', repository_replace_range: 'Replace ranges', jobs_list: 'List executions', changeset_list: 'List ChangeSets', changeset_read: 'Read ChangeSet', changeset_write: 'Save ChangeSet plan', changeset_notes: 'Update execution notes', context_update: 'Review memory update', workflow_ready: 'Check prerequisites', workflow_report: 'Report step result', workflow_revise: 'Revise workflow step', workflow_route: 'Choose workflow', repositories_list: 'List repositories', repository_list: 'Browse repository', repository_search: 'Search files', repository_analyze: 'Start repository research', context_index: 'Find project context', context_get: 'Load context topics', context_publish: 'Save repository context', workflow_get: 'Load project workflow' }[tool] || tool.replace(/_/g, ' ').replace(/^./, letter => letter.toUpperCase()));
 
 function publicationResult(action: Action): { status: 'published' | 'created' | 'existing'; url: string; linkKind?: string } | undefined {
     if (!['git_pull_request', 'github_pull_request'].includes(toolOperation(action)) || action.state !== 'succeeded') return undefined;
@@ -27,26 +36,34 @@ function publicationResult(action: Action): { status: 'published' | 'created' | 
         const result = JSON.parse(action.result || '');
         const url = new URL(result.url);
         if (url.protocol === 'https:' && !url.username && !url.password && ['published', 'created', 'existing'].includes(result.status)) return result;
-    } catch { /* Older actions may lack a publication result. */ }
+    } catch { /* Failed or skipped publication has no usable link. */ }
     return undefined;
 }
 
-function Icon({ name }: { name: 'plus' | 'send' | 'stop' | 'history' | 'chat' | 'search' }): React.ReactElement {
-    const paths = { plus: 'M12 5v14M5 12h14', send: 'M12 19V5m-6 6 6-6 6 6', stop: 'M7 7h10v10H7z', history: 'M4 5h16v14H4zM9 5v14', chat: 'M20 11a8 8 0 0 1-8 8H5l-3 3V11a9 9 0 0 1 18 0Z', search: 'm20 20-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z' };
+function Icon({ name }: { name: 'plus' | 'send' | 'stop' | 'history' | 'chat' | 'search' | 'microphone' }): React.ReactElement {
+    const paths = { microphone: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8', plus: 'M12 5v14M5 12h14', send: 'M12 19V5m-6 6 6-6 6 6', stop: 'M7 7h10v10H7z', history: 'M4 5h16v14H4zM9 5v14', chat: 'M20 11a8 8 0 0 1-8 8H5l-3 3V11a9 9 0 0 1 18 0Z', search: 'm20 20-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z' };
     return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} fill={name === 'stop' ? 'currentColor' : 'none'} /></svg>;
 }
 
 @injectable()
 export class ProjectChatWidget extends ReactWidget {
     static readonly ID = 'governed-ide:project-chat';
+    @inject(SpeechSetup) protected readonly speechSetup: SpeechSetup;
+    private dictationTask?: string;
+    private readonly dictation = new DictationSession(new BrowserAudioCapture(), new NativeSpeechRecognizer(() => this.speechSetup.service), text => {
+        const task = this.activeChat();
+        if (task && task.id === this.dictationTask && !isTaskClosed(task)) this.setDraft(text);
+    }, () => this.update());
     @inject(WorkspaceService) protected readonly workspace: WorkspaceService;
     @inject(TaskService) protected readonly tasks: TaskService;
+    @inject(ModelConnectionService) protected readonly modelConnections: ModelConnectionService;
     @inject(CommandService) protected readonly commands: CommandService;
     @inject(ProjectToolService) protected readonly projectTools: ProjectToolService;
     protected implementationChoices: ImplementationChoice[] = [];
     private proposalCatalogId?: string;
     @inject(WindowService) protected readonly windows: WindowService;
     private readonly pendingPublicationLinks = new Set<string>();
+    @inject(ProjectService) protected readonly projects: ProjectService;
     @inject(OpenerService) protected readonly opener: OpenerService;
     protected conversations: Task[] = [];
     protected snapshot?: TaskSnapshot;
@@ -66,6 +83,7 @@ export class ProjectChatWidget extends ReactWidget {
     protected loading = true;
     protected contextIndex?: ProjectContextIndex;
     protected contextError = '';
+    protected modelConfigured = false;
     protected checkingContext = false;
     protected startingAnalysis = false;
     protected analysisError = '';
@@ -92,6 +110,8 @@ export class ProjectChatWidget extends ReactWidget {
             const width = Number(localStorage.getItem('governed-ide:tasks-width'));
             if (Number.isFinite(width) && width >= 190) this.historyWidth = Math.min(520, width);
         } catch { /* Use the default width when browser storage is unavailable. */ }
+        this.toDispose.push(this.speechSetup.onDidChange(() => this.update()));
+        this.toDispose.push({ dispose: () => this.dictation.dispose() });
         void this.refreshContext();
         const contextInterval = setInterval(() => { if (this.isVisible) void this.refreshContext(); }, 5000);
         this.toDispose.push({ dispose: () => clearInterval(contextInterval) });
@@ -105,14 +125,15 @@ export class ProjectChatWidget extends ReactWidget {
 
     protected get contextReady(): boolean {
         const repositories = this.contextIndex?.repositories;
-        return !this.contextError && !!repositories?.length && repositories.every(repository => !!repository.context);
+        return this.modelConfigured && !this.contextError && !!repositories?.length && repositories.every(repository => !!repository.context);
     }
 
     protected async refreshContext(): Promise<void> {
         if (this.checkingContext || this.isDisposed) return;
         this.checkingContext = true;
         try {
-            this.contextIndex = await this.tasks.projectContext(this.projectPath);
+            const [index, model] = await Promise.all([this.tasks.projectContext(this.projectPath), this.projects.modelSettings(this.projectPath)]);
+            this.contextIndex = index; this.modelConfigured = !!model;
             this.contextError = '';
             if (this.contextReady && !this.initializedTasks) {
                 this.initializedTasks = true;
@@ -158,6 +179,10 @@ export class ProjectChatWidget extends ReactWidget {
                 <h1>Connect your first repository</h1>
                 <p>Add an existing Git folder or clone a repository to start working on this project.</p>
                 <button className="context-primary" onClick={() => void this.commands.executeCommand('governed-ide:open-repositories')}>Connect repository</button>
+            </> : !this.modelConfigured ? <>
+                <h1>Choose a model connection</h1>
+                <p>Select and save a connection in Settings before starting project analysis.</p>
+                <button className="context-primary" onClick={() => void this.commands.executeCommand('governed-ide:open-settings')}>Choose model</button>
             </> : <>
                 <h1>{needsReview ? 'Review project analysis' : working || this.startingAnalysis ? 'Analyzing project…' : 'Analyze your project'}</h1>
                 <p>Workbench opens when the connected repositories have saved project context.</p>
@@ -168,7 +193,7 @@ export class ProjectChatWidget extends ReactWidget {
                 {this.analysisError && <p className="chat-runtime-error" role="alert">{this.analysisError}</p>}
                 {failure && <p className="chat-runtime-error" role="alert">{failure.job?.error || 'Analysis ended before context was saved.'}</p>}
                 <div className="context-repository-actions">
-                    {!working && <button className="context-primary" disabled={this.startingAnalysis} onClick={() => void this.analyzeProject()}>Analyze project</button>}
+                    {!working && <button className="context-primary" disabled={this.startingAnalysis} onClick={() => void this.analyzeProject()}>{failure?.job?.state === 'interrupted' ? 'Continue analysis' : failure ? 'Retry analysis' : 'Analyze project'}</button>}
                     {(working || failure) && <button className="context-secondary" onClick={() => void this.commands.executeCommand('governed-ide:open-context')}>Open project context</button>}
                 </div>
             </>}
@@ -209,10 +234,10 @@ export class ProjectChatWidget extends ReactWidget {
                             try { this.windows.openNewWindow(result.url, { external: true }); } catch { /* The result card still links to the form. */ }
                         }
                     }
-                    if (isTaskClosed(snapshot.task)) this.drafts.delete(id);
+                    if (isTaskClosed(snapshot.task)) { this.drafts.delete(id); if (this.dictation.active) this.dictation.cancel(); }
                     if (this.snapshot?.messages.length !== snapshot.messages.length || this.snapshot?.actions.length !== snapshot.actions.length || this.snapshot?.interactions.length !== snapshot.interactions.length) this.scrollToLatest = true;
                     this.snapshot = snapshot;
-                    if (isTaskClosed(snapshot.task)) {
+                    if (!isTaskClosed(snapshot.task) && snapshot.task.workflow?.phase === 'completed') {
                         try {
                             const options = await this.tasks.followUpOptions(id);
                             if (id === this.activeId) { this.followUpOptions = options; this.followUpError = ''; }
@@ -226,6 +251,14 @@ export class ProjectChatWidget extends ReactWidget {
             if (proposal && proposal.id !== this.proposalCatalogId) { this.implementationChoices = (await this.projectTools.list(this.projectPath)).implementations; this.proposalCatalogId = proposal.id; }
             this.update();
         } finally { this.refreshing = false; }
+    }
+    protected override onAfterHide(message: Message): void { super.onAfterHide(message); if (this.dictation.active) this.dictation.cancel(); }
+    private toggleDictation(): void {
+        if (this.dictation.active) { void this.dictation.stop().catch(() => this.dictation.cancel()); return; }
+        const task = this.activeChat(); const status = this.speechSetup.status;
+        if (!task || isTaskClosed(task) || !status || status.state !== 'ready') return;
+        this.dictationTask = task.id;
+        void this.dictation.start(status, this.drafts.get(task.id) ?? task.draft);
     }
     protected errorText(error: unknown): string { return error instanceof Error ? error.message : 'The operation failed. Please try again.'; }
     protected async perform(operation: () => Promise<void>): Promise<void> {
@@ -245,6 +278,7 @@ export class ProjectChatWidget extends ReactWidget {
         this.update();
     }
     protected selectTask(id: string): void {
+        if (id !== this.activeId) this.dictation.cancel();
         this.activeId = id; this.followUpOptions = []; this.followUpError = ''; this.snapshot = undefined; this.scrollToLatest = true;
         this.rememberActiveTask();
         void this.refresh().catch(error => { this.storageWarning = this.errorText(error); this.update(); }); this.update();
@@ -260,7 +294,7 @@ export class ProjectChatWidget extends ReactWidget {
     protected newChat(): void { if (!this.contextReady) return; void this.perform(async () => { await this.flushDrafts(); const task = await this.tasks.create(this.projectPath); this.conversations.unshift(task); this.selectTask(task.id); }); }
     protected setDraft(text: string): void {
         const task = this.activeChat();
-        if (!task || isTaskClosed(task) || this.busy) return; this.drafts.set(task.id, text);
+        if (!task || isTaskClosed(task) || this.busy && !this.dictation.active) return; this.drafts.set(task.id, text);
         if (this.draftTimer) clearTimeout(this.draftTimer);
         this.draftTimer = setTimeout(() => { void this.flushDrafts().catch(error => { this.storageWarning = this.errorText(error); this.update(); }); }, 250);
         this.update();
@@ -272,6 +306,7 @@ export class ProjectChatWidget extends ReactWidget {
         await this.draftQueue;
     }
     protected send(): void {
+        if (this.dictation.active) return;
         if (!this.contextReady) return;
         const task = this.activeChat(); const text = task && (this.drafts.get(task.id) ?? task.draft).trim();
         if (!task || isTaskClosed(task) || !text || ['running', 'awaiting_approval'].includes(task.state)) return;
@@ -281,7 +316,7 @@ export class ProjectChatWidget extends ReactWidget {
     }
     private startFollowUp(workflowId: string): void {
         const source = this.activeChat();
-        if (!source || !isTaskClosed(source)) return;
+        if (!source || isTaskClosed(source) || source.workflow?.phase !== 'completed') return;
         if (this.followUpRequest?.sourceId !== source.id || this.followUpRequest.workflowId !== workflowId) {
             this.followUpRequest = { sourceId: source.id, workflowId, requestId: crypto.randomUUID() };
         }
@@ -321,7 +356,7 @@ export class ProjectChatWidget extends ReactWidget {
         const question = snapshot?.interactions.find(request => request.kind === 'question' && request.state === 'pending');
         return <div className={`project-chat${this.historyVisible ? '' : ' history-hidden'}${this.resizingHistory ? ' resizing-history' : ''}`}>
             <main className="chat-main">
-                <header className="chat-main-header"><div className="chat-header-left"><div><strong>{(showChat && active?.title) || 'Project workbench'}</strong><span>{this.projectName} · ChatGPT</span></div></div><div className="chat-header-actions"><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-repositories')}>Repositories</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-tools')}>Tools</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-context')}>Project context</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-workflow')}>Workflow</button>{showChat && <button className="chat-icon-button" aria-label={this.historyVisible ? 'Hide tasks' : 'Show tasks'} title="Toggle tasks" onClick={() => { this.historyVisible = !this.historyVisible; this.update(); }}><Icon name="history" /></button>}</div></header>
+                <header className="chat-main-header"><div className="chat-header-left"><div><strong>{(showChat && active?.title) || 'Project workbench'}</strong><span>{this.projectName} · {snapshot?.providerName || 'Model'}</span></div></div><div className="chat-header-actions"><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-settings')}>Settings</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-repositories')}>Repositories</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-context')}>Project context</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-workflow')}>Workflow</button>{showChat && <button className="chat-icon-button" aria-label={this.historyVisible ? 'Hide tasks' : 'Show tasks'} title="Toggle tasks" onClick={() => { this.historyVisible = !this.historyVisible; this.update(); }}><Icon name="history" /></button>}</div></header>
                 {showChat ? <>
                 <div className="chat-transcript" ref={element => { if (element && this.scrollToLatest) { element.scrollTop = element.scrollHeight; this.scrollToLatest = false; } }}>
                     {messages.length || actions.length ? <div className="chat-message-column">{buildTaskTimeline(messages, actions.filter(action => !['workflow_ready', 'workflow_report', 'workflow_revise', 'workflow_route'].includes(toolOperation(action))), snapshot?.interactions).filter(entry => entry.kind !== 'interaction' || entry.request.id !== review?.id).map(entry => entry.kind === 'interaction' ? this.renderQuestion(entry.request) : entry.kind === 'reads' ? this.renderReadGroup(entry.id, entry.actions, snapshot!) : entry.kind === 'action' ? this.renderAction(entry.action, snapshot!) : <article className={entry.message.role === 'user' ? 'chat-user-message' : 'chat-assistant-message'} key={entry.message.id}><div className="chat-message-author">{entry.message.role === 'user' ? 'You' : 'Assistant'}</div>{entry.message.role === 'user' ? <p>{entry.message.text}</p> : <>{entry.message.localOnly ? <CompactChatReport text={entry.message.text} onLink={href => void this.openChatLink(href)} /> : <ChatMarkdown text={entry.message.text} onLink={href => void this.openChatLink(href)} />}</>}<time dateTime={new Date(entry.message.createdAt).toISOString()}>{new Date(entry.message.createdAt).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false })}</time></article>)}{review && this.renderWorkflowReview(review)}</div>
@@ -331,16 +366,20 @@ export class ProjectChatWidget extends ReactWidget {
                     {this.renderWorkflow(active!)}
                     <div className="chat-completed-actions">
                         <button className="theia-button" disabled={this.busy || !this.contextReady} onClick={() => this.newChat()}>New task</button>
-                        {this.followUpOptions.map(workflow => <button key={workflow.id} className="theia-button secondary" disabled={this.busy || !this.contextReady}
-                            onClick={() => this.startFollowUp(workflow.id)}>Start {workflow.name}</button>)}
+
                     </div>
                     {this.followUpError && <div className="chat-runtime-error" role="alert">{this.followUpError}</div>}
                 </div>}
                 {active && !readOnly && <div className="chat-composer-area">
                     {active && this.renderWorkflow(active)}
-                    {latestRun?.error && <div className="chat-runtime-error" role="alert">{latestRun.error}</div>}
+                    {active.workflow?.phase === 'completed' && !running && <div className="chat-completed-actions">
+                        {this.followUpOptions.map(workflow => <button key={workflow.id} className="theia-button secondary" disabled={this.busy || !this.contextReady || !!question || !!workflowSelection || !!toolAccess} onClick={() => this.startFollowUp(workflow.id)}>Continue: {workflow.name}</button>)}
+                        <button className="theia-button secondary" disabled={this.busy || !!question || !!workflowSelection} onClick={() => void this.perform(() => this.tasks.complete(active.id))}>Complete task</button>
+                    </div>}
+                    {this.followUpError && <div className="chat-runtime-error" role="alert">{this.followUpError}</div>}
+                    {latestRun?.error && (latestRun.providerProblem || latestRun.kind === 'model' && latestRun.state === 'failed' && !latestRun.providerId ? <ModelConnectionRecovery key={latestRun.id} problem={latestRun.providerProblem || modelProblem(snapshot?.providerId || '', 'unknown')} service={this.modelConnections} openExternal={url => this.windows.openNewWindow(url, { external: true })} /> : <div className="chat-runtime-error" role="alert">{latestRun.error}</div>)}
                     {active && (pausedWorkflow || ['failed', 'cancelled', 'interrupted'].includes(active.state)) && <div className="chat-run-controls"><span>{pausedWorkflow ? 'Workflow paused before the step result.' : `${stateLabel(active.state)}. Nothing will restart automatically.`}</span>{snapshot?.messages.some(message => message.role === 'user') && <button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.resume(active.id))}>Continue</button>}</div>}
-                    <form className="chat-composer" onSubmit={event => { event.preventDefault(); this.send(); }}><textarea aria-label="Message" placeholder={toolAccess ? 'Review the requested step tools above…' : workflowSelection ? 'Choose how to proceed above…' : question ? (question.question?.options.length ? 'Choose an option above, or type your answer…' : 'Type your answer…') : active?.workflow?.phase === 'review' ? 'Ask about the result or describe changes…' : 'Describe a task or answer the current questions…'} rows={3} maxLength={32000} disabled={this.loading || !active || !!workflowSelection || !!toolAccess} value={draft} onChange={event => this.setDraft(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); this.send(); } }} /><div className="chat-composer-toolbar"><button type={running ? 'button' : 'submit'} aria-label={running ? 'Stop' : 'Send message'} title={running ? 'Stop' : 'Send message'} disabled={this.busy || this.loading || !active || (!running && (!!workflowSelection || !!toolAccess || !draft.trim()))} onClick={running ? () => void this.perform(() => this.tasks.cancel(active!.id)) : undefined}><Icon name={running ? 'stop' : 'send'} /></button></div></form><div className={`chat-composer-hint${this.storageWarning ? ' chat-runtime-error' : ''}`} role={this.storageWarning ? 'alert' : undefined}>{this.storageWarning || (toolAccess ? 'Review the requested step tools above to continue.' : workflowSelection ? 'Select a workflow above to continue.' : 'Enter to send · Shift + Enter for a new line')}</div></div>}
+                    <form className="chat-composer" onSubmit={event => { event.preventDefault(); this.send(); }}>{this.dictation.active ? <div className="chat-dictation-live" ref={node => { if (node) node.scrollTop = node.scrollHeight; }} role="textbox" aria-label="Message" aria-readonly="true"><span>{this.dictation.stableText}</span>{this.dictation.stableText && this.dictation.tentativeText && !/\s$/.test(this.dictation.stableText) ? ' ' : ''}<span className="chat-dictation-tentative">{this.dictation.tentativeText}</span>{!this.dictation.stableText && !this.dictation.tentativeText && <span className="chat-dictation-tentative">Listening…</span>}</div> : <textarea readOnly={this.dictation.active} aria-label="Message" placeholder={toolAccess ? 'Review the requested step tools above…' : workflowSelection ? 'Choose how to proceed above…' : question ? (question.question?.options.length ? 'Choose an option above, or type your answer…' : 'Type your answer…') : active?.workflow?.phase === 'review' ? 'Ask about the result or describe changes…' : 'Describe a task or answer the current questions…'} rows={3} maxLength={32000} disabled={this.loading || !active || !!workflowSelection || !!toolAccess} value={draft} onChange={event => this.setDraft(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); this.send(); } }} />}<div className="chat-composer-toolbar"><span className={`chat-dictation-hint${this.dictation.state === 'recording' ? ' is-listening' : ''}`} role="status">{this.dictation.state === 'preparing' ? 'Preparing microphone and Parakeet…' : this.dictation.state === 'recording' ? 'Listening · stop to edit or send' : this.dictation.state === 'finishing' ? 'Finishing dictation…' : this.dictation.hint}</span><button type="button" className="dictation-button" aria-label={this.dictation.active ? 'Stop dictation' : 'Start dictation'} title={this.dictation.active ? 'Stop dictation' : this.speechSetup.status?.state === 'ready' ? 'Dictate with local Parakeet' : 'Parakeet setup is not ready. Open Settings → Voice.'} aria-pressed={this.dictation.active} disabled={this.dictation.state === 'finishing' || !this.dictation.active && (this.busy || this.loading || !!workflowSelection || !!toolAccess || this.speechSetup.status?.state !== 'ready')} onClick={() => this.toggleDictation()}><Icon name={this.dictation.active ? 'stop' : 'microphone'} /></button><button type={running ? 'button' : 'submit'} aria-label={running ? 'Stop' : 'Send message'} title={running ? 'Stop' : 'Send message'} disabled={this.busy || this.loading || !active || (!running && (this.dictation.active || !!workflowSelection || !!toolAccess || !draft.trim()))} onClick={running ? () => void this.perform(() => this.tasks.cancel(active!.id)) : undefined}><Icon name={running ? 'stop' : 'send'} /></button></div></form>{this.dictation.error && <div className="chat-dictation-error" role="alert">{this.dictation.error}<button type="button" onClick={() => void this.speechSetup.openSettings()}>Voice settings</button></div>}<div className={`chat-composer-hint${this.storageWarning ? ' chat-runtime-error' : ''}`} role={this.storageWarning ? 'alert' : undefined}>{this.storageWarning || (toolAccess ? 'Review the requested step tools above to continue.' : workflowSelection ? 'Select a workflow above to continue.' : 'Enter to send · Shift + Enter for a new line')}</div></div>}
                 </> : this.renderSetup()}
             </main>
             {showChat && this.historyVisible && <><div className="chat-history-resizer" role="separator" aria-label="Resize tasks panel" aria-orientation="vertical" aria-valuemin={190} aria-valuemax={520} aria-valuenow={this.historyWidth} tabIndex={0}
@@ -376,25 +415,26 @@ export class ProjectChatWidget extends ReactWidget {
         </div>;
     }
     protected renderAction(action: Action, snapshot: TaskSnapshot): React.ReactNode {
-        const request = snapshot.interactions.find(item => item.kind === 'action_approval' && item.actionId === action.id && item.state === 'pending');
-        const pending = action.state === 'awaiting_approval' && !!request;
+        const request = snapshot.interactions.find(item => item.kind === 'action_approval' && item.actionId === action.id && item.state === 'pending')
+            || snapshot.interactions.find(item => item.kind === 'action_approval' && item.actionId === action.id);
+        const pending = action.state === 'awaiting_approval' && request?.state === 'pending';
         const published = publicationResult(action);
         if (published) {
             const label = published.status === 'published' ? 'Branch published' : 'Pull request ready';
-            return <section className="chat-question" key={action.id} aria-label={label}><h3>{label}</h3>
+            return <ChatPanel className="chat-question" key={action.id} aria-label={label}><h3>{label}</h3>
                 <a href={published.url} target="_blank" rel="noopener noreferrer">
                     {published.status !== 'published' ? 'Open pull request' : published.linkKind === 'form' ? 'Open pull request form' : 'Open remote repository'}
                 </a>
-            </section>;
+            </ChatPanel>;
         }
         if (['git_pull_request', 'github_pull_request'].includes(toolOperation(action)) && pending) {
             const review = request.review;
-            return <section className="chat-question" key={action.id} aria-label="Create remote pull request">
+            return <ChatPanel className="chat-question" key={action.id} aria-label="Create remote pull request">
                 <h3>Create remote pull request?</h3>
                 <p><strong>{String(review?.title)}</strong></p>
                 <p>{String(review?.destination)} · <code>{String(review?.branch)}</code> → <code>{String(review?.base)}</code></p>
                 <p>Publish commit <code>{String(review?.commit)}</code> and open a pull request or its form.</p>
-                <details><summary>Pull request description</summary><ChatMarkdown text={String(review?.description || '')} onLink={href => void this.openChatLink(href)} /></details>
+                <ChatDisclosure title="Pull request description"><ChatMarkdown text={String(review?.description || '')} onLink={href => void this.openChatLink(href)} /></ChatDisclosure>
                 <div className="chat-action-buttons">
                     <button disabled={this.busy} onClick={() => void this.perform(async () => {
                         this.pendingPublicationLinks.add(action.id);
@@ -403,33 +443,83 @@ export class ProjectChatWidget extends ReactWidget {
                     })}>Publish and open PR</button>
                     <button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request.id, { approved: false }))}>Keep commit local</button>
                 </div>
-            </section>;
+            </ChatPanel>;
+        }
+        const approve = (label: string) => pending ? <>
+            <button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: true }))}>{label}</button>
+            <button className="secondary" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: false }))}>Deny</button>
+        </> : undefined;
+        if (request?.review?.kind === 'script' || toolOperation(action) === 'shell_run') {
+            const review = request?.review;
+            const assessment = review?.assessment as ToolRiskAssessment | undefined;
+            let result: { output?: string; state?: string; exitCode?: number } = {};
+            try { result = JSON.parse(action.result || '{}'); } catch { /* No result yet. */ }
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} assessment={assessment} title="Shell" target={String(action.args.repository)} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
+
+                <ChatDisclosure title="View script"><ChatCodeBlock language="bash" text={String(review?.script || action.args.script || '')} /></ChatDisclosure>
+                {pending && <p className="chat-card-notice">{String(review?.warning || '')}</p>}
+                {action.error && <p className="chat-runtime-error">{action.error}</p>}
+                {action.state === 'running' && <p>Running or reviewing output locally. Use Stop to cancel.</p>}
+                {result.output !== undefined && <ChatDisclosure title={`Locally redacted output · Exit ${result.exitCode}`}><ChatCodeBlock text={result.output} /></ChatDisclosure>}
+            </ChatToolCard>;
         }
         if (toolOperation(action).startsWith('docker_')) {
             let result: { state?: string; exitCode?: number; output?: string; truncated?: boolean; sourceChanged?: boolean; endpoint?: string } = {};
             try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted action. */ }
             const review = request?.review;
-            return <section className="chat-git-review" key={action.id}><strong>Docker · {action.method || toolOperation(action).slice(7)} · {result.state || stateLabel(action.state)}</strong><pre>{JSON.stringify(action.args.arguments || [])}</pre>{action.error && <p className="chat-runtime-error">{action.error}</p>}{pending && <><p>{String(review?.label)}<br /><code>{String(review?.endpoint)}</code></p>{Array.isArray(review?.containers) && review.containers.length > 0 && <ul>{(review.containers as { name: string; id: string }[]).map(container => <li key={container.id}>{container.name} · <code>{container.id}</code></li>)}</ul>}<p>Repository: {String(action.args.repository)} · Timeout: {String(review?.timeoutSeconds)}s · Output limit: {String(review?.outputLimit)} bytes</p><p className="check-local-notice">{String(review?.warning)}</p><div className="check-buttons"><button className="theia-button" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: true }))}>Allow Docker action</button><button className="theia-button secondary" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: false }))}>Deny</button></div></>}{result.sourceChanged && <p>Repository source changed during this run. Verify the final source again.</p>}{action.state === 'running' && <p>Running. Use Stop below to cancel.</p>}{action.result && <details><summary>Result{result.exitCode !== undefined ? ` · Exit ${result.exitCode}` : ''}{result.truncated ? ' · output limited' : ''}</summary><pre>{result.output || action.result}</pre></details>}</section>;
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={`Docker · ${action.method || toolOperation(action).slice(7)}`} target={String(action.args.repository || '')} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Docker action')}>
+                <ChatDisclosure title="Command arguments"><ChatCodeBlock language="json" text={JSON.stringify(action.args.arguments || [], undefined, 2)} /></ChatDisclosure>
+                {action.error && <p className="chat-runtime-error">{action.error}</p>}
+                {pending && <><p>{String(review?.label)} · <code>{String(review?.endpoint)}</code></p>{Array.isArray(review?.containers) && review.containers.length > 0 && <ul>{(review.containers as { name: string; id: string }[]).map(container => <li key={container.id}>{container.name} · <code>{container.id}</code></li>)}</ul>}<p>Timeout: {String(review?.timeoutSeconds)}s · Output limit: {String(review?.outputLimit)} bytes</p><p className="chat-card-notice">{String(review?.warning)}</p></>}
+                {result.sourceChanged && <p>Repository source changed during this run. Verify the final source again.</p>}
+                {action.state === 'running' && <p>Running. Use Stop below to cancel.</p>}
+                {action.result && <ChatDisclosure title={`Result${result.exitCode !== undefined ? ` · Exit ${result.exitCode}` : ''}${result.truncated ? ' · output limited' : ''}`}><ChatCodeBlock text={result.output || action.result} /></ChatDisclosure>}
+            </ChatToolCard>;
         }
         if (toolOperation(action) === 'git') {
             let result: { state?: string; exitCode?: number; output?: string; truncated?: boolean } = {};
-            try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted actions may not have a structured result. */ }
+            try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted action. */ }
             const review = request?.review;
-            return <section className="chat-git-review" key={action.id}><strong>Git · {String(action.args.repository)} · {result.state || stateLabel(action.state)}</strong><pre>{JSON.stringify(action.args.arguments)}</pre>{action.error && <p className="chat-runtime-error">{action.error}</p>}{pending && <><p>Branch: <strong>{String(review?.branch || 'Detached HEAD')}</strong> · Working tree: {review?.clean ? 'clean' : 'has changes'} · Policy category: {String(review?.category)}</p><p className="check-local-notice">{String(review?.warning)}</p><div className="check-buttons"><button className="theia-button" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: true }))}>Allow Git action</button><button className="theia-button secondary" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: false }))}>Deny</button></div></>}{action.result && <details><summary>Result{result.exitCode !== undefined ? ` · Exit ${result.exitCode}` : ''}{result.truncated ? ' · output limited' : ''}</summary><pre>{result.output || action.result}</pre></details>}</section>;
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title="Git" target={String(action.args.repository)} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Git action')}>
+                <ChatDisclosure title="Command arguments"><ChatCodeBlock language="json" text={JSON.stringify(action.args.arguments || [], undefined, 2)} /></ChatDisclosure>
+                {action.error && <p className="chat-runtime-error">{action.error}</p>}
+                {pending && <><p>Branch: <strong>{String(review?.branch || 'Detached HEAD')}</strong> · Working tree: {review?.clean ? 'clean' : 'has changes'} · Policy: {String(review?.category)}</p><p className="chat-card-notice">{String(review?.warning)}</p></>}
+                {action.result && <ChatDisclosure title={`Result${result.exitCode !== undefined ? ` · Exit ${result.exitCode}` : ''}${result.truncated ? ' · output limited' : ''}`}><ChatCodeBlock text={result.output || action.result} /></ChatDisclosure>}
+            </ChatToolCard>;
         }
         if ((!action.handlerId && action.tool.startsWith('project_')) || request?.review?.kind === 'project-tool') {
             let result: { state?: string; toolName?: string; error?: string; sourceChanged?: boolean } = {};
-            try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted runs may have no result. */ }
+            try { result = JSON.parse(action.result || '{}'); } catch { /* No result yet. */ }
             const plan = request?.review as unknown as ToolPlan | undefined;
-            return <section className="chat-tool-run" key={action.id}><strong>{plan?.tool.name || result.toolName || action.tool} · {result.state || stateLabel(action.state)}</strong>{action.error && <p className="chat-runtime-error">{action.error}</p>}{result.error && <p className="chat-runtime-error">{result.error}</p>}{pending && plan && <><ToolRunReview plan={plan} share={true} /><div className="tool-buttons"><button className="theia-button" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: true }))}>Allow tool execution</button><button className="theia-button secondary" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: false }))}>Deny</button></div></>}{result.sourceChanged && <p>Source changed during this run. Final source remains unverified.</p>}{action.state === 'running' && <p>Running. Use Stop below to cancel.</p>}</section>;
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={plan?.tool.name || result.toolName || toolLabel(toolOperation(action))} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error || !!result.error} actions={approve('Allow tool execution')}>
+                {action.error && <p className="chat-runtime-error">{action.error}</p>}{result.error && <p className="chat-runtime-error">{result.error}</p>}
+                {pending && plan && <ToolRunReview plan={plan} share={true} />}
+                {result.sourceChanged && <p>Source changed during this run. Final source remains unverified.</p>}
+                {action.state === 'running' && <p>Running. Use Stop below to cancel.</p>}
+                {action.result && <ChatCodeBlock language="json" text={action.result} />}
+            </ChatToolCard>;
+        }
+        if (request?.review?.kind === 'capability' || (action.prepared?.review as {kind?:string}|undefined)?.kind === 'capability') {
+            const review = (request?.review || action.prepared?.review) as unknown as import('../common/tool-review').CapabilityReview;
+            return <ChatToolCard key={action.id} title={review.title} target={review.target} status={stateLabel(action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
+                <p>{review.summary}</p>
+                <ChatDisclosure title="Arguments"><ChatCodeBlock language="json" text={JSON.stringify(review.payload, undefined, 2)} /></ChatDisclosure>
+                {review.warning && <p className="chat-card-notice">{review.warning}</p>}
+                {action.error && <p className="chat-runtime-error">{action.error}</p>}
+                {action.result && <ChatDisclosure title="Result"><ChatCodeBlock language="json" text={action.result} /></ChatDisclosure>}
+            </ChatToolCard>;
         }
         const target = toolOperation(action).startsWith('changeset_') ? String(action.args.name || 'changesets') : toolOperation(action).startsWith('workflow_') ? String(action.args.stepId || 'Current step') : toolOperation(action) === 'context_get' ? `${action.args.repository} · ${(action.args.topics as string[] || []).join(', ')}` : ['context_index', 'context_publish', 'repository_analyze'].includes(toolOperation(action)) ? String(action.args.repository || 'Project context') : action.args.repository ? `${action.args.repository} / ${action.args.path || '.'}${action.args.query ? ` · ${action.args.query}` : ''}` : String(action.args.path || action.args.query || action.args.id || action.args.anchor || (toolOperation(action) === 'repositories_list' ? 'Connected repositories' : 'Project'));
-        return <details className="chat-tool-row" key={action.id} aria-label={toolLabel(toolOperation(action))}><summary><span>{toolLabel(toolOperation(action))}</span><code>{target}</code><small>{stateLabel(action.state)}</small></summary><div className="chat-tool-details">{action.error && <p className="chat-runtime-error">{action.error}</p>}{toolOperation(action) === 'context_update' && pending && <><p>This proposal changes durable architecture memory. Task execution notes belong in ChangeSets.</p><pre>{JSON.stringify(action.args, undefined, 2)}</pre></>}{action.result && <pre>{action.result}</pre>}{pending && <div className="chat-action-buttons"><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: true }))}>Approve</button><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request!.id, { approved: false }))}>Deny</button></div>}</div></details>;
+        return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={toolLabel(toolOperation(action))} target={target} status={stateLabel(action.state)} expanded={pending || !!action.error} actions={approve('Approve')}>
+            {action.error && <p className="chat-runtime-error">{action.error}</p>}
+            {toolOperation(action) === 'context_update' && pending && <><p>This proposal changes durable architecture memory. Task execution notes belong in ChangeSets.</p><ChatCodeBlock language="json" text={JSON.stringify(action.args, undefined, 2)} /></>}
+            {action.result && <ChatCodeBlock language="json" text={action.result} />}
+        </ChatToolCard>;
     }
     protected renderWorkflowReview(request: InteractionRequest): React.ReactNode {
         const task = this.snapshot?.task;
         const workflow = task?.workflow;
-        const pending = task && !isTaskClosed(task) && request.state === 'pending' && workflow?.phase === 'review'
+        const pending = task && !isTaskClosed(task) && request.state === 'pending' && request.workflowRunId === workflow?.instanceId && workflow?.phase === 'review'
             && workflow.waitingFor === request.id && workflow.pending?.revision === request.revision;
         if (!pending) return null;
         return <div className="chat-workflow-approval" key={request.id} aria-label="Workflow step review">
@@ -439,14 +529,14 @@ export class ProjectChatWidget extends ReactWidget {
     }
     protected renderQuestion(request: InteractionRequest): React.ReactNode {
         if (request.kind === 'workflow_approval') return this.renderWorkflowReview(request);
-        if (request.kind === 'workflow_tools') return <section className="chat-question" key={request.id} aria-label="Step tool access"><h3>Enable tools for this step</h3><strong>{request.toolAccess?.stepTitle}</strong><p>{request.toolAccess?.reason}</p><ul>{request.toolAccess?.tools.map(tool => <li key={tool.id}><strong>{tool.label}</strong><p>{tool.description}</p></li>)}</ul><p>Applies to this task step only. Tool policies and required approvals remain in effect.</p>{request.state === 'pending' ? <div className="chat-action-buttons"><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request.id, { approved: true }))}>Enable and continue</button><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request.id, { approved: false }))}>Keep current tools</button></div> : <small>{request.state === 'answered' ? (request.response && 'approved' in request.response && request.response.approved ? 'Methods enabled for this step.' : 'Current tools kept.') : 'Access request closed.'}</small>}</section>;
-        if (request.kind === 'tool_proposal') return <section className="chat-question" key={request.id} aria-label="Tool proposal"><strong>Proposed tool · {request.tool?.name}</strong>{request.state === 'pending' ? <ToolEditor tool={request.tool!} implementations={this.implementationChoices.length ? this.implementationChoices : undefined} builtin={request.tool?.id.startsWith('builtin.')} editing busy={this.busy} saveLabel="Approve tool definition" cancelLabel="Reject proposal" onSave={tool => void this.perform(() => this.tasks.respondInteraction(request.id, { save: true, tool }))} onCancel={() => void this.perform(() => this.tasks.respondInteraction(request.id, { save: false }))} /> : <p>{request.state === 'answered' ? (request.response && 'save' in request.response && request.response.save ? 'Tool saved and available. No execution was performed.' : 'Proposal rejected.') : 'Proposal closed.'}</p>}</section>;
+        if (request.kind === 'workflow_tools') return <ChatPanel className="chat-question" key={request.id} aria-label="Step tool access"><h3>Enable tools for this step</h3><strong>{request.toolAccess?.stepTitle}</strong><p>{request.toolAccess?.reason}</p><ul>{request.toolAccess?.tools.map(tool => <li key={tool.id}><strong>{tool.label}</strong><p>{tool.description}</p></li>)}</ul><p>Applies to this task step only. Tool policies and required approvals remain in effect.</p>{request.state === 'pending' ? <div className="chat-action-buttons"><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request.id, { approved: true }))}>Enable and continue</button><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(request.id, { approved: false }))}>Keep current tools</button></div> : <small>{request.state === 'answered' ? (request.response && 'approved' in request.response && request.response.approved ? 'Methods enabled for this step.' : 'Current tools kept.') : 'Access request closed.'}</small>}</ChatPanel>;
+        if (request.kind === 'tool_proposal') return <ChatPanel className="chat-question" key={request.id} aria-label="Tool proposal"><strong>Proposed tool · {request.tool?.name}</strong><p>Installs or updates a shared IDE tool. The proposed access rules apply to this project.</p>{request.state === 'pending' ? <ToolEditor tool={request.tool!} implementations={this.implementationChoices.length ? this.implementationChoices : undefined} builtin={request.tool?.id.startsWith('builtin.')} editing busy={this.busy} saveLabel="Approve tool definition" cancelLabel="Reject proposal" onSave={tool => void this.perform(() => this.tasks.respondInteraction(request.id, { save: true, tool }))} onCancel={() => void this.perform(() => this.tasks.respondInteraction(request.id, { save: false }))} /> : <p>{request.state === 'answered' ? (request.response && 'save' in request.response && request.response.save ? 'Tool saved and available. No execution was performed.' : 'Proposal rejected.') : 'Proposal closed.'}</p>}</ChatPanel>;
         const question = request.question!;
         let selected: string | undefined;
-        try { selected = request.result && JSON.parse(request.result).optionId; } catch { /* Old interrupted actions may not have an answer. */ }
+        try { selected = request.result && JSON.parse(request.result).optionId; } catch { /* Unanswered interactions have no selected option. */ }
         const pending = request.state === 'pending';
         const isWorkflowSelection = request.kind === 'workflow_selection';
-        return <section className="chat-question" key={request.id} aria-label={isWorkflowSelection ? 'Choose workflow' : 'Question from assistant'}>
+        return <ChatPanel className="chat-question" key={request.id} aria-label={isWorkflowSelection ? 'Choose workflow' : 'Question from assistant'}>
             {isWorkflowSelection && <h3>Choose how to proceed</h3>}
             <strong>{question.question}</strong>
             {question.options.length > 0 && <div className="chat-question-options">{question.options.map(option => {
@@ -461,7 +551,7 @@ export class ProjectChatWidget extends ReactWidget {
                 </button>;
             })}</div>}
             <small>{request.kind === 'workflow_selection' ? (pending ? 'Your selection starts the process. Nothing runs before you choose.' : request.state === 'answered' ? 'Selection confirmed.' : 'Selection closed.') : pending ? (question.options.length ? 'Choose an option, or type your own answer below.' : 'Type your answer below.') : request.state === 'cancelled' || request.state === 'invalidated' ? 'Question closed.' : 'Answer sent.'}</small>
-        </section>;
+        </ChatPanel>;
     }
     protected renderReadGroup(id: string, actions: Action[], snapshot: TaskSnapshot): React.ReactNode {
         const byPath = new Map<string, ReadFileSummary>();
@@ -471,6 +561,9 @@ export class ProjectChatWidget extends ReactWidget {
         const approvals = actions.filter(action => action.state === 'awaiting_approval' && snapshot.approvals.some(approval => approval.actionId === action.id && approval.state === 'pending'));
         const working = actions.some(action => ['requested', 'running'].includes(action.state));
         const title = approvals.length ? `Read ${files.length} ${files.length === 1 ? 'file' : 'files'} · approval needed` : working ? `Reading files · ${read}/${files.length}` : failed ? `Read ${read} of ${files.length} files · ${failed} failed` : `Read ${read} ${read === 1 ? 'file' : 'files'}`;
-        return <section className={`chat-read-group${failed ? ' has-errors' : ''}`} key={id} aria-label="File reads"><details><summary><span className="chat-read-icon" aria-hidden="true">{working ? '◌' : failed ? '!' : '✓'}</span><span>{title}</span></summary><ul>{files.map(file => <li key={file.path}><code title={file.path}>{file.path}</code><small>{file.status === 'read' ? 'Read' : file.status === 'reading' ? 'Reading…' : stateLabel(file.status)}</small>{file.error && <p className="chat-runtime-error">{file.error}</p>}</li>)}</ul>{files.length === 0 && actions.filter(action => action.error).map(action => <p className="chat-runtime-error" key={action.id}>{action.error}</p>)}</details>{approvals.map(action => <div className="chat-read-approval" key={action.id}><span>{action.reason}</span><div className="chat-action-buttons"><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(snapshot.interactions.find(item => item.actionId === action.id && item.state === 'pending')!.id, { approved: true }))}>Approve {readPaths(action).length} {readPaths(action).length === 1 ? 'file' : 'files'}</button><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(snapshot.interactions.find(item => item.actionId === action.id && item.state === 'pending')!.id, { approved: false }))}>Deny</button></div></div>)}</section>;
+        return <ChatToolCard key={id} title={title} status={approvals.length ? 'Needs approval' : working ? 'Working' : failed ? 'Has errors' : 'Completed'} expanded={approvals.length > 0} actions={approvals.length > 0 ? approvals.map(action => <div className="chat-read-approval" key={action.id}><span>{action.reason}</span><div className="chat-action-buttons"><button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(snapshot.interactions.find(item => item.actionId === action.id && item.state === 'pending')!.id, { approved: true }))}>Approve {readPaths(action).length} {readPaths(action).length === 1 ? 'file' : 'files'}</button><button className="secondary" disabled={this.busy} onClick={() => void this.perform(() => this.tasks.respondInteraction(snapshot.interactions.find(item => item.actionId === action.id && item.state === 'pending')!.id, { approved: false }))}>Deny</button></div></div>) : undefined}>
+            <ul className="chat-read-files">{files.map(file => <li key={file.path}><code title={file.path}>{file.path}</code><small>{file.status === 'read' ? 'Read' : file.status === 'reading' ? 'Reading…' : stateLabel(file.status)}</small>{file.error && <p className="chat-runtime-error">{file.error}</p>}</li>)}</ul>
+            {files.length === 0 && actions.filter(action => action.error).map(action => <p className="chat-runtime-error" key={action.id}>{action.error}</p>)}
+        </ChatToolCard>;
     }
 }

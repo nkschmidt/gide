@@ -1,3 +1,4 @@
+import { ProjectButton } from './project-button';
 import * as React from '@theia/core/shared/react';
 import { ConnectedRepository, ProjectService } from '../common/project-service';
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog/file-dialog-service';
@@ -56,20 +57,20 @@ export function RepositoryConnectForm(props: RepositoryFormProps): React.ReactEl
         'aria-invalid': error?.field === field,
         'aria-describedby': error?.field === field ? `${sourceId}-${field}-error` : undefined
     });
-    return <form onSubmit={event => { event.preventDefault(); void connect(); }}>
+    return <form className="project-form-stack" onSubmit={event => { event.preventDefault(); void connect(); }}>
         <label>Repository name<input ref={nameInput} {...validation('name')} value={id} disabled={props.busy} placeholder="backend" onChange={event => { setId(event.currentTarget.value); setError(undefined); }} />{fieldError('name')}</label>
         <fieldset className="repository-source"><legend>Source</legend><div>
-            <button type="button" aria-pressed={kind === 'local'} disabled={props.busy} onClick={() => { setKind('local'); setSource(''); setError(undefined); }}>Existing folder</button>
-            <button type="button" aria-pressed={kind === 'remote'} disabled={props.busy} onClick={() => { setKind('remote'); setSource(''); setError(undefined); }}>Clone from Git URL</button>
+            <ProjectButton type="button" aria-pressed={kind === 'local'} disabled={props.busy} onClick={() => { setKind('local'); setSource(''); setError(undefined); }}>Existing folder</ProjectButton>
+            <ProjectButton type="button" aria-pressed={kind === 'remote'} disabled={props.busy} onClick={() => { setKind('remote'); setSource(''); setError(undefined); }}>Clone from Git URL</ProjectButton>
         </div></fieldset>
-        <label htmlFor={sourceId}>{kind === 'local' ? 'Repository folder' : 'Remote Git URL'}</label>
+        <div className="project-form-field"><label htmlFor={sourceId}>{kind === 'local' ? 'Repository folder' : 'Remote Git URL'}</label>
         <div className="folder-input">
             <input ref={sourceInput} {...validation('source')} id={sourceId} value={source} disabled={props.busy} placeholder={kind === 'local' ? 'Select a Git repository folder' : 'https://github.com/owner/repository.git'} onChange={event => { setSource(event.currentTarget.value); setError(undefined); }} />
-            {kind === 'local' && <button type="button" disabled={props.busy} onClick={() => void browse()}>Browse…</button>}
+            {kind === 'local' && <ProjectButton type="button" disabled={props.busy} onClick={() => void browse()}>Browse…</ProjectButton>}
         </div>
         {kind === 'remote' && <p className="form-hint">Private repositories use your configured SSH agent or Git credential helper.</p>}
-        {fieldError('source')}
-        <button type="submit" className="primary-setup" disabled={props.busy}>{props.busy ? 'Working…' : 'Connect repository'}</button>
+        {fieldError('source')}</div>
+        <ProjectButton type="submit" variant="primary" disabled={props.busy}>{props.busy ? 'Working…' : 'Connect repository'}</ProjectButton>
     </form>;
 }
 
@@ -82,7 +83,7 @@ export function ConnectedRepositoryList({ repositories, busy, onRemove }: {
         <h3>CONNECTED REPOSITORIES ({repositories.length})</h3>
         {repositories.map(repository => <div className="connected-repository" key={repository.id}>
             <div><strong>{repository.id}</strong><small>{repository.path}</small></div>
-            <button type="button" disabled={busy} aria-label={`Disconnect ${repository.id}`} onClick={() => onRemove(repository.id)}>Disconnect</button>
+            <ProjectButton variant="danger" type="button" disabled={busy} aria-label={`Disconnect ${repository.id}`} onClick={() => onRemove(repository.id)}>Disconnect</ProjectButton>
         </div>)}
     </section>;
 }

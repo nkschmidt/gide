@@ -1,0 +1,13 @@
+# IDE catalog and project policies
+
+Tools are installed once per IDE data directory. Built-ins and custom definitions share one catalog; new projects do not create or populate a `tools` directory. The Tools page remains the management interface. The Explorer omits the former top-level project Tools directory, while directories named `tools` inside connected source repositories remain visible.
+
+`ToolCatalogRepository` stores definitions, implementation bindings and IDE default policies. `ProjectToolRepository` composes that catalog with `ProjectToolPolicyRepository`, which stores project identity and explicit access-rule overrides outside the source tree. No tool implementation or source code is copied into a project policy record.
+
+A missing project override inherits the current IDE default. A stored project rule remains pinned when IDE defaults change, including when a later default temporarily happens to match it. Use **Use IDE defaults** to remove a project's overrides explicitly. The Tools editor offers two scopes: the current project's rules, and IDE defaults for all inheriting projects. Definition edits always affect the shared IDE installation; built-in definitions remain immutable except for access rules.
+
+New tool proposals install a shared definition after approval. Their requested policy applies to the current project; other projects inherit implementation defaults (native/TS execution starts at Ask). Proposals and the editor explain this scope before saving. TS installation consent is IDE-wide and tied to the exact code/configuration digest; a different project does not require the same code to be installed or approved again. New code still requires explicit approval.
+
+Effective tool revisions include the shared definition/default revision and project overrides. A definition or relevant policy update therefore invalidates stale prepared runs and approvals. Project changes do not rewrite IDE defaults. Missing/corrupt policies fail closed. Overrides referring to removed categories block that tool pending review or an explicit reset rather than silently falling back to a potentially broader default.
+
+Existing project directories are imported once. Definitions move into the IDE catalog and current project policies remain explicit overrides. Before removal, the original JSON files are copied to an application-data import backup. Conflicting custom definitions from different projects receive distinct IDs; workflow selections and task snapshots are rewritten to the imported ID. Installed method moves use stable handler bindings, preserving policies. The old directory is removed only after saving and verifying the import. Unsupported or concurrently modified source files are preserved for review.

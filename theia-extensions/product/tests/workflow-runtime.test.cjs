@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -31,7 +32,7 @@ async function fixture(t, steps, respond, observers = []) {
     const definitions = { get: async (_project, id) => { if (id !== 'custom') throw new Error('Unknown workflow'); return structuredClone(definition); }, list: async () => [{ id: 'custom', name: 'Custom process', description: '', stepCount: steps.length, updatedAt: 1 }] };
     const tools = new ToolRegistry(); tools.register(new AskUserTool()); const engine = new WorkflowEngine(store, definitions, tools, observers); engine.register(tools); tools.register(new ReadFilesExecutor()); registerGitTools(tools, engine); registerWriteTools(tools, engine);
     for (const item of steps) { if (item.tools === undefined) item.tools = tools.catalog().filter(entry => !entry.executor.workflowOperations?.length || entry.executor.workflowOperations.every(operation => item.operations?.includes(operation))).map(entry => entry.executor.definition.name); delete item.operations; }
-    const runtime = new TaskRuntime(store, scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Need clarification.', calls: [] })) }), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Need clarification.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const task = runtime.create(project); const context = { projectPath: project, taskId: task.id, signal: new AbortController().signal, purpose: 'chat' };
     const execute = async (name, args) => { const tool = tools.get(name); const prepared = await tool.prepare(args, context); return JSON.parse(await tool.execute(args, prepared, context)); };
     t.after(async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 40)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
@@ -67,8 +68,10 @@ test('clarification pauses the same step, approval survives recovery, and workfl
     await assert.rejects(() => f.runtime.approveStep(f.task.id, pending.revision - 1), /changed/);
     const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = new WorkflowEngine(reopened, f.definitions, tools); engine.register(tools);
     let resumed = 0;
-    const runtime = new TaskRuntime(reopened, scriptedProvider({ id: 'fake', respond: async () => ++resumed === 1 ? call('workflow_ready', { criteria: [] }) : call('workflow_report', report('Finished.')) }), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
-    await runtime.approveStep(f.task.id, pending.revision); await until(() => reopened.task(f.task.id).state === 'completed');
+    const runtime = new TaskRuntime(reopened, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: async () => ++resumed === 1 ? call('workflow_ready', { criteria: [] }) : call('workflow_report', report('Finished.')) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    await runtime.approveStep(f.task.id, pending.revision); await until(() => reopened.task(f.task.id).state === 'waiting_workflow');
+    assert.equal(reopened.task(f.task.id).closedAt, undefined);
+    runtime.complete(f.task.id);
     assert.ok(reopened.task(f.task.id).closedAt);
     assert.equal(reopened.task(f.task.id).draft, '');
     assert.throws(() => runtime.send(f.task.id, 'Reopen it', 'too-late'), /task is closed/i);
@@ -142,7 +145,7 @@ test('workflow recommendation survives recovery and the user can choose a differ
     f.runtime.shutdown();
     const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = new WorkflowEngine(reopened, f.definitions, tools); engine.register(tools);
     let resumed = 0;
-    const runtime = new TaskRuntime(reopened, scriptedProvider({ id: 'fake', respond: async () => { resumed++; return { text: 'We can discuss it.', calls: [] }; } }), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    const runtime = new TaskRuntime(reopened, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: async () => { resumed++; return { text: 'We can discuss it.', calls: [] }; } })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     await runtime.respondInteraction(request.id, { optionId: 'chat' });
     await until(() => reopened.task(f.task.id).state === 'completed');
     assert.equal(reopened.task(f.task.id).workflowMode, 'chat'); assert.equal(reopened.task(f.task.id).workflow, undefined);
@@ -324,8 +327,8 @@ test('model round trip writes a reviewed plan, prepares its branch and edits onl
     await until(() => f.store.task(f.task.id).state === 'waiting_review');
     await until(() => !f.store.runs(f.task.id).some(run => run.state === 'running'));
     await f.runtime.approveStep(f.task.id, f.store.task(f.task.id).workflow.pending.revision);
-    await until(() => ['completed', 'failed'].includes(f.store.task(f.task.id).state));
-    assert.equal(f.store.task(f.task.id).state, 'completed', JSON.stringify(f.store.runs(f.task.id)));
+    await until(() => ['waiting_workflow', 'failed'].includes(f.store.task(f.task.id).state));
+    assert.equal(f.store.task(f.task.id).state, 'waiting_workflow', JSON.stringify(f.store.runs(f.task.id)));
     const actions = f.store.runs(f.task.id).flatMap(run => f.store.actions(run.id));
     assert.ok(actions.some(action => action.tool === 'repository_edit' && action.state === 'succeeded'));
     assert.equal(actions.filter(action => action.state === 'failed').length, 0);
@@ -364,7 +367,7 @@ test('chat questions retain the approval, requested changes repeat only affected
  phase='change';f.runtime.send(f.task.id,'Please adjust the implementation.','change');await until(()=>f.store.task(f.task.id).state==='waiting_review'&&f.store.task(f.task.id).workflow.pending.revision!==first);
  const workflow=f.store.task(f.task.id).workflow;assert.equal(workflow.results.find(x=>x.stepId==='agreement').revision,agreementRevision);assert.ok(workflow.history.some(x=>x.result.stepId==='build'));assert.ok(workflow.history.some(x=>x.result.stepId==='review'));assert.equal(seen.filter(x=>x==='agreement').length,2);
  await assert.rejects(()=>f.runtime.respondInteraction(oldRequest.id,{approved:true}),/no longer pending/);
- const current=f.runtime.snapshot(f.task.id).interactions.find(x=>x.kind==='workflow_approval'&&x.state==='pending');await f.runtime.respondInteraction(current.id,{approved:true});await until(()=>!!f.store.task(f.task.id).closedAt);assert.equal(f.store.task(f.task.id).workflow.phase,'completed');assert.ok(seen.includes('check'));
+ const current=f.runtime.snapshot(f.task.id).interactions.find(x=>x.kind==='workflow_approval'&&x.state==='pending');await f.runtime.respondInteraction(current.id,{approved:true});await until(()=>f.store.task(f.task.id).workflow.phase==='completed');assert.equal(f.store.task(f.task.id).workflow.phase,'completed');assert.ok(seen.includes('check'));
 });
 
 test('review discussion cannot execute a selected mutating tool or turn prose into approval',async t=>{
@@ -411,5 +414,12 @@ test('all mutating implementations require readiness even without a domain-speci
   switch(++turn){case 1:return call('custom_writer',{});case 2:return call('workflow_ready',{criteria:[]});case 3:return call('custom_writer',{});default:return call('workflow_report',report('Done.'));}
  });
  f.tools.register({definition:{name:'custom_writer',description:'A future installed mutating handler.',parameters:{}},access:require('../lib/node/harness/core/tool-access').scopeAccess({execute:'allow'},undefined,['write']),prepare:async()=>({scope:'execute'}),execute:async()=>{executed++;return 'done';}});
- await f.runtime.setWorkflow(f.task.id,'custom');f.runtime.send(f.task.id,'Start','one');await until(()=>!!f.store.task(f.task.id).closedAt);assert.equal(executed,1);const actions=f.runtime.snapshot(f.task.id).actions.filter(action=>action.tool==='custom_writer');assert.equal(actions[0].state,'failed');assert.match(actions[0].error,/Assess Ready/);assert.equal(actions[1].state,'succeeded');
+ await f.runtime.setWorkflow(f.task.id,'custom');f.runtime.send(f.task.id,'Start','one');await until(()=>f.store.task(f.task.id).workflow.phase==='completed');assert.equal(executed,1);const actions=f.runtime.snapshot(f.task.id).actions.filter(action=>action.tool==='custom_writer');assert.equal(actions[0].state,'failed');assert.match(actions[0].error,/Assess Ready/);assert.equal(actions[1].state,'succeeded');
+});
+
+test('byte-range editing uses the existing approved write pipeline and rejects stale source, invalid ranges and external paths',async t=>{
+ const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
+ const {findRanges}=require('../lib/node/harness/modules/file-ranges');const source=await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),found=findRanges(source,'value = 1',0);const edits=found.matches.map(({startByte,endByte})=>({startByte,endByte,expectedText:'value = 1',newText:'value = 2'}));
+ const args={repository:'back',path:'app.ts',expectedDigest:hashText(source),edits},tool=f.tools.get('repository_replace_range');const prepared=await tool.prepare(args,f.context);const result=JSON.parse(await tool.execute(args,prepared,f.context));assert.equal(result.changedOccurrences,1);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');await assert.rejects(()=>tool.execute(args,prepared,f.context),/changed since/);
+ await assert.rejects(()=>tool.prepare({...args,path:'../outside'},f.context));assert.ok(f.store.task(f.task.id).workflow.edits.back['app.ts']);
 });

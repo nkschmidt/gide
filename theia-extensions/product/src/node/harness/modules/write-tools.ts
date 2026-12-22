@@ -1,3 +1,4 @@
+import { replaceRanges } from './file-ranges';
 import { WorkflowOperation } from '../../../common/workflow-run';
 import { scopeAccess } from '../core/tool-access';
 import { realpath, rename, unlink, writeFile } from 'fs/promises';
@@ -15,7 +16,7 @@ import { replaceText } from './text-replacements';
 import { fileState } from './repository-file-state';
 
 export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine): void {
-    const add = (definition: ToolDefinition, prepare: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown>>, execute: (args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext) => Promise<string>, operation?: WorkflowOperation) => tools.register({ workflowOperations: operation ? [operation] : [], access: scopeAccess({ [['repository_edit', 'repository_replace'].includes(definition.name) ? 'workflow-edit' : ['changeset_list', 'changeset_read'].includes(definition.name) ? 'changeset-read' : 'workflow-changeset']: 'allow' }, undefined, ['changeset_list', 'changeset_read'].includes(definition.name) ? ['read'] : ['write']), definition, available: context => context.purpose !== 'repository-analysis', prepare, execute });
+    const add = (definition: ToolDefinition, prepare: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown>>, execute: (args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext) => Promise<string>, operation?: WorkflowOperation) => tools.register({ workflowOperations: operation ? [operation] : [], access: scopeAccess({ [['repository_edit', 'repository_replace', 'repository_replace_range'].includes(definition.name) ? 'workflow-edit' : ['changeset_list', 'changeset_read'].includes(definition.name) ? 'changeset-read' : 'workflow-changeset']: 'allow' }, undefined, ['changeset_list', 'changeset_read'].includes(definition.name) ? ['read'] : ['write']), definition, available: context => context.purpose !== 'repository-analysis', prepare, execute });
     const definition = (name: string, description: string, properties: Record<string, unknown>): ToolDefinition => ({ name, description, parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } });
     add(definition('changeset_list', 'List saved Markdown ChangeSets in this project. No recursive search or external paths.', {}), async () => ({ scope: 'changeset-read' }), async (_args, _prepared, context) => JSON.stringify({ files: await workflow.documents.list(context.projectPath) }));
     add(definition('changeset_read', 'Read a saved project ChangeSet: plan text (without generated metadata), separate execution notes, exact repository/file scope, full digest and approved-plan digest. To revise the plan use this plan text and full digest with changeset_write.', { name: { type: 'string' } }), async args => { workflow.documents.name(args.name); return { scope: 'changeset-read' }; }, async (args, _prepared, context) => { const { body, ...document } = await workflow.documents.read(context.projectPath, args.name); return JSON.stringify(document); });
@@ -78,5 +79,19 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
         const result = JSON.parse(await executeEdit(replacement.args, prepared, context));
         return JSON.stringify({ ...result, changedOccurrences: replacement.changedOccurrences });
     }, 'repository-edit');
+    const expandRange = async (args: Record<string, unknown>, context: ToolContext) => {
+        if (Object.keys(args).sort().join(',') !== 'edits,expectedDigest,path,repository' || typeof args.expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedDigest)) throw new SafeToolError('Provide repository, path, expectedDigest from files.find and edits.');
+        const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
+        const root = await gitRoot(args.repository, context); const file = await fileState(root, path);
+        if (file.content === undefined || file.digest !== args.expectedDigest) throw new SafeToolError('File changed since the range search. Search again before editing.');
+        const result = replaceRanges(file.content, args.edits);
+        return { args: { repository: args.repository, path, expectedDigest: file.digest, content: result.content }, changedOccurrences: result.changedOccurrences };
+    };
+    add(definition('repository_replace_range', 'Replace byte ranges returned by files.find without sending or rewriting the full file through model context. expectedDigest must match the complete current file. edits use sorted, disjoint startByte/endByte offsets in the ORIGINAL UTF-8 file, exact expectedText and newText; endByte is exclusive. No character splitting or stale offsets. Reuses all files.edit permissions, approved ChangeSet scope, task branch, ownership, path checks and atomic save. Entire batch succeeds or writes nothing.', {
+        repository: { type: 'string' }, path: { type: 'string' }, expectedDigest: { type: 'string' }, edits: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { startByte: { type: 'integer', minimum: 0 }, endByte: { type: 'integer', minimum: 0 }, expectedText: { type: 'string' }, newText: { type: 'string' } }, required: ['startByte', 'endByte', 'expectedText', 'newText'], additionalProperties: false } }
+    }), async (args, context) => prepareEdit((await expandRange(args, context)).args, context), async (args, prepared, context) => {
+        const edit = await expandRange(args, context); return JSON.stringify({ ...JSON.parse(await executeEdit(edit.args, prepared, context)), changedOccurrences: edit.changedOccurrences });
+    }, 'repository-edit');
+
 }
 

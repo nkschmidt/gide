@@ -19,6 +19,7 @@ export function validateLocalProcess(value: unknown): LocalProcessConfiguration 
 }
 export class LocalProcessExecutor implements ExecutionAdapter {
     readonly id = 'local-process';
+    readonly label = 'Local command';
     readonly inputSchema = { type: 'object', properties: { repository: { type: 'string', description: 'Connected repository ID. Use repositories.list to find the available repositories.' } }, required: ['repository'], additionalProperties: false };
     readonly configurationSchema = { type: 'object', properties: { directory: { type: 'string' }, program: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' } }, environment: { type: 'string', enum: ['local'] }, timeoutSeconds: { type: 'integer' }, outputLimit: { type: 'integer' } }, required: ['directory', 'program', 'arguments', 'environment', 'timeoutSeconds', 'outputLimit'], additionalProperties: false };
     constructor(private readonly home: string) { }
@@ -47,6 +48,6 @@ export class LocalProcessExecutor implements ExecutionAdapter {
             const { output, truncated, ...metadata } = result;
             try { const sourceAfter = await sourceIdentity(String(plan.binding.repository), { ...context, signal: AbortSignal.timeout(30000) }); return { ...metadata, sourceAfter, sourceChanged: plan.binding.source !== sourceAfter }; }
             catch { return { ...metadata, sourceChanged: true, error: 'Source identity could not be verified after execution.' }; }
-        } catch (error) { return { state: context.signal.aborted ? 'cancelled' : 'failed', error: `Process could not start: ${(error as NodeJS.ErrnoException).code || 'unknown error'}` }; }
+        } catch (error) { return { state: context.signal.aborted ? 'cancelled' : 'failed', error: error instanceof SafeToolError ? error.message : `Process could not start: ${(error as NodeJS.ErrnoException).code || 'unknown error'}` }; }
     }
 }

@@ -2,6 +2,8 @@ appId: local.governed.ide
 productName: Governed IDE
 electronDist: ../../node_modules/electron/dist
 electronVersion: 42.11.16
+beforePack: ../../packaging/launcher/before-pack.cjs
+afterPack: ../../packaging/launcher/after-pack.cjs
 asar: true
 asarUnpack:
   - "**/lib/backend/native/**"
@@ -12,8 +14,12 @@ npmRebuild: false
 files:
   - src-gen
   - lib
+  - "!lib/headless-build/**"
+  - "!lib/runtime-development.json"
   - scripts/theia-electron-main.js
+  - resources/icons/WindowIcon
   - "!**/node_modules/**"
+  - "!**/._*"
 extraResources:
   - from: ../../LICENSE
     to: LICENSE.theia.txt
@@ -21,15 +27,24 @@ directories:
   buildResources: resources
   output: dist
 mac:
+  minimumSystemVersion: "13.5"
+  extendInfo:
+    NSMicrophoneUsageDescription: "Use the microphone for local Parakeet dictation in the chat composer."
   category: public.app-category.developer-tools
   identity: "-"
   notarize: false
   hardenedRuntime: false
   target:
-    - target: dmg
-      arch: arm64
-    - target: zip
-      arch: arm64
+    - dmg
+    - zip
 artifactName: "Governed-IDE-${version}-${arch}.${ext}"
 dmg:
   sign: false
+
+linux:
+  executableName: governed-ide
+  category: Development
+  icon: resources/icons/LinuxLauncherIcons/512x512.png
+  target:
+    - target: AppImage
+      arch: x64

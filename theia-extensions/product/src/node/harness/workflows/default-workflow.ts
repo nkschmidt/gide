@@ -29,7 +29,7 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "id": "study",
             "tools": initialStepTools("development", "study"),
             "title": "Study the project",
-            "instructions": "Use the approved task brief to identify the required repositories and affected modules, services and their dependencies. Request relevant saved context topics, then verify them against representative current source and existing implementation examples. Identify architecture boundaries, data access, integrations, conventions and test approaches relevant to this task. Inspect Git state in each affected repository: current branch, default or agreed base branch, staged/unstaged changes, untracked files and conflicts. If unrelated changes, conflicts or an unexpected branch are found, stop and ask how to proceed; never discard, commit or stash another change automatically. Do not edit implementation files during research. Record a focused impact map, existing patterns with source references, risks and unresolved questions.",
+            "instructions": "Use the approved task brief to identify the required repositories and affected modules, services and their dependencies. Search context.index in each affected repository using task terms, responsibilities and architecture concepts; follow matching pages and load relevant cards with context.get, then verify them against representative current source and existing implementation examples. Identify architecture boundaries, data access, integrations, conventions and test approaches relevant to this task. Inspect Git state in each affected repository: current branch, default or agreed base branch, staged/unstaged changes, untracked files and conflicts. If unrelated changes, conflicts or an unexpected branch are found, stop and ask how to proceed; never discard, commit or stash another change automatically. Do not edit implementation files during research. Record a focused impact map, existing patterns with source references, risks and unresolved questions.",
             "definitionOfReady": [
                 "The user has approved the task brief.",
                 "Connected repositories and relevant project context are accessible."
@@ -37,6 +37,7 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "definitionOfDone": [
                 "Required repositories, affected modules and relevant dependencies are identified.",
                 "Existing architecture patterns and representative source examples are documented with references.",
+                "Relevant saved topics have been searched and loaded, or missing, unavailable or stale context is explicitly recorded.",
                 "Relevant tests, integration contracts, data changes and compatibility risks are identified.",
                 "Current Git branches, expected base branches and working-tree state are recorded; unexpected state is resolved with the user.",
                 "There is enough verified context to prepare a concrete ChangeSet, with no blocking technical questions."
@@ -137,29 +138,12 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "enabled": true
         },
         {
-            "id": "memory",
-            "tools": initialStepTools("development", "memory"),
-            "title": "Update project memory",
-            "instructions": "After verification, identify only architecture topics affected by the approved and implemented change. Update observations and source references, or explain why existing memory remains accurate. Keep source code and task history out of architecture summaries. Link relevant topic updates from the ChangeSet. Do not describe unimplemented plans or unresolved verification failures as completed work.",
-            "definitionOfReady": [
-                "The actual implementation and verification results are documented.",
-                "The affected architecture topics can be identified from the final changes."
-            ],
-            "definitionOfDone": [
-                "Affected architecture topics are updated with current source references, or a reason for leaving memory unchanged is recorded.",
-                "Memory contains concise verified observations without source-code copies or task history.",
-                "The ChangeSet references relevant memory updates or the no-change decision."
-            ],
-            "approval": false,
-            "enabled": true
-        },
-        {
             "id": "commit",
             "tools": initialStepTools("development", "commit"),
             "title": "Commit changes",
-            "instructions": "After Update project memory, use git.commit_changeset once per changed repository to create a local commit from the approved ChangeSet. Use a concise message describing the change. Check the actual commit hash. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
+            "instructions": "After implementation and verification, use git.commit_changeset once per changed repository to create a local commit from the approved ChangeSet. Use a concise message describing the change. Check the actual commit hash. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
             "definitionOfReady": [
-                "Implementation and verification results are recorded, and the project memory step is complete."
+                "Implementation and verification results are recorded."
             ],
             "definitionOfDone": [
                 "Each changed repository has a local commit on its task branch with its hash recorded in the ChangeSet, or there were no changes to commit."
@@ -184,8 +168,8 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
         {
             "id": "complete",
             "tools": initialStepTools("development", "complete"),
-            "title": "Complete task",
-            "instructions": "Summarize the outcome for the user in the workflow report. Include the ChangeSet, verification results and limitations, and the actual local commit and PR/MR status for each affected repository. If the user still needs to submit the PR form, say so and include the link. Reporting this final step closes the task and preserves its history.",
+            "title": "Complete development",
+            "instructions": "Summarize the outcome for the user in the workflow report. Include the ChangeSet, verification results and limitations, and the actual local commit and PR/MR status for each affected repository. If the user still needs to submit the PR form, say so and include the link. Reporting this final step completes Development. The task stays open for user-selected continuations or explicit task completion.",
             "definitionOfReady": [
                 "The ChangeSet records the outcome of the work and the publication decision or blocker."
             ],

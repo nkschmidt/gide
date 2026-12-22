@@ -9,6 +9,7 @@ export interface InteractionRequest {
     id: string; key: string; taskId: string; runId?: string; actionId?: string;
     kind: 'question' | 'workflow_selection' | 'workflow_tools' | 'workflow_approval' | 'action_approval' | 'tool_proposal';
     state: 'pending' | 'answered' | 'cancelled' | 'invalidated';
+    workflowRunId?: string;
     question?: UserQuestion; recommendedId?: string; toolAccess?: StepToolAccess; stepId?: string; revision?: number; approvalId?: string;
     tool?: ProjectTool; expectedRevision?: string | null; review?: Record<string, unknown>;
     response?: InteractionResponse; result?: string; createdAt: number; resolvedAt?: number;

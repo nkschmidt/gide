@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -128,7 +129,7 @@ test('a required approval still blocks execution under an Allow project policy',
         : { text: '', calls: [{ id: 'publish', tool: 'publish_fixture', args: {} }] } });
     const directory = await mkdtemp(join(tmpdir(), 'governed-pr-approval-'));
     const store = new SqliteStore(join(directory, 'tasks.sqlite'));
-    const runtime = new TaskRuntime(store, provider, registry, {
+    const runtime = new TaskRuntime(store, new ModelProviderRegistry([provider]), registry, {
         evaluate: async () => ({ decision: 'allow', revision: 'fixture', category: 'publish' })
     }, new OutputSizeLimit());
     t.after(async () => { runtime.shutdown(); store.close(); await rm(directory, { recursive: true, force: true }); });

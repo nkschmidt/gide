@@ -1,0 +1,24 @@
+diff --git a/node_modules/@theia/core/lib/node/backend-application.js b/node_modules/@theia/core/lib/node/backend-application.js
+--- a/node_modules/@theia/core/lib/node/backend-application.js
++++ b/node_modules/@theia/core/lib/node/backend-application.js
+@@ -288,7 +288,7 @@
+             const message = err instanceof Error ? err.message : String(err);
+             this.logger.warn(`Backend root container cleanup failed: ${message}`);
+         }
+-        process.exit(1);
++        process.exit(process.exitCode ?? 0);
+     }
+     async stopContributions() {
+         if (this.stoppedContributions) {
+diff --git a/node_modules/@theia/core/src/node/backend-application.ts b/node_modules/@theia/core/src/node/backend-application.ts
+--- a/node_modules/@theia/core/src/node/backend-application.ts
++++ b/node_modules/@theia/core/src/node/backend-application.ts
+@@ -420,7 +420,7 @@
+             this.logger.warn(`Backend root container cleanup failed: ${message}`);
+         }
+ 
+-        process.exit(1);
++        process.exit(process.exitCode ?? 0);
+     }
+ 
+     protected async stopContributions(): Promise<void> {

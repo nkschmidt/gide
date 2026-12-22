@@ -3,7 +3,7 @@
   "name": "governed-ide-electron-app",
   "description": "Governed development workspace",
   "productName": "Governed IDE",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "main": "scripts/theia-electron-main.js",
   "license": "MIT",
   "engines": {
@@ -64,8 +64,12 @@
   "scripts": {
     "build": "theia build --app-target=electron --mode production",
     "rebuild": "theia rebuild:electron --cacheRoot ../..",
-    "start": "electron scripts/theia-electron-main.js",
+    "start": "node ../../packaging/launcher/development.cjs",
     "package:mac": "electron-builder --mac --arm64 --publish never",
-    "package:dir": "electron-builder --mac --arm64 --dir --publish never"
+    "package:dir": "electron-builder --mac --arm64 --dir --publish never",
+    "package:linux": "electron-builder --linux AppImage --x64 --publish never",
+    "build:headless": "node ../../packaging/launcher/build-headless.cjs",
+    "test:launcher": "node --test ../../packaging/launcher/runtime.test.cjs ../../packaging/launcher/process.test.cjs",
+    "package:windows": "electron-builder --win nsis --x64 --publish never"
   }
 }

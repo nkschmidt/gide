@@ -31,7 +31,7 @@ test('service trees and required configuration cannot be removed; source files r
             await fs.writeFile(file, 'Edited'); assert.equal(await fs.readFile(file, 'utf8'), 'Edited');
         }
     }
-    for (const file of ['models.yaml', 'project.theia-workspace']) await assert.rejects(() => assertRemovableProjectPath(path.join(project, file)), /protected/);
+    for (const file of ['models.json', 'project.theia-workspace']) await assert.rejects(() => assertRemovableProjectPath(path.join(project, file)), /protected/);
     await assert.rejects(() => assertRemovableProjectPath(project), /protected/);
     const repo = path.join(root, 'repo'); await fs.mkdir(repo); await fs.writeFile(path.join(repo, 'source.ts'), 'source');
     const link = path.join(project, 'repositories', 'back'); await fs.symlink(repo, link);
@@ -77,4 +77,14 @@ test('filesystem provider rejects delete, move and overwrite-copy, while saving 
     await provider.delete(uri(ordinary), { recursive: false, useTrash: false });
     await assert.rejects(() => fs.access(ordinary), { code: 'ENOENT' });
     provider.dispose();
+});
+
+test('generated context snapshots and index are read-only through the IDE, while kernel publication remains writable',async t=>{
+ const {project,root}=await fixture(t);const provider=new ProjectFileSystemProvider();t.after(()=>provider.dispose());const uri=file=>new URI(`file://${file}`);
+ const folder=path.join(project,'context','memory','repositories','back');await fs.mkdir(folder,{recursive:true});const snapshot=path.join(folder,'generation.json');await fs.writeFile(snapshot,'{"version":1}');const index=path.join(project,'context','memory','index.json');await fs.writeFile(index,'{}');const alias=path.join(root,'snapshot-alias.json');await fs.symlink(snapshot,alias);
+ for(const file of [snapshot,index,alias]){assert.equal((await provider.stat(uri(file))).permissions,FilePermission.Readonly);await assert.rejects(()=>provider.writeFile(uri(file),Buffer.from('changed'),{create:false,overwrite:true}),/read-only/);await assert.rejects(()=>provider.open(uri(file),{create:true}),/read-only/);}
+ await assert.rejects(()=>provider.writeFile(uri(path.join(folder,'injected.json')),Buffer.from('{}'),{create:true,overwrite:true}),/read-only/);
+ const ordinary=path.join(root,'ordinary.json');await fs.writeFile(ordinary,'{}');await assert.rejects(()=>provider.copy(uri(ordinary),uri(snapshot),{overwrite:true}),/read-only/);
+ const directoryAlias=path.join(root,'memory-alias');await fs.symlink(folder,directoryAlias);await assert.rejects(()=>provider.writeFile(uri(path.join(directoryAlias,'injected.json')),Buffer.from('{}'),{create:true,overwrite:true}),/read-only/);await assert.rejects(()=>provider.mkdir(uri(path.join(directoryAlias,'injected'))),/read-only/);
+ await fs.writeFile(snapshot,'{"version":2}');assert.equal(await fs.readFile(snapshot,'utf8'),'{"version":2}','kernel repository writes are separate from editor writes');
 });

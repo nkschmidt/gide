@@ -26,7 +26,12 @@ export class LocalModelService {
     }
 
     onStart(): void {
-        this.install();
+        this.ensureSetup();
+    }
+
+    /** Reuse IDE-wide setup; creating projects must not download or warm the model repeatedly. */
+    ensureSetup(): void {
+        if (!this.job || this.job.state === 'error') this.install();
     }
 
     install(): void {
@@ -61,6 +66,7 @@ export class LocalModelService {
             if (!(await this.status()).running) throw new Error('Ollama did not start. Try launching Ollama and then retry.');
         }
         if ((await this.status()).models.includes(model)) {
+            await this.warm(model);
             this.job = { state: 'done', phase: `${model} already installed`, completed: 1, total: 1 };
             return;
         }
@@ -83,7 +89,14 @@ export class LocalModelService {
         if (!success) throw new Error('The download ended before Ollama confirmed success. Retry to resume.');
         const status = await this.status();
         if (!status.models.includes(model)) throw new Error('Model download finished, but the model is not available yet. Retry.');
+        await this.warm(model);
         this.job = { state: 'done', phase: `${model} installed`, completed: 1, total: 1 };
+    }
+
+    protected async warm(model: string): Promise<void> {
+        this.job = { state: 'running', phase: 'Warming the local review model', completed: 0, total: 0 };
+        const response = await fetch(`${endpoint}/api/generate`, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, prompt: '', stream: false, keep_alive: '10m', options: { num_ctx: 8192 } }), signal: AbortSignal.timeout(180000) });
+        if (!response.ok || !(await response.json() as { done?: boolean }).done) throw new Error('Local model warm-up failed. Retry local model setup.');
     }
 
     protected async downloadRuntime(): Promise<string> {

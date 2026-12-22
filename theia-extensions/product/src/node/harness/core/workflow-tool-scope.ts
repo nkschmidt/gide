@@ -5,9 +5,10 @@ import { SafeToolError } from '../modules/file-tools';
 export class WorkflowToolScope {
     constructor(private readonly registry: ToolRegistry) { }
     entries(task: Task, context: ToolContext): ToolRegistration[] {
+        const between = task.workflow?.phase === 'completed';
         const routing = task.workflowMode === 'auto' && !task.workflow && context.purpose !== 'repository-analysis';
-        const availableDuringRouting = (entry: ToolRegistration) => !routing || ['workflow_route', 'ask_user'].includes(entry.handlerTool || entry.executor.definition.name);
-        const workflow=task.workflow;const selected=workflow?new Set(workflow.steps[workflow.index]?.tools||[]):undefined;const result:ToolRegistration[]=[];
+        const availableDuringRouting = (entry: ToolRegistration) => between ? ['workflow_route', 'ask_user'].includes(entry.handlerTool || entry.executor.definition.name) || (entry.handlerTool || entry.executor.definition.name).startsWith('task_memory_') : !routing || ['workflow_route', 'ask_user'].includes(entry.handlerTool || entry.executor.definition.name);
+        const workflow=task.workflow;const selected=workflow?new Set([...(workflow.steps[workflow.index]?.tools||[]), ...(this.registry.lifecycle?.references(task)||[])]):undefined;const result:ToolRegistration[]=[];
         for(const entry of this.registry.catalog(context.projectPath)) {
             const id=entry.manifestId||entry.executor.definition.name;
             if(entry.executor.methods){const methods=Object.fromEntries(Object.entries(entry.executor.methods).filter(([method,child])=>availableDuringRouting(child)&&child.enabled!==false&&(!child.executor.available||child.executor.available(context))&&(!selected||selected.has(id)||selected.has(`${id}#${method}`)||child.executor.workflowSupport)));if(Object.keys(methods).length)result.push({...entry,executor:methodsExecutor(entry.executor.definition.name,entry.executor.definition.description,methods)});}

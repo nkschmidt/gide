@@ -1,0 +1,12 @@
+import * as React from '@theia/core/shared/react';
+export const typescriptHandlerDefaults = () => ({ source: 'export default async function(input: Record<string, unknown>, context: { repository: { id: string; root: string } }) {\n    return { repository: context.repository.id };\n}\n', inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false }, timeoutSeconds: 30, outputLimit: 32768 });
+export function TypeScriptHandlerFields({ configuration, disabled, onChange }: { configuration: Record<string, unknown>; disabled?: boolean; onChange(value: Record<string, unknown>): void }): React.ReactElement {
+    const [schema, setSchema] = React.useState(JSON.stringify(configuration.inputSchema, null, 2));
+    return <>
+        <p className="tool-local-notice">Saving approves this code on this machine. It runs in a separate Node process with your file and network permissions. Changing the code or input schema requires approval again. No packages are installed.</p>
+        <label>TypeScript handler<textarea aria-label="TypeScript handler source" spellCheck={false} rows={14} disabled={disabled} value={String(configuration.source || '')} onChange={event => onChange({ source: event.currentTarget.value })} /></label>
+        <p className="tool-muted">Export a default function(input, context). context.repository contains the selected repository's id and root. Import Node built-ins with node:. Return JSON-serializable data. Output is sent to the model without secret filtering.</p>
+        <label>Input schema · JSON<textarea aria-label="Handler input schema" spellCheck={false} rows={6} disabled={disabled} value={schema} onChange={event => { const field = event.currentTarget; setSchema(field.value); try { const inputSchema = JSON.parse(field.value); if (!inputSchema || inputSchema.type !== 'object') throw new Error(); field.setCustomValidity(''); onChange({ inputSchema }); } catch { field.setCustomValidity('Enter a JSON Schema for an object.'); } }} /></label>
+        <div className="tool-form-pair"><label>Timeout · seconds<input type="number" min={1} max={1800} required disabled={disabled} value={Number(configuration.timeoutSeconds)} onChange={event => onChange({ timeoutSeconds: event.currentTarget.valueAsNumber })} /></label><label>Output limit · bytes<input type="number" min={1024} max={262144} required disabled={disabled} value={Number(configuration.outputLimit)} onChange={event => onChange({ outputLimit: event.currentTarget.valueAsNumber })} /></label></div>
+    </>;
+}

@@ -1,3 +1,21 @@
+import { SpeechService, SpeechServicePath } from '../common/speech-service';
+import { SpeechRecognition } from './speech/recognition-service';
+import { SpeechModels } from './speech/speech-models';
+import { McpService, McpServicePath } from '../common/mcp-service';
+import { McpRepository } from './mcp/repository';
+import { ProjectMcp } from './mcp/service';
+import { ModelProviderRegistry } from './harness/core/model-providers';
+import { ProjectModelSettings } from './providers/project-model-settings';
+import { ClaudeCliConnection, ClaudeCliProvider } from './providers/claude-cli';
+import { OpenAiProvider } from './harness/modules/openai-provider';
+import { LocalScriptReviewer } from './harness/modules/local-script-review';
+import { LocalOutputProtection } from './harness/core/output-protection';
+import { EnvironmentRepository } from './environments/environment-repository';
+import { EnvironmentResolver } from './environments/execution-environment';
+import { EnvironmentService, EnvironmentServicePath } from '../common/environment-service';
+import { ModelConnectionService, ModelConnectionServicePath } from '../common/model-connection';
+import { ModelConnections } from './model-connections';
+import { ChatGptConnectionAdapter } from './model-connections/chatgpt';
 import { projectMutations } from './harness/storage/mutation-queue';
 import { writeProjectText } from './harness/storage/project-files';
 import { governedDataDirectory } from './data-directory';
@@ -10,7 +28,7 @@ import { join, resolve, dirname } from 'path';
 import { randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { ChatGptStatus, ConnectedRepository, CreateProjectRequest, DEFAULT_LOCAL_MODEL, LocalModelStatus, ProjectService, ProjectServicePath, RecentProject, RepositoryRequest } from '../common/project-service';
+import { ConnectedRepository, CreateProjectRequest, LocalModelStatus, ProjectService, ProjectServicePath, RecentProject, RepositoryRequest } from '../common/project-service';
 import { LocalModelService } from './local-model-service';
 import { ChatGptService } from './chatgpt-service';
 import { BackendApplicationContribution } from '@theia/core/lib/node/backend-application';
@@ -35,15 +53,14 @@ class ProjectServiceImpl implements ProjectService {
     @inject(WorkflowService) protected readonly workflows: WorkflowService;
     protected checkoutRoot = governedDataDirectory('checkouts');
     @inject(LocalModelService) protected readonly localModels: LocalModelService;
-    @inject(ChatGptService) protected readonly chatGpt: ChatGptService;
-    chatGptStatus(): Promise<ChatGptStatus> { return this.chatGpt.status(); }
-    startChatGptLogin(): Promise<{ authUrl: string }> { return this.chatGpt.startLogin(); }
-    cancelChatGptLogin(): Promise<void> { return this.chatGpt.cancel(); }
+    @inject(ProjectModelSettings) protected readonly modelSelections: ProjectModelSettings;
+    @inject(ModelConnectionService) protected readonly connections: ModelConnectionService;
     modelStatus(): Promise<LocalModelStatus> { return this.localModels.status(); }
     async installLocalModel(): Promise<void> { this.localModels.install(); }
-    async saveModels(projectPath: string): Promise<void> {
-        if (!(await this.chatGpt.status()).planEnabled) throw new Error('Sign in with ChatGPT and authorize plan usage first.');
-        await writeFile(join(resolve(projectPath), 'models.yaml'), `external:\n  provider: openai\n  auth: chatgpt_oauth\n  model: auto\nlocal:\n  enabled: true\n  provider: ollama\n  model: "${DEFAULT_LOCAL_MODEL}"\n  endpoint: http://127.0.0.1:11434\n  contextLength: 4096\n`);
+    modelSettings(projectPath: string): Promise<{ providerId: string } | undefined> { return this.modelSelections.get(projectPath); }
+    async saveModels(projectPath: string, providerId: string): Promise<void> {
+        if ((await this.connections.status(providerId)).state !== 'connected') throw new Error('Connect the selected model provider before opening the project.');
+        await this.modelSelections.save(projectPath, providerId);
     }
     protected registryPath = governedDataDirectory('recent-projects.json');
 
@@ -62,6 +79,7 @@ class ProjectServiceImpl implements ProjectService {
         await writeFile(join(root, 'project.theia-workspace'), JSON.stringify({ folders: [{ name: 'Project', path: '.' }], governedProject: { name, description }, governedRepositories: [] }, undefined, 2));
         await this.workflows.initialize(root);
         await this.policies.initialize(root);
+        this.localModels.ensureSetup();
         return project;
     }
 
@@ -99,10 +117,8 @@ class ProjectServiceImpl implements ProjectService {
 
     private async readRepositories(projectPath: string): Promise<ConnectedRepository[]> {
         const workspace = JSON.parse(await readFile(join(resolve(projectPath), 'project.theia-workspace'), 'utf8'));
-        const repositories: ConnectedRepository[] = workspace.governedRepositories || workspace.folders.filter((folder: { path: string }) => folder.path !== '.').map((folder: { name: string; path: string; source?: 'local' | 'remote' }) => ({ id: folder.name, path: resolve(projectPath, folder.path), source: folder.source || 'local' }));
-        // Reconcile older projects whose workspace folders had no on-disk links.
-        for (const repository of repositories) await this.ensureRepositoryLink(projectPath, repository);
-        if (!workspace.governedRepositories || workspace.folders.length !== 1 || workspace.folders[0].path !== '.') await this.saveRepositories(projectPath, repositories);
+        if (!Array.isArray(workspace.governedRepositories) || !Array.isArray(workspace.folders) || workspace.folders.length !== 1 || workspace.folders[0].path !== '.') throw new Error('Unsupported project workspace format. Recreate the project using the current IDE.');
+        const repositories: ConnectedRepository[] = workspace.governedRepositories;
         return repositories;
     }
 
@@ -165,9 +181,18 @@ class ProjectServiceImpl implements ProjectService {
 }
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+    bind(ProjectMcp).toDynamicValue(() => new ProjectMcp(new McpRepository(governedDataDirectory('runtime','mcp.sqlite')))).inSingletonScope();
+    bind(McpService).toService(ProjectMcp);
+    bind(BackendApplicationContribution).toService(ProjectMcp);
+    bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(McpServicePath, () => ctx.container.get(McpService))).inSingletonScope();
+    bind(LocalScriptReviewer).toConstantValue(new LocalScriptReviewer());
+    bind(EnvironmentRepository).toDynamicValue(() => new EnvironmentRepository(governedDataDirectory('runtime','environments.sqlite'))).inSingletonScope();
+    bind(EnvironmentService).toService(EnvironmentRepository);
+    bind(EnvironmentResolver).toDynamicValue(ctx => new EnvironmentResolver(ctx.container.get(EnvironmentRepository), new LocalOutputProtection(ctx.container.get(LocalScriptReviewer)))).inSingletonScope();
+    bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(EnvironmentServicePath, () => ctx.container.get(EnvironmentService))).inSingletonScope();
     bind(ToolRegistry).toConstantValue(new ToolRegistry());
     bind(ToolPolicies).toDynamicValue(ctx => new ToolPolicies(ctx.container.get(ToolRegistry))).inSingletonScope();
-    bind(ProjectTools).toDynamicValue(ctx => new ProjectTools(ctx.container.get(ToolRegistry), ctx.container.get(ToolPolicies))).inSingletonScope();
+    bind(ProjectTools).toDynamicValue(ctx => new ProjectTools(ctx.container.get(ToolRegistry), ctx.container.get(ToolPolicies), undefined, undefined, ctx.container.get(EnvironmentResolver))).inSingletonScope();
     bind(ProjectToolService).toService(ProjectTools);
     bind(BackendApplicationContribution).toService(ProjectTools);
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(ProjectToolServicePath, () => ctx.container.get(ProjectToolService))).inSingletonScope();
@@ -179,8 +204,24 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(TaskService).toService(TaskServiceImpl);
     bind(BackendApplicationContribution).toService(TaskServiceImpl);
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(TaskServicePath, () => ctx.container.get(TaskService))).inSingletonScope();
+    bind(SpeechModels).toDynamicValue(() => new SpeechModels(governedDataDirectory('runtime', 'speech'))).inSingletonScope();
+    bind(SpeechRecognition).toDynamicValue(ctx => new SpeechRecognition(ctx.container.get(SpeechModels))).inSingletonScope();
+    bind(BackendApplicationContribution).toService(SpeechRecognition);
+    bind(SpeechService).toDynamicValue(ctx => {
+        const models = ctx.container.get(SpeechModels); const recognition = ctx.container.get(SpeechRecognition);
+        return { prepareRecognition: () => recognition.prepareRecognition(), recognize: (id: string, pcm: string) => recognition.recognize(id, pcm), cancelRecognition: (id: string) => recognition.cancelRecognition(id), status: () => models.status(), save: (preferences: import('../common/speech-service').SpeechPreferences) => models.save(preferences), retry: () => models.retry() };
+    }).inSingletonScope();
+    bind(BackendApplicationContribution).toService(SpeechModels);
+    bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(SpeechServicePath, () => ctx.container.get(SpeechService))).inSingletonScope();
     bind(LocalModelService).toSelf().inSingletonScope();
     bind(BackendApplicationContribution).toService(LocalModelService);
+    bind(ModelConnectionService).toDynamicValue(ctx => { const connections = new ModelConnections(); connections.register(new ChatGptConnectionAdapter(ctx.container.get(ChatGptService))); connections.register(ctx.container.get(ClaudeCliConnection)); return connections; }).inSingletonScope();
+    bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(ModelConnectionServicePath, () => ctx.container.get(ModelConnectionService))).inSingletonScope();
+    bind(ClaudeCliConnection).toDynamicValue(() => new ClaudeCliConnection()).inSingletonScope();
+    bind(ModelProviderRegistry).toDynamicValue(ctx => new ModelProviderRegistry([
+        new OpenAiProvider(ctx.container.get(ChatGptService)), new ClaudeCliProvider(ctx.container.get(ClaudeCliConnection))
+    ])).inSingletonScope();
+    bind(ProjectModelSettings).toDynamicValue(ctx => new ProjectModelSettings(ctx.container.get(ModelProviderRegistry))).inSingletonScope();
     bind(ChatGptService).toSelf().inSingletonScope();
     bind(BackendApplicationContribution).toService(ChatGptService);
     bind(ProjectServiceImpl).toSelf().inSingletonScope();

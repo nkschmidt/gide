@@ -1,0 +1,40 @@
+import * as React from '@theia/core/shared/react';
+import { injectable, inject, postConstruct } from '@theia/core/shared/inversify';
+import { SettingsSectionController } from './settings-section';
+import { ConfirmDialog } from '@theia/core/lib/browser/dialogs';
+import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
+import { EnvironmentService, EnvironmentInput, EnvironmentProfile } from '../common/environment-service';
+import { BackLink } from './back-link';
+@injectable()
+export class EnvironmentsSettingsSection extends SettingsSectionController {
+    readonly id = 'environments' as const;
+    readonly label = 'Environments';
+    @inject(EnvironmentService) protected readonly environments: EnvironmentService;
+    @inject(WorkspaceService) protected readonly workspace: WorkspaceService;
+    private project = ''; private profiles: EnvironmentProfile[] = []; private editing?: EnvironmentInput; private revision: string | null = null;
+    private busy = false; private dirty = false; private error = ''; private storeMessage = ''; private storeAvailable = true;
+    @postConstruct() protected initialize(): void { this.project = this.workspace.workspace?.resource.parent.path.toString() || ''; void this.perform(async () => { await this.reload(); const status = await this.environments.secretStoreStatus(); this.storeAvailable = status.available; this.storeMessage = status.message; }); const unload = (event: BeforeUnloadEvent) => { if(this.dirty){event.preventDefault();event.returnValue='';} }; window.addEventListener('beforeunload',unload); this.toDispose.push({dispose:()=>window.removeEventListener('beforeunload',unload)}); }
+    private async reload(): Promise<void> { this.profiles = await this.environments.list(this.project); }
+    private async perform(operation: () => Promise<void>): Promise<void> { if(this.busy)return;this.busy=true;this.error='';this.update();try{await operation();}catch(error){this.error=error instanceof Error?error.message:'Environment operation failed.';}finally{this.busy=false;this.update();} }
+    private change(value: EnvironmentInput): void { this.editing=value;this.dirty=true;this.update(); }
+    private async discard(): Promise<boolean> { return !this.dirty || !!await new ConfirmDialog({title:'Unsaved environment',msg:'Discard unsaved environment changes?',ok:'Discard',cancel:'Keep editing'}).open(); }
+    override get isBusy(): boolean { return this.busy; }
+    override async canLeave(): Promise<boolean> { if(this.busy)return false;if(!await this.discard())return false;if(this.dirty){this.dirty=false;this.editing=undefined;this.revision=null;this.update();}return true; }
+    private async back(): Promise<void> { if(!await this.discard())return;this.dirty=false;this.editing=undefined;this.update(); }
+    render(): React.ReactNode {
+        const profile=this.editing;
+        return <div className="tools-page settings-section">{profile&&<BackLink destination="Environments" disabled={this.busy} onClick={()=>void this.back()}/>}<header><div><h2>{profile?'Environment':'Environments'}</h2><p>Project-specific variables for Shell and tool processes. The model chooses a profile for each invocation.</p></div>{!profile&&<button className="theia-button" disabled={this.busy} onClick={()=>{this.editing={name:'',description:'',variables:[]};this.revision=null;this.update();}}>New environment</button>}</header>
+            {this.error&&<p className="chat-runtime-error" role="alert">{this.error}</p>}
+            {!this.storeAvailable&&<p className="chat-runtime-error" role="status">{this.storeMessage}</p>}
+            {profile?<form className="tool-editor environment-editor" noValidate onSubmit={event=>{event.preventDefault();void this.perform(async()=>{if(!profile.name.trim())throw new Error('Enter an environment name.');const value={...profile,variables:profile.variables.map(variable=>variable.secret&&variable.configured&&!variable.value?{...variable,value:undefined}:variable)};await this.environments.save(this.project,value,this.revision);this.dirty=false;this.editing=undefined;await this.reload();});}}>
+                <label>Name<input required aria-label="Environment name" value={profile.name} disabled={this.busy} onChange={event=>this.change({...profile,name:event.currentTarget.value})}/></label>
+                <label>Purpose<textarea rows={2} placeholder="Describe when the model should choose this environment" value={profile.description} disabled={this.busy} onChange={event=>this.change({...profile,description:event.currentTarget.value})}/></label>
+
+                <section className="environment-variables" aria-label="Variables"><div className="tool-section-heading"><h2>Variables</h2><button type="button" className="theia-button secondary" disabled={this.busy} onClick={()=>this.change({...profile,variables:[...profile.variables,{name:'',description:'',secret:false,value:''}]})}>Add variable</button></div>
+                <p className="tool-muted">Secret values are stored in the system credential store and injected directly into processes. They are never returned to the model. Leave a stored secret blank to keep its value.</p>
+                {profile.variables.map((variable,index)=>{const change=(patch:Partial<typeof variable>)=>this.change({...profile,variables:profile.variables.map((item,i)=>i===index?{...item,...patch}:item)});return <fieldset disabled={this.busy} className="environment-variable" aria-label={`Variable ${index+1}`} key={index}><div className="tool-form-pair"><label>Variable name<input required aria-label={`Variable name ${index+1}`} value={variable.name} onChange={event=>change({name:event.currentTarget.value})}/></label><label>Type<select aria-label={`Variable type ${index+1}`} value={variable.secret?'secret':'plain'} onChange={event=>change({secret:event.currentTarget.value==='secret',value:'',configured:false})}><option value="plain">Ordinary value</option><option value="secret">Secret</option></select></label></div><label>Value<input aria-label={`Variable value ${index+1}`} type={variable.secret?'password':'text'} autoComplete="new-password" spellCheck={false} value={variable.value||''} placeholder={variable.secret&&variable.configured?'Stored — leave blank to keep':''} onChange={event=>change({value:event.currentTarget.value})}/></label><label>Description<input value={variable.description} onChange={event=>change({description:event.currentTarget.value})}/></label><button type="button" className="theia-button secondary environment-remove-variable" disabled={this.busy} onClick={()=>this.change({...profile,variables:profile.variables.filter((_item,i)=>i!==index)})}>Remove variable</button></fieldset>;})}</section>
+                <div className="tool-buttons"><button type="submit" className="theia-button" disabled={this.busy||!this.storeAvailable&&profile.variables.some(item=>item.secret&&item.value!==undefined)}>Save environment</button><button type="button" className="theia-button secondary" disabled={this.busy} onClick={()=>void this.back()}>Cancel</button></div>
+            </form>:<div className="environment-list">{!this.profiles.length&&<p>No environments yet. Create profiles with clear purposes so the model can choose them automatically.</p>}{this.profiles.map(item=><div className="environment-list-row" key={item.id}><button className="environment-open" onClick={()=>{this.editing={...item,variables:item.variables.map(variable=>({...variable,value:variable.secret?undefined:variable.value}))};this.revision=item.revision;this.dirty=false;this.update();}}><strong>{item.name}</strong><span>{item.description}</span><small>{item.variables.length} variables</small></button><button className="tool-back" disabled={this.busy} onClick={()=>void new ConfirmDialog({title:`Remove ${item.name}?`,msg:'This permanently removes the profile and its stored secrets.',ok:'Remove',cancel:'Cancel'}).open().then(confirmed=>{if(confirmed)void this.perform(async()=>{await this.environments.remove(this.project,item.id,item.revision);await this.reload();});})}>Remove</button></div>)}</div>}
+        </div>;
+    }
+}

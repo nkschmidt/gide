@@ -1,3 +1,16 @@
+import { TaskLifecycle } from './core/task-lifecycle';
+import { ContextMaintenance } from './modules/context-maintenance';
+import { TaskContextMemory } from './modules/task-context-memory';
+import { GitContextSourceObserver } from './modules/context-source-observer';
+import { ProjectMcp } from '../mcp/service';
+import { registerMcpTools } from '../mcp/tools';
+import { researchDraft, contextCoverage } from './modules/research-draft';
+import { ModelProviderRegistry } from './core/model-providers';
+import { ProjectModelSettings } from '../providers/project-model-settings';
+import { LocalScriptReviewer } from './modules/local-script-review';
+import { registerEnvironmentTools } from '../environments/environment-tools';
+import { LocalModelReviewMiddleware } from './middleware/local-model-review';
+import { registerShellTools } from './modules/shell-tools';
 import { createWorkflowObservers } from './modules/repository-workflow-observer';
 import { projectIdentity } from './storage/project-layout';
 import { governedDataDirectory } from '../data-directory';
@@ -9,12 +22,10 @@ import { join } from 'path';
 import { realpath, access } from 'fs/promises';
 import { TaskService, Task, TaskSnapshot } from '../../common/task-service';
 import { InteractionResponse } from '../../common/interaction';
-import { ChatGptService } from '../chatgpt-service';
 import { SqliteStore } from './storage/sqlite-store';
 import { TaskRuntime } from './core/runtime';
 import { ToolRegistry } from './core/contracts';
 import { OutputSizeLimit, ReadFilesExecutor } from './modules/file-tools';
-import { OpenAiProvider } from './modules/openai-provider';
 import { registerRepositoryTools } from './modules/repository-tools';
 import { resolveRepositoryTarget } from './modules/repository-tools';
 import { ProjectMemory } from './modules/project-memory';
@@ -34,7 +45,10 @@ import { registerTaskMemoryTools } from './modules/task-memory-tools';
 
 @injectable()
 export class TaskServiceImpl implements TaskService {
-    @inject(ChatGptService) protected readonly chatGpt: ChatGptService;
+    @inject(ProjectMcp) protected readonly mcp: ProjectMcp;
+    @inject(LocalScriptReviewer) protected readonly localReviewer: LocalScriptReviewer;
+    @inject(ModelProviderRegistry) protected readonly models: ModelProviderRegistry;
+    @inject(ProjectModelSettings) protected readonly modelSelections: ProjectModelSettings;
     @inject(WorkflowService) protected readonly workflows: WorkflowService;
     @inject(ProjectTools) protected readonly projectTools: ProjectTools;
     @inject(ToolRegistry) protected readonly tools: ToolRegistry;
@@ -46,29 +60,33 @@ export class TaskServiceImpl implements TaskService {
     private engine(): TaskRuntime {
         if (!this.runtime) {
             this.store = new SqliteStore(governedDataDirectory('runtime', 'tasks.sqlite'));
-            const tools = this.tools; const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers());
+            const tools = this.tools; tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers());
+            const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources); const maintenance = new ContextMaintenance(this.store,sources,taskMemory); tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
+            if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, tools.environments!.repository) });
             tools.registerModule({ id: 'builtin.files', version: '1.0.0', register: registry => registry.register(new ReadFilesExecutor()) });
             tools.registerModule({ id: 'builtin.questions', version: '1.0.0', register: registry => registry.register(new AskUserTool()) });
             tools.registerModule({ id: 'builtin.task-memory', version: '1.0.0', register: registry => registerTaskMemoryTools(registry, this.store!) });
             tools.registerModule({ id: 'builtin.repositories', version: '1.0.0', register: registry => registerRepositoryTools(registry) });
             tools.registerModule({ id: 'builtin.tools', version: '1.0.0', register: registry => registerProjectToolManagement(registry, this.projectTools) });
             tools.registerModule({ id: 'builtin.workflow', version: '1.0.0', register: registry => { workflows.register(registry); registerWorkflowTools(registry, this.workflows, this.store); } });
+            tools.registerModule({ id: 'builtin.shell', version: '1.0.0', register: registerShellTools });
             tools.registerModule({ id: 'builtin.docker', version: '1.0.0', register: registerDockerTools });
             tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand(workflows)); } });
             tools.registerModule({ id: 'builtin.changes', version: '1.0.0', register: registry => registerWriteTools(registry, workflows) });
-            tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, index: (project, signal) => this.contextIndex(project, signal), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
-            for (const family of BuiltinFamilies) tools.registerFamily(family);
-            this.runtime = new TaskRuntime(this.store, new OpenAiProvider(this.chatGpt), tools, this.policies, new OutputSizeLimit(), this.memory, workflows);
+            tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal) => this.contextIndex(project, signal), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
+            for (const family of BuiltinFamilies) if (family.methods.every(method => tools.catalog().some(item => item.executor.definition.name === method.source))) tools.registerFamily(family);
+            this.runtime = new TaskRuntime(this.store, this.models, tools, this.policies, new OutputSizeLimit(), this.memory, workflows);
         }
         return this.runtime;
     }
     private async project(path: string): Promise<string> {
         if (typeof path !== 'string' || path.length > 4096) throw new Error('Invalid project path.');
-        const root = await realpath(path); await access(join(root, 'project.theia-workspace')); await changesetDirectory(root); this.engine(); await this.policies.initialize(root); return root;
+        const root = await realpath(path); await access(join(root, 'project.theia-workspace')); await changesetDirectory(root); this.engine(); await this.policies.initialize(root); await this.modelSelections.get(root); return root;
     }
     async list(projectPath: string): Promise<Task[]> { return this.engine().list(await this.project(projectPath)); }
     async create(projectPath: string): Promise<Task> { return this.engine().create(await this.project(projectPath)); }
     async followUpOptions(taskId: string): Promise<import('../../common/workflow-service').WorkflowSummary[]> { return this.engine().followUpOptions(taskId); }
+    async complete(taskId: string): Promise<void> { this.engine().complete(taskId); }
     async startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task> { return this.engine().startFollowUp(taskId, workflowId, requestId); }
     async setWorkflow(taskId: string, choice: string): Promise<void> { await this.engine().setWorkflow(taskId, choice); }
     async snapshot(taskId: string): Promise<TaskSnapshot> { return this.engine().snapshot(taskId); }
@@ -86,9 +104,11 @@ export class TaskServiceImpl implements TaskService {
             if (analysis) {
                 const runs = this.store!.runs(analysis.id); const last = runs[runs.length - 1];
                 repo.job = { taskId: analysis.id, state: analysis.state, error: last?.error };
+                const draft = researchDraft(this.store!, analysis.id, repo.id);
+                if (draft.areas.length) { const coverage = contextCoverage(draft.areas, draft.topics); repo.job.progress = { areas: draft.areas.length, cards: draft.topics.length, covered: coverage.covered, unverified: coverage.unverified, pending: coverage.pending }; }
                 const review = last && this.store!.actions(last.id).find(action => action.state === 'awaiting_approval' && toolOperation(action) === 'context_publish');
                 const interaction = review && this.store!.interactions(analysis.id).find(item => item.actionId === review.id && item.state === 'pending');
-                if (review && interaction) repo.job.review = { actionId: review.id, interactionId: interaction.id, proposal: review.args };
+                if (review && interaction) repo.job.review = { actionId: review.id, interactionId: interaction.id, proposal: (review.prepared?.proposal as Record<string, unknown>) || review.args };
             }
         }
         return index;

@@ -6,5 +6,8 @@
         "baseUrl": ".",
         "esModuleInterop": true
     },
-    "include": ["src/browser/**/*.ts", "src/browser/**/*.tsx", "src/common/**/*.ts", "src/node/**/*.ts"]
+    "include": [
+        "src/**/*.ts",
+        "src/**/*.tsx"
+    ]
 }

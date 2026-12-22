@@ -1,13 +1,12 @@
 import { randomUUID } from 'crypto';
 import { readdir, realpath } from 'fs/promises';
-import { WorkflowCreate, WorkflowSummary, WorkflowDefinition, WorkflowDocument, WorkflowDraft, WorkflowStep, WorkflowView, editableStep, workflowIssues, workflowNextIds } from '../../../common/workflow-service';
+import { WorkflowCreate, WorkflowSummary, WorkflowDocument, WorkflowDraft, WorkflowStep, WorkflowView, editableStep, workflowIssues, workflowNextIds } from '../../../common/workflow-service';
 import { projectDirectory, readProjectText, writeProjectText } from '../storage/project-files';
-import { CodeReviewWorkflow } from './code-review-workflow';
-import { DevelopmentWorkflow } from './default-workflow';
+import { BuiltinWorkflowTemplates, WorkflowTemplateSource } from './workflow-templates';
 
 export class WorkflowRepository {
     private readonly writers = new Map<string, Promise<unknown>>();
-    constructor(private readonly template: WorkflowDefinition = DevelopmentWorkflow) { }
+    constructor(private readonly templates: WorkflowTemplateSource = new BuiltinWorkflowTemplates()) { }
     private async exclusive<T>(project: string, action: (root: string) => Promise<T>): Promise<T> {
         const root = await realpath(project); const previous = this.writers.get(root) || Promise.resolve();
         const operation = previous.catch(() => undefined).then(() => action(root)); this.writers.set(root, operation);
@@ -20,7 +19,7 @@ export class WorkflowRepository {
     private async load(project: string, id = 'development'): Promise<WorkflowDocument> {
         this.validateId(id);
         const text = await readProjectText(project, ['workflows'], `${id}.json`);
-        if (!text) { if (id !== 'development') throw new Error('Workflow not found.'); const document = this.document(this.template.steps, 1, this.template.name, this.template.description, 'development', this.template.nextWorkflows); await this.write(project, document); return document; }
+        if (!text) throw new Error('Workflow not found in this project. Create a workflow or recreate the project to copy IDE templates.');
         const value = JSON.parse(text);
         if (value?.schemaVersion !== 5 || value.id !== id || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 80 || typeof value.description !== 'string' || value.description.length > 2000 || !Number.isInteger(value.revision) || value.revision < 1 || !Number.isFinite(value.updatedAt)) throw new Error('Unsupported or invalid workflow format. Use schemaVersion 5.');
         const issues = workflowIssues(value.steps); if (issues.length) throw new Error(issues[0].message);
@@ -30,16 +29,16 @@ export class WorkflowRepository {
 
     initialize(project: string): Promise<void> {
         return this.exclusive(project, async root => {
-            if (!await readProjectText(root, ['workflows'], 'code-review.json')) {
-                await this.write(root, this.document(CodeReviewWorkflow.steps, 1, CodeReviewWorkflow.name, CodeReviewWorkflow.description, CodeReviewWorkflow.id));
+            for (const template of this.templates.list()) {
+                if (!await readProjectText(root, ['workflows'], `${template.id}.json`)) {
+                    await this.write(root, this.document(template.steps, 1, template.name, template.description, template.id, template.nextWorkflows));
+                }
             }
-            await this.load(root);
         });
     }
 
     private validateId(id: string): void { if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(id)) throw new Error('Invalid workflow ID.'); }
     private async catalog(project: string): Promise<WorkflowSummary[]> {
-        await this.load(project);
         const directory = await projectDirectory(project, ['workflows']);
         const files = (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isFile() && /^[a-z0-9][a-z0-9-]{0,99}\.json$/.test(entry.name));
         if (files.length > 100) throw new Error('A project can contain up to 100 workflows.');

@@ -1,3 +1,5 @@
+import { currentEnvironment } from '../../environments/execution-environment';
+import { registerFileOccurrences } from './file-occurrences';
 import { searchWithRipgrep, SearchFile } from './ripgrep-search';
 import { scopeAccess } from '../core/tool-access';
 import { execFile } from 'child_process';
@@ -41,7 +43,7 @@ async function target(args: Record<string, unknown>, context: ToolContext): Prom
 async function inventory(root: string, path: string, context: ToolContext): Promise<string[]> {
     context.signal.throwIfAborted();
     try {
-        const result = await exec('git', ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate', '--', path || '.'], { timeout: 10000, maxBuffer: 8 * 1024 * 1024, signal: context.signal });
+        const result = await exec('git', ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate', '--', path || '.'], { timeout: 10000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...currentEnvironment()?.variables }, signal: context.signal });
         const entries = result.stdout.split('\0').filter(file => file && !isAbsolute(file) && !file.split('/').includes('..') && !ignored(file) && (!path || file.startsWith(`${path}/`)));
         return [...new Set(entries)].sort();
     } catch {
@@ -51,7 +53,8 @@ async function inventory(root: string, path: string, context: ToolContext): Prom
 async function safePath(root: string, file: string): Promise<string | undefined> {
     try {
         const requested = resolve(root, file);
-        if ((await lstat(requested)).isSymbolicLink()) return undefined;
+        const entry = await lstat(requested);
+        if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory()) || (entry.isFile() && entry.nlink !== 1)) return undefined;
         const canonical = await realpath(requested);
         if (!within(root, canonical) || ignored(relative(root, canonical))) return undefined;
         return canonical;
@@ -151,6 +154,7 @@ export class SearchRepositoryExecutor extends RepositoryExecutor {
     }
 }
 export function registerRepositoryTools(registry: ToolRegistry): void {
+    registerFileOccurrences(registry);
     registry.register(new ListRepositoriesExecutor()); registry.register(new ListRepositoryExecutor()); registry.register(new SearchRepositoryExecutor());
 }
 export { target as resolveRepositoryTarget };

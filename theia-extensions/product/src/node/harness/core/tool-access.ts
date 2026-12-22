@@ -1,7 +1,10 @@
+import { RiskLevel, maximumRisk } from '../../../common/tool-risk';
 import { AccessCategory, AccessDecision } from '../../../common/tool-policy';
 import { Action } from '../../../common/task-service';
 import { OperationAnalysis, ToolEffect } from './command-analysis';
 export interface ToolAccess {
+    /** Explicitly removed capabilities; only these obsolete policy keys may be discarded. */
+    retiredCategories?: readonly string[];
     categories: AccessCategory[];
     classify(args: Record<string, unknown>, prepared: Record<string, unknown>): string;
     analyze?(args: Record<string, unknown>, prepared: Record<string, unknown>): OperationAnalysis;
@@ -27,7 +30,7 @@ export function commandFlagAccess(access: ToolAccess): ToolAccess {
     return { ...access, categories: [...access.categories, { id: 'extra-flags', label: 'Unrecognized command flags', description: 'Allow any additional flags, ask before each command, or deny flags absent from the installed command description. Command permissions and technical boundaries still apply.', defaultDecision: 'ask', auxiliary: true }],
         requiredCategories: (args, prepared) => [...(access.requiredCategories?.(args, prepared) || []), ...(access.analyze?.(args, prepared).unrecognizedFlags?.length ? ['extra-flags'] : [])] };
 }
-export interface PolicyVerdict { decision: AccessDecision; revision: string; category: string; }
+export interface PolicyVerdict { minimumRisk?: RiskLevel; decision: AccessDecision; revision: string; category: string; }
 export function scopeAccess(decisions: Record<string, AccessDecision>, select: (prepared: Record<string, unknown>) => string = prepared => String(prepared.scope), effects: readonly ToolEffect[] = ['unknown']): ToolAccess {
     return { categories: Object.entries(decisions).map(([id, defaultDecision]) => ({ id, label: id.replace(/-/g, ' '), defaultDecision })), classify: (_args, prepared) => select(prepared), analyze: (_args, prepared) => ({ category: select(prepared), effects }) };
 }
@@ -41,6 +44,6 @@ export class DefaultPolicy {
         return decision === 'ask' ? 'approve' : decision;
     }
     async evaluate(action: Action, access: ToolAccess): Promise<PolicyVerdict> {
-        const decision = this.check(action, access); return { decision: decision === 'approve' ? 'ask' : decision, revision: JSON.stringify(access.categories), category: access.classify(action.args || {}, action.prepared || {}) };
+        const decision = this.check(action, access); return { decision: decision === 'approve' ? 'ask' : decision, revision: JSON.stringify(access.categories), minimumRisk: maximumRisk(accessRequirements(access, action.args || {}, action.prepared || {}).map(id => access.categories.find(item => item.id === id)?.defaultMinimumRisk || 'low')), category: access.classify(action.args || {}, action.prepared || {}) };
     }
 }

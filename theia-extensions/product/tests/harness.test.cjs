@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -21,19 +22,20 @@ async function until(check) {
 async function fixture(t, model) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-harness-'));
     const project = path.join(root, 'project'); await fs.mkdir(project);
-    await fs.writeFile(path.join(project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedRepositories: [] }));
+    await fs.writeFile(path.join(project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedRepositories: [{id:'sample',path:'repositories/sample'}] }));
     await fs.writeFile(path.join(project, 'project.yaml'), 'name: example\n');
-    await fs.writeFile(path.join(project, 'README.md'), 'A harmless project description.');
+    await fs.mkdir(path.join(project,'repositories','sample'),{recursive:true});
+    await fs.writeFile(path.join(project, 'repositories/sample/README.md'), 'A harmless project description.');
     const database = path.join(root, 'runtime', 'tasks.sqlite'); const store = new SqliteStore(database);
-    const tools = new ToolRegistry(); tools.register(new ReadFilesExecutor());
+    const tools = new ToolRegistry(); const reader = new ReadFilesExecutor(); reader.access.categories[0].defaultDecision = 'ask'; tools.register(reader);
     registerRepositoryTools(tools);
-    const runtime = new TaskRuntime(store, scriptedProvider(model || { id: 'test', respond: async () => ({ text: 'Done.', calls: [] }) }), tools, new DefaultPolicy(), new OutputSizeLimit());
+    const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider(model || { id: 'test', respond: async () => ({ text: 'Done.', calls: [] }) })]), tools, new DefaultPolicy(), new OutputSizeLimit());
     const task = runtime.create(project);
     t.after(async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); try { store.close(); } catch { } await fs.rm(root, { recursive: true, force: true }); });
     return { root, project, database, store, tools, runtime, task };
 }
 function readReply(id = randomUUID()) {
-    return { text: 'I will inspect the project description.', calls: [{ id, tool: 'files_read', args: { paths: ['README.md'] } }], continuation: [{ type: 'function_call', call_id: id, name: 'files_read', arguments: '{"paths":["README.md"]}' }] };
+    return { text: 'I will inspect the project description.', calls: [{ id, tool: 'files_read', args: { paths: ['repositories/sample/README.md'] } }], continuation: [{ type: 'function_call', call_id: id, name: 'files_read', arguments: '{"paths":["repositories/sample/README.md"]}' }] };
 }
 
 test('model → requested file → approval → safe result → model; task and draft survive restart', async t => {
@@ -78,8 +80,8 @@ test('stop aborts the model; a late response cannot append messages; explicit re
 });
 
 test('pending approval survives restart and interrupted execution is never replayed', async t => {
-    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
-    const other = new SqliteStore(f.database); const runtime = new TaskRuntime(other, scriptedProvider({ id: 'unused', respond: async () => assert.fail('Manual read must not call a model') }), f.tools, new DefaultPolicy(), new OutputSizeLimit());
+    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['repositories/sample/README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    const other = new SqliteStore(f.database); const runtime = new TaskRuntime(other, new ModelProviderRegistry([scriptedProvider({ id: 'unused', respond: async () => assert.fail('Manual read must not call a model') })]), f.tools, new DefaultPolicy(), new OutputSizeLimit());
     assert.equal(runtime.snapshot(f.task.id).task.state, 'awaiting_approval');
     runtime.decide(runtime.snapshot(f.task.id).actions[0].id, true); await until(() => runtime.snapshot(f.task.id).task.state === 'completed');
     const run = other.runs(f.task.id)[0]; run.state = 'running'; other.putRun(run); const action = other.actions(run.id)[0]; action.state = 'running'; other.putAction(action);
@@ -88,8 +90,8 @@ test('pending approval survives restart and interrupted execution is never repla
 });
 
 test('changed files invalidate approval; path escape, Git metadata and unknown tools are blocked', async t => {
-    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
-    const action = f.runtime.snapshot(f.task.id).actions[0]; await fs.writeFile(path.join(f.project, 'README.md'), 'changed');
+    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['repositories/sample/README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    const action = f.runtime.snapshot(f.task.id).actions[0]; await fs.writeFile(path.join(f.project, 'repositories/sample/README.md'), 'changed');
     await until(() => { try { f.runtime.decide(action.id, true); return true; } catch { return false; } });
     await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed'); assert.match(f.runtime.snapshot(f.task.id).actions[0].readFiles[0].error, /changed/);
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -101,7 +103,7 @@ test('changed files invalidate approval; path escape, Git metadata and unknown t
 });
 
 test('repository links are allowed only for registered roots; nested escape links are denied', async t => {
-    const f = await fixture(t); const repo = path.join(f.root, 'repo'); await fs.mkdir(repo); await fs.mkdir(path.join(f.project, 'repositories'));
+    const f = await fixture(t); const repo = path.join(f.root, 'repo'); await fs.mkdir(repo); await fs.mkdir(path.join(f.project, 'repositories'), {recursive:true});
     await fs.writeFile(path.join(repo, 'README.md'), 'Repository text.'); await fs.symlink(repo, path.join(f.project, 'repositories', 'backend'));
     await fs.writeFile(path.join(f.project, 'project.theia-workspace'), JSON.stringify({ governedRepositories: [{ id: 'backend', path: repo }] }));
     const tool = new ReadFilesExecutor(); const context = { projectPath: f.project, signal: new AbortController().signal };
@@ -118,8 +120,8 @@ test('credential-like text is unchanged in messages, model replies and approved 
     assert.equal(received[0].text, 'password=synthetic-example-value');
     assert.equal(f.runtime.snapshot(f.task.id).messages.at(-1).text, '{"password":"synthetic-example-value"}');
     await new Promise(resolve => setTimeout(resolve, 20));
-    await fs.writeFile(path.join(f.project, '.env'), 'PASSWORD=synthetic-example-value');
-    f.runtime.readFiles(f.task.id, ['.env']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    await fs.writeFile(path.join(f.project, 'repositories/sample/.env'), 'PASSWORD=synthetic-example-value');
+    f.runtime.readFiles(f.task.id, ['repositories/sample/.env']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
     await until(() => { try { f.runtime.decide(f.runtime.snapshot(f.task.id).actions[0].id, true); return true; } catch { return false; } });
     await until(() => f.runtime.snapshot(f.task.id).task.state === 'completed');
     assert.equal(JSON.parse(f.store.action(f.runtime.snapshot(f.task.id).actions[0].id).result).files[0].content, 'PASSWORD=synthetic-example-value');
@@ -166,8 +168,9 @@ async function repositoryFixture(t, model) {
     await fs.writeFile(path.join(repo, 'guide.md'), 'A marker for the repository test.');
     await fs.writeFile(path.join(f.root, 'outside.md'), 'marker outside');
     await fs.symlink(path.join(f.root, 'outside.md'), path.join(repo, 'escape.md'));
-    await fs.mkdir(path.join(f.project, 'repositories')); await fs.symlink(repo, path.join(f.project, 'repositories', 'back'));
+    await fs.mkdir(path.join(f.project, 'repositories'), {recursive:true}); await fs.symlink(repo, path.join(f.project, 'repositories', 'back'));
     await fs.writeFile(path.join(f.project, 'project.theia-workspace'), JSON.stringify({ governedRepositories: [{ id: 'back', path: repo, source: 'local' }] }));
+    f.tools.get('files_read').access.categories[0].defaultDecision = 'allow';
     const context = { projectPath: f.project, signal: new AbortController().signal };
     const call = async (name, args) => { const tool = f.tools.get(name); return JSON.parse(await tool.execute(args, await tool.prepare(args, context), context)); };
     return { ...f, repo, call, context };
@@ -209,7 +212,7 @@ test('repository tools reject unregistered IDs, parent paths, external links and
     await assert.rejects(() => f.call('repository_list', { repository: 'back', path: 'outside', offset: 0 }), /outside/);
     assert.equal(new DefaultPolicy().check({ tool: 'repository_search', prepared: {} }), 'deny');
     assert.equal(new DefaultPolicy().check({ tool: 'files_read', prepared: { scope: 'registered-repository' } }, new ReadFilesExecutor().access), 'allow');
-    assert.equal(new DefaultPolicy().check({ tool: 'files_read', prepared: { scope: 'project' } }, new ReadFilesExecutor().access), 'approve');
+    assert.throws(() => new DefaultPolicy().check({ tool: 'files_read', prepared: { scope: 'project' } }, new ReadFilesExecutor().access), /undeclared/);
 });
 
 test('discovery → listing → content search → model completes without any approval prompts', async t => {
@@ -258,7 +261,7 @@ test('automatic repository permission cannot survive registration removal or esc
     const f = await repositoryFixture(t); const executor = f.tools.get('files_read'); const args = { paths: ['repositories/back/guide.md'] };
     const prepared = await executor.prepare(args, f.context); assert.equal(prepared.scope, 'registered-repository');
     await fs.writeFile(path.join(f.project, 'project.theia-workspace'), '{"governedRepositories":[]}');
-    assert.match(JSON.parse(await executor.execute(args, prepared, f.context)).files[0].error, /outside/);
+    assert.match(JSON.parse(await executor.execute(args, prepared, f.context)).files[0].error, /registered repositories/);
     await fs.writeFile(path.join(f.project, 'project.theia-workspace'), JSON.stringify({ governedRepositories: [{ id: 'back', path: f.repo }] }));
     await assert.rejects(() => executor.prepare({ paths: ['repositories/back/escape.md'] }, f.context), /outside/);
 });
@@ -279,14 +282,14 @@ test('batch reads return individual results and hide all file contents from UI s
     assert.equal(snapshot.actions[0].result, undefined); assert.doesNotMatch(JSON.stringify(snapshot), /A marker for the repository test|const marker =/);
 });
 
-test('a mixed repository/project batch requests one approval for the whole file list', async t => {
+test('a mixed repository/project batch reads only repository entries without approving project access', async t => {
     const f = await repositoryFixture(t);
     f.runtime.readFiles(f.task.id, ['repositories/back/guide.md', 'project.yaml']);
-    await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
-    const waiting = f.runtime.snapshot(f.task.id); assert.equal(waiting.approvals.length, 1); assert.equal(waiting.actions[0].readFiles.length, 2);
-    await until(() => { try { f.runtime.decide(waiting.actions[0].id, true); return true; } catch { return false; } });
-    await until(() => f.runtime.snapshot(f.task.id).task.state === 'completed');
-    assert.deepEqual(f.runtime.snapshot(f.task.id).actions[0].readFiles.map(file => file.status), ['read', 'read']);
+    await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed');
+    const snapshot = f.runtime.snapshot(f.task.id);
+    assert.equal(snapshot.approvals.length, 0);
+    assert.deepEqual(snapshot.actions[0].readFiles.map(file => file.status), ['read', 'failed']);
+    assert.match(snapshot.actions[0].readFiles[1].error, /registered repositories/);
 });
 
 test('only array-shaped reads are exposed, and batches enforce count and output limits', async t => {
@@ -357,4 +360,20 @@ test('bundled rg searches literal flags and Unicode paths, ignores user config a
  const args={repository:'back',path:'space ü',offset:0,query:'--option',mode:'content'};const literal=await f.call('repository_search',args);
  assert.equal(literal.executor,'ripgrep');assert.equal(literal.matches.length,1);assert.match(literal.matches[0].path,/-flags\.txt$/);
  const result=await f.call('repository_search',{...args,query:'needle'});assert.equal(result.matches.length,1);assert.match(result.matches[0].path,/long\.txt$/);assert.ok(result.matches[0].text.length<=320);assert.ok(JSON.stringify(result).length<2000);
+});
+
+test('structured model failures persist provider identity and never restart a run during connection recovery', async t => {
+    const { ModelConnectionError, modelProblem } = require('../lib/common/model-connection');
+    let calls = 0;
+    const f = await fixture(t, { id: 'another-provider', respond: async () => { calls++; if (calls === 1) throw new ModelConnectionError(modelProblem('another-provider', 'authentication', 401)); return { text: 'Recovered', calls: [] }; } });
+    f.runtime.send(f.task.id, 'Hello', randomUUID()); await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed');
+    const failed = f.runtime.snapshot(f.task.id); assert.equal(failed.providerId, 'another-provider'); assert.equal(failed.runs[0].providerId, 'another-provider'); assert.equal(failed.runs[0].providerProblem.kind, 'authentication'); assert.equal(failed.runs[0].providerProblem.httpStatus, 401);
+    const reopened = new SqliteStore(f.database); try { assert.deepEqual(reopened.runs(f.task.id)[0].providerProblem, failed.runs[0].providerProblem); } finally { reopened.close(); }
+    await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(calls, 1); assert.equal(f.store.runs(f.task.id).length, 1);
+    f.runtime.resume(f.task.id); await until(() => f.runtime.snapshot(f.task.id).task.state === 'completed'); assert.equal(calls, 2); assert.equal(f.store.runs(f.task.id)[1].providerProblem, undefined);
+});
+
+test('file occurrence search returns digest and UTF-8 ranges without full content and rejects unregistered or escaped paths',async t=>{
+ const f=await repositoryFixture(t);await fs.writeFile(path.join(f.repo,'src','ranges.txt'),'\ufeffПривет 😀\r\nneedle here\r\n');const args={repository:'back',path:'src/ranges.txt',query:'needle',offset:0};const found=await f.call('file_find',args);assert.match(found.digest,/^[a-f0-9]{64}$/);assert.equal(found.matches[0].startByte,Buffer.byteLength('\ufeffПривет 😀\r\n'));assert.equal(found.matches[0].endByte-found.matches[0].startByte,6);assert.ok(!('content' in found));assert.equal(found.query,'needle');
+ for(const value of [{...args,repository:'elsewhere'},{...args,path:'../outside.md'},{...args,path:'escape.md'},{...args,path:'.git/config'}])await assert.rejects(()=>f.call('file_find',value));
 });

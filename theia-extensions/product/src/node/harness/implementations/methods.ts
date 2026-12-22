@@ -22,9 +22,21 @@ export class MethodsImplementation implements ToolImplementation {
     }
     access(configuration: Record<string, unknown>) {
         const methods = this.validate(configuration).methods as ToolMethodSpec[];
-        return { categories: methods.flatMap(method => this.implementations.get(method.implementation.executor).access(method.implementation.configuration).categories.map(category => ({ ...category, id: `${method.id}--${category.id}`, label: `${method.name} · ${category.label}` }))), classify: () => { throw new SafeToolError('Policy requires a concrete method.'); } };
+        return { retiredCategories: methods.flatMap(method => (this.implementations.get(method.implementation.executor).access(method.implementation.configuration).retiredCategories || []).map(id => `${method.id}--${id}`)), categories: methods.flatMap(method => this.implementations.get(method.implementation.executor).access(method.implementation.configuration).categories.map(category => ({ ...category, id: `${method.id}--${category.id}`, label: `${method.name} · ${category.label}` }))), classify: () => { throw new SafeToolError('Policy requires a concrete method.'); } };
     }
     async validateProject(tool: ProjectTool, context: ToolContext): Promise<void> { for (const method of tool.implementation.configuration.methods as ToolMethodSpec[]) { const child = methodTool({ tool, revision:'', functionName:tool.toolName },method.id); await this.implementations.get(method.implementation.executor).validateProject(child.tool,context); } }
+    async importInstallationConsent(previous: ProjectTool, next: ProjectTool, context: ToolContext): Promise<void> {
+        for (const method of next.implementation.configuration.methods as ToolMethodSpec[]) {
+            const old = (previous.implementation.configuration.methods as ToolMethodSpec[]).find(item => item.id === method.id); if (!old || old.implementation.executor !== method.implementation.executor) continue;
+            const child = (tool: ProjectTool) => methodTool({ tool, revision: '', functionName: tool.toolName }, method.id).tool;
+            await this.implementations.get(method.implementation.executor).importInstallationConsent?.(child(previous), child(next), context);
+        }
+    }
+    async approveInstallation(tool: ProjectTool, context: ToolContext): Promise<void> {
+        for (const method of tool.implementation.configuration.methods as ToolMethodSpec[]) {
+            await this.implementations.get(method.implementation.executor).approveInstallation?.(methodTool({ tool, revision: '', functionName: tool.toolName }, method.id).tool, context);
+        }
+    }
     choices() { return [{ key:this.id,label:'Methods',executor:this.id,configuration:{methods:[]},configurationSchema:{type:'object',properties:{methods:{type:'array'}},required:['methods'],additionalProperties:false},categories:[] }]; }
     registration(saved: SavedTool): ToolRegistration {
         const methods: Record<string,ToolRegistration> = Object.create(null);

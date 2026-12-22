@@ -55,7 +55,7 @@ export async function searchWithRipgrep(root: string, files: SearchFile[], query
         };
         let result;
         try {
-            result = await runNative({ program: rgPath, arguments: ['--no-config', '--json', '--fixed-strings', '--ignore-case', '--encoding', 'utf-8', '--no-messages', '--no-ignore', '--hidden', '--threads', '1', '--sort', 'path', '--color', 'never', '--max-filesize', '2M', '--', query, ...batch.map(file => file.canonical)], cwd: root, environment, timeoutMs: Math.max(1, Math.min(5000, deadline - Date.now())), outputLimit: 4096, onStdout: receive }, AbortSignal.any([signal, stop.signal]));
+            result = await runNative({ outputPurpose: 'protocol', program: rgPath, arguments: ['--no-config', '--json', '--fixed-strings', '--ignore-case', '--encoding', 'utf-8', '--no-messages', '--no-ignore', '--hidden', '--threads', '1', '--sort', 'path', '--color', 'never', '--max-filesize', '2M', '--', query, ...batch.map(file => file.canonical)], cwd: root, environment, timeoutMs: Math.max(1, Math.min(5000, deadline - Date.now())), outputLimit: 4096, onStdout: receive }, AbortSignal.any([signal, stop.signal]));
         } catch { signal.throwIfAborted(); throw new SafeToolError('Bundled ripgrep could not start. Repair the application installation; no system rg installation is required.'); }
         signal.throwIfAborted();
         if (malformed || (!hasMore && (!['passed', 'failed'].includes(result.state) || ![0, 1].includes(result.exitCode ?? -1) || pending.trim()))) throw new SafeToolError('Ripgrep search did not complete within its execution/output limits. Narrow the directory or query.');

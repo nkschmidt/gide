@@ -1,9 +1,15 @@
-import { taskOriginOverview } from './task-origin';
+import { evaluateToolPolicy } from './policy-constraints';
+import { DefaultRunBudget, RunBudgetPolicy, RunBudgetExceeded } from './run-budget';
+import { ToolMiddlewarePipeline } from './tool-middleware';
+import { ToolExecutions, MemoryExecutionStorage, ToolExecutionLifecycle } from './tool-executions';
+import { ModelConnectionError } from '../../../common/model-connection';
+import { ModelProviderSource } from './model-providers';
+import { workflowInputOverview } from './workflow-input';
 import { WorkflowToolScope } from './workflow-tool-scope';
 import { isTaskClosed, toolOperation } from '../../../common/task-service';
 import { randomUUID, createHash } from 'crypto';
 import { Action, Run, Task, TaskSnapshot } from '../../../common/task-service';
-import { HarnessStore, ModelProvider, ModelProtocolError, OutputFilter, Policy, ProjectContextSource, ToolContext, ToolRegistry } from './contracts';
+import { HarnessStore, ModelProtocolError, OutputFilter, Policy, ProjectContextSource, ToolContext, ToolRegistry } from './contracts';
 import { ContextBuilder } from './context';
 import { summarizeReads } from '../../../common/task-timeline';
 
@@ -17,17 +23,29 @@ import { isReadOnly } from './command-analysis';
 
 const active = (run: Run) => run.state === 'running' || run.state === 'awaiting_approval';
 export class TaskRuntime {
+    private readonly stopRelocations: () => void;
+    private readonly executions: ToolExecutionLifecycle;
+    private readonly middleware: ToolMiddlewarePipeline;
     private readonly controllers = new Map<string, AbortController>();
     private readonly context: ContextBuilder;
     private readonly interactions: InteractionManager;
     private readonly taskContext: TaskContextManager;
-    constructor(private readonly store: HarnessStore, private readonly model: ModelProvider, private readonly tools: ToolRegistry, private readonly policy: Policy, private readonly filter: OutputFilter, projectContext?: ProjectContextSource, private readonly workflows?: WorkflowEngine, taskContext?: TaskContextManager) {
-        this.context = new ContextBuilder(projectContext, task => task.origin ? taskOriginOverview(store, task) : undefined); this.interactions = new InteractionManager(store); this.taskContext = taskContext || new TaskContextManager(store, new ModelTaskSummarizer(model)); store.recover();
+    constructor(private readonly store: HarnessStore, private readonly models: ModelProviderSource, private readonly tools: ToolRegistry, private readonly policy: Policy, private readonly filter: OutputFilter, projectContext?: ProjectContextSource, private readonly workflows?: WorkflowEngine, taskContext?: TaskContextManager, private readonly runBudget: RunBudgetPolicy = new DefaultRunBudget()) {
+        this.stopRelocations = tools.onToolRelocation((project, references) => {
+            for (const task of store.tasks(project)) if (task.workflow) {
+                let changed = false;
+                for (const step of task.workflow.steps) step.tools = [...new Set((step.tools || []).flatMap(ref => { const moved = references.get(ref); if (moved) changed = true; return moved || [ref]; }))];
+                if (changed) store.putTask(task);
+            }
+        });
+        this.middleware = new ToolMiddlewarePipeline(tools.middleware);
+        this.executions = tools.executions || new ToolExecutions(new MemoryExecutionStorage());
+        this.context = new ContextBuilder(projectContext, task => task.workflow?.input ? workflowInputOverview(store, task) : undefined); this.interactions = new InteractionManager(store); this.taskContext = taskContext || new TaskContextManager(store, new ModelTaskSummarizer(models)); store.recover();
     }
     list(projectPath: string): Task[] { return this.store.tasks(projectPath).filter(task => task.kind !== 'repository-analysis'); }
     researchJobs(projectPath: string): Task[] { return this.store.tasks(projectPath).filter(task => task.kind === 'repository-analysis'); }
     private taskDraft(projectPath: string): Task {
-        return { id: randomUUID(), projectPath, title: 'New task', draft: '', state: 'idle', ...(this.workflows ? { workflowMode: 'auto' as const } : {}), createdAt: Date.now(), updatedAt: Date.now() };
+        return { providerId: this.models.forProject(projectPath).id, id: randomUUID(), projectPath, title: 'New task', draft: '', state: 'idle', ...(this.workflows ? { workflowMode: 'auto' as const } : {}), createdAt: Date.now(), updatedAt: Date.now() };
     }
     create(projectPath: string): Task {
         const task = this.taskDraft(projectPath);
@@ -37,52 +55,53 @@ export class TaskRuntime {
         return this.workflows ? this.workflows.followUpOptions(this.store.task(taskId)) : [];
     }
     async startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task> {
-        if (!this.workflows || !/^[\w-]{1,100}$/.test(requestId)) throw new Error('Provide a valid follow-up request.');
-        const source = this.store.task(taskId);
-        const previous = () => this.store.tasks(source.projectPath).find(task => task.origin?.taskId === taskId && task.origin.requestId === requestId);
-        const reuse = (task: Task) => {
-            if (task.origin?.workflowId !== workflowId) throw new Error('This request already created a different follow-up workflow.');
-            return task;
+        if (!this.workflows || !/^[\w-]{1,100}$/.test(requestId)) throw new Error('Provide a valid workflow continuation request.');
+        const previous = () => {
+            const task = this.store.task(taskId);
+            return [task.workflow, ...task.workflowHistory || []].find(item => item?.input?.requestId === requestId);
         };
-        const existing = previous();
-        if (existing) return reuse(existing);
-        const view = await this.workflows.followUpDefinition(source, workflowId);
-        const workflow = this.workflows.snapshot(view, 'active');
+        const reuse = () => { const prior = previous(); if (!prior) return undefined; if (prior.id !== workflowId) throw new Error('This request already selected a different workflow.'); return this.store.task(taskId); };
+        const existing = reuse(); if (existing) return existing;
+        this.ensureIdle(taskId);
+        const source = this.store.task(taskId).workflow?.instanceId;
+        const view = await this.workflows.followUpDefinition(this.store.task(taskId), workflowId);
         const outcome = this.store.transaction(() => {
-            const duplicate = previous();
-            if (duplicate) return { task: reuse(duplicate) };
-            if (!isTaskClosed(this.store.task(taskId))) throw new Error('The source task must be complete.');
-            const task = this.taskDraft(source.projectPath);
-            task.origin = { taskId, workflowId, requestId };
-            task.title = `${view.name} · ${source.title}`.slice(0, 160);
-            task.workflowMode = 'selected';
-            task.workflow = workflow;
-            this.store.putTask(task);
-            this.store.event(task.id, undefined, 'task.created');
+            const duplicate = reuse(); if (duplicate) return { task: duplicate };
+            this.ensureIdle(taskId);
+            const task = this.workflows!.continue(taskId, view, requestId, source!);
             const run = this.newRun(task, 'model');
-            this.store.putMessage({
-                id: `follow-up:${task.id}`, taskId: task.id, runId: run.id, role: 'user',
-                text: `Run ${view.name} for the completed task “${source.title}”.`,
-                createdAt: Date.now()
-            });
-            this.store.event(task.id, run.id, 'task.follow_up_created', { sourceTaskId: source.id, workflowId });
-            this.store.event(source.id, undefined, 'task.follow_up_created', { taskId: task.id, workflowId });
+            this.store.putMessage({ id: `workflow-start:${task.id}:${task.workflow!.instanceId}`, taskId: task.id, runId: run.id, role: 'user', text: `Continue with ${view.name} for this task.`, createdAt: Date.now() });
             return { task, run };
         });
         if (outcome.run) this.schedule(outcome.run);
         return outcome.task;
     }
+    complete(taskId: string): void {
+        const task = this.store.task(taskId); if (isTaskClosed(task)) return;
+        this.ensureIdle(taskId);
+        this.tools.lifecycle?.assertSettled(task);
+        if (task.workflow && task.workflow.phase !== 'completed') throw new Error('Complete the active workflow before closing the task.');
+        this.store.transaction(() => {
+            task.closedAt = Date.now(); task.updatedAt = task.closedAt; task.state = 'completed'; task.draft = '';
+            this.interactions.invalidate(task.id, () => true); this.store.putTask(task);
+            this.store.event(task.id, undefined, 'task.closed');
+        });
+    }
     analyzeRepository(projectPath: string, repository: string, repositoryRevision?: string): Task {
         if (!/^[a-z0-9][a-z0-9-]*$/i.test(repository)) throw new Error('Choose a connected repository.');
         const existing = this.store.tasks(projectPath).find(task => task.kind === 'repository-analysis' && task.repository === repository && task.repositoryRevision === repositoryRevision && ['running', 'awaiting_approval'].includes(task.state));
         if (existing) return existing;
+        const provider = this.models.forProject(projectPath);
+        const resumable = this.store.tasks(projectPath).find(task => task.kind === 'repository-analysis' && task.repository === repository && task.repositoryRevision === repositoryRevision && task.providerId === provider.id && ['failed', 'interrupted'].includes(task.state));
+        if (resumable) { this.resume(resumable.id); return this.store.task(resumable.id); }
         const task = this.create(projectPath); task.kind = 'repository-analysis'; task.workflowMode = 'chat'; task.repository = repository; task.repositoryRevision = repositoryRevision; task.title = `Analyze ${repository}`; this.store.putTask(task);
         this.send(task.id, `Analyze repository ${repository} and save its compact architecture context with source references.`, randomUUID());
         return this.store.task(task.id);
     }
     snapshot(taskId: string): TaskSnapshot {
         const runs = this.store.runs(taskId); const actions = runs.flatMap(run => this.store.actions(run.id));
-        return { task: this.store.task(taskId), messages: this.store.messageRecords(taskId).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(({ prepared, ...action }) => {
+        const selected = this.models.catalog().find(provider => provider.id === this.store.task(taskId).providerId);
+        return { providerId: selected?.id, providerName: selected?.name, task: this.store.task(taskId), messages: this.store.messageRecords(taskId).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(({ prepared, ...action }) => {
             if (toolOperation(action) === 'repository_replace') { const { replacements, ...args } = action.args; return { ...action, args: { ...args, replacementCount: Array.isArray(replacements) ? replacements.length : 0 } }; }
             if (toolOperation(action) === 'repository_edit') { const { content, ...args } = action.args; return { ...action, args: { ...args, edit: content === null ? 'delete' : 'write', bytes: typeof content === 'string' ? Buffer.byteLength(content) : 0 } }; }
             if (toolOperation(action) !== 'files_read') return action;
@@ -92,8 +111,14 @@ export class TaskRuntime {
     async setWorkflow(taskId: string, choice: string): Promise<void> { this.ensureIdle(taskId); if (!this.workflows) throw new Error('Workflow engine unavailable.'); await this.workflows.select(taskId, choice); }
     async approveStep(taskId: string, revision: number): Promise<void> {
         this.ensureIdle(taskId); if (!this.workflows) throw new Error('Workflow engine unavailable.');
+        const waitingFor = this.store.task(taskId).workflow?.waitingFor;
+        const sourceRunId = waitingFor ? this.store.interaction(waitingFor).runId : undefined;
         await this.workflows.approve(taskId, revision);
-        if (!isTaskClosed(this.store.task(taskId))) this.resume(taskId);
+        if (sourceRunId) {
+            const run = this.store.run(sourceRunId);
+            if (run.state === 'waiting_review') this.store.transaction(() => this.finish(run, 'completed'));
+        }
+        if (!isTaskClosed(this.store.task(taskId)) && this.store.task(taskId).workflow?.phase !== 'completed') this.resume(taskId);
     }
     saveDraft(taskId: string, text: string): void {
         if (typeof text !== 'string' || text.length > 32000) throw new Error('Draft is too long.');
@@ -111,8 +136,8 @@ export class TaskRuntime {
         if (!answering && this.pendingQuestion(taskId)) throw new Error('Answer the pending question or stop the task first.');
     }
     private newRun(task: Task, kind: Run['kind']): Run {
-        const run: Run = { id: randomUUID(), taskId: task.id, state: 'running', kind, steps: 0, createdAt: Date.now(), updatedAt: Date.now() };
-        task.state = 'running'; task.updatedAt = Date.now(); this.store.putTask(task); this.store.putRun(run); this.store.event(task.id, run.id, 'run.started', { provider: kind === 'model' ? this.model.id : 'manual-action' }); return run;
+        const run: Run = { id: randomUUID(), taskId: task.id, state: 'running', kind, ...(task.workflow ? { workflowRunId: task.workflow.instanceId, discussion: task.workflow.phase === 'completed' } : {}), ...(kind === 'model' ? { providerId: task.providerId } : {}), steps: 0, createdAt: Date.now(), updatedAt: Date.now() };
+        task.state = 'running'; task.updatedAt = Date.now(); this.store.putTask(task); this.store.putRun(run); this.store.event(task.id, run.id, 'run.started', { provider: kind === 'model' ? task.providerId : 'manual-action' }); return run;
     }
     send(taskId: string, text: string, requestId: string): void {
         if (typeof text !== 'string' || !text.trim() || text.length > 32000 || !/^[\w-]{1,100}$/.test(requestId)) throw new Error('Enter a message of up to 32,000 characters.');
@@ -138,6 +163,7 @@ export class TaskRuntime {
     resume(taskId: string): void {
         this.ensureIdle(taskId);
         const phase = this.store.task(taskId).workflow?.phase;
+        if (phase === 'completed') throw new Error('Choose a next workflow, send a message or complete the task.');
         if (phase === 'review' && !this.store.task(taskId).workflow?.discussion) throw new Error('Approve the step or send feedback before continuing.');
         if (phase === 'blocked') this.workflows?.feedback(taskId);
         if (!this.store.messages(taskId).some(message => message.role === 'user')) throw new Error('Send a message to start this task.');
@@ -197,7 +223,7 @@ export class TaskRuntime {
         if (request.state === 'answered' && JSON.stringify(request.response) === JSON.stringify(response)) return;
         this.ensureIdle(request.taskId, true);
         const task = this.store.task(request.taskId); const workflow = task.workflow;
-        if (request.state !== 'pending' || !request.actionId || !request.runId || this.resolvingInteractions.has(request.id) || (request.stepId && (workflow?.steps[workflow.index]?.id !== request.stepId || workflow.revision !== request.revision))) throw new Error('This proposal is no longer awaiting a response.');
+        if (request.state !== 'pending' || !request.actionId || !request.runId || this.resolvingInteractions.has(request.id) || (request.workflowRunId && workflow?.instanceId !== request.workflowRunId) || (request.stepId && (workflow?.steps[workflow.index]?.id !== request.stepId || workflow.revision !== request.revision))) throw new Error('This proposal is no longer awaiting a response.');
         await this.tools.refreshProject(task.projectPath);
         const action = this.store.action(request.actionId); const run = this.store.run(request.runId); const registration = this.tools.registration(action.tool, task.projectPath, action.method);
         const executor = registration.executor; action.handlerId = registration.handlerId; action.handlerTool = registration.handlerTool;
@@ -209,7 +235,7 @@ export class TaskRuntime {
             this.assertWorkflowAction(action);
             const operation = analyzeToolAction(registration.access, action.args, action.prepared || {});
             if (action.operation && JSON.stringify(action.operation) !== JSON.stringify(operation)) throw new SafeToolError('Tool operation semantics changed during review. Request this proposal again.');
-            const verdict = await this.policy.evaluate(action, this.tools.registration(action.tool, task.projectPath, action.method).access, context);
+            const verdict = await evaluateToolPolicy(this.policy, action, this.tools.registration(action.tool, task.projectPath, action.method).access, executor, context);
             if (this.tools.registration(action.tool, task.projectPath, action.method).revision !== registration.revision) throw new SafeToolError('Tool manifest changed during review. Request this proposal again.');
             if (verdict.decision === 'deny' || (action.authorization && JSON.stringify(action.authorization) !== JSON.stringify(verdict))) throw new SafeToolError('Tool policy changed while this proposal was waiting. Stop and request a new proposal under the current policy.');
             const result = this.filter.filter(await executor.respond(request, response, context));
@@ -235,7 +261,7 @@ export class TaskRuntime {
         if (request.state === 'answered' && request.result === result) return;
         this.ensureIdle(request.taskId, true);
         const task = this.store.task(request.taskId); const workflow = task.workflow;
-        if (request.state !== 'pending' || (request.stepId && (workflow?.steps[workflow.index]?.id !== request.stepId || workflow.revision !== request.revision))) throw new Error('This question is no longer awaiting an answer.');
+        if (request.state !== 'pending' || (request.workflowRunId && workflow?.instanceId !== request.workflowRunId) || (request.stepId && (workflow?.steps[workflow.index]?.id !== request.stepId || workflow.revision !== request.revision))) throw new Error('This question is no longer awaiting an answer.');
         const response = JSON.parse(result) as { text: string };
         const run = this.store.transaction(() => {
             request.state = 'answered'; request.response = answer; request.result = result; request.resolvedAt = Date.now(); this.store.putInteraction(request);
@@ -267,9 +293,9 @@ export class TaskRuntime {
     }
     private assertWorkflowAction(action: Action): void {
         const workflow = this.store.task(action.taskId).workflow;
-        if (workflow && (!action.workflowContext || action.workflowContext.stepId !== workflow.steps[workflow.index]?.id || action.workflowContext.revision !== workflow.revision)) throw new SafeToolError('The workflow step or version changed. Request a new action; the old permission cannot be reused.');
+        if (workflow && (!action.workflowContext || action.workflowContext.workflowRunId !== workflow.instanceId || action.workflowContext.stepId !== (workflow.steps[workflow.index]?.id || '') || action.workflowContext.revision !== workflow.revision)) throw new SafeToolError('The workflow step or version changed. Request a new action; the old permission cannot be reused.');
     }
-    private fingerprint(action: Action): string { return createHash('sha256').update(JSON.stringify({ tool: action.tool, method: action.method, args: action.args, prepared: action.prepared, operation: action.operation, workflowContext: action.workflowContext, authorization: action.authorization })).digest('hex'); }
+    private fingerprint(action: Action): string { return createHash('sha256').update(JSON.stringify({ tool: action.tool, method: action.method, args: action.args, prepared: action.prepared, operation: action.operation, workflowContext: action.workflowContext, authorization: action.authorization, environment: action.environment })).digest('hex'); }
     private schedule(run: Run): void {
         const controller = new AbortController(); this.controllers.set(run.taskId, controller);
         // Run independently of the RPC call and browser connection.
@@ -280,7 +306,7 @@ export class TaskRuntime {
     }
     private finish(run: Run, state: Run['state'], error?: string): void {
         run.state = state; run.error = error; run.updatedAt = Date.now(); this.store.putRun(run);
-        const task = this.store.task(run.taskId); task.state = isTaskClosed(task) ? 'completed' : state; task.updatedAt = Date.now(); this.store.putTask(task);
+        const task = this.store.task(run.taskId); task.state = isTaskClosed(task) ? 'completed' : task.workflow?.phase === 'completed' && state === 'completed' ? 'waiting_workflow' : state; task.updatedAt = Date.now(); this.store.putTask(task);
         this.store.event(task.id, run.id, `run.${state}`, error ? { error } : {});
     }
     private toolResult(action: Action, result: string): void {
@@ -295,23 +321,31 @@ export class TaskRuntime {
             new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
             const registration = this.tools.registration(action.tool, task.projectPath, action.method);
             const executor = registration.executor; action.handlerId = registration.handlerId; action.handlerTool = registration.handlerTool;
-            if (action.state === 'requested' && task.workflow) action.workflowContext = { stepId: task.workflow.steps[task.workflow.index].id, revision: task.workflow.revision };
+            if (action.state === 'requested' && task.workflow) action.workflowContext = { workflowRunId: task.workflow.instanceId, stepId: task.workflow.steps[task.workflow.index]?.id || '', revision: task.workflow.revision };
             const evaluate = async (prepared = action.prepared) => {
                 this.assertWorkflowAction(action);
                 const operation = analyzeToolAction(registration.access, action.args, prepared || {});
                 const workflow = this.store.task(task.id).workflow;
                 if (workflow && !executor.workflowSupport && !isReadOnly(operation) && (workflow.phase !== 'active' || !workflow.ready || workflow.ready.some(item => item.status === 'unmet'))) throw new SafeToolError(workflow.phase === 'review' ? 'Review discussion permits only reads and workflow decisions. Reopen an allowed step before changing files or running commands.' : 'Assess Ready criteria in an active step before changing files or running commands.');
                 if (action.operation && JSON.stringify(action.operation) !== JSON.stringify(operation)) throw new SafeToolError('Tool operation semantics changed after preparation. Request this action again.');
-                const verdict = await this.policy.evaluate({ ...action, prepared }, registration.access, context);
+                const verdict = await evaluateToolPolicy(this.policy, { ...action, prepared }, registration.access, executor, context);
                 if (this.tools.registration(action.tool, task.projectPath, action.method).revision !== registration.revision) throw new SafeToolError('Tool manifest changed during preparation. Request this action again.');
-                return executor.requiresApproval && verdict.decision === 'allow' ? { ...verdict, decision: 'ask' as const } : verdict;
+                verdict.revision = this.middleware.policyRevision(executor, verdict.revision);
+                return this.middleware.requiresApproval(executor) && verdict.decision === 'allow' ? { ...verdict, decision: 'ask' as const } : verdict;
             };
             if (executor.available && !executor.available(context)) throw new Error('This tool is not available in this task.');
+            if (this.tools.environments && action.environmentId) {
+                const snapshot = await this.tools.environments.repository.snapshot(task.projectPath, action.environmentId);
+                if (action.environment && snapshot.revision !== action.environment.revision) throw new SafeToolError('Environment changed after preparation. Request a fresh action.');
+                action.environment = snapshot; context.environment = snapshot;
+            }
             const args = action.args;
             if (action.state === 'requested') {
-                const prepared = await executor.prepare(args, context); this.current(run.id, signal);
+                const prepared = await this.middleware.prepare(executor, args, context); this.current(run.id, signal);
                 action.operation = analyzeToolAction(registration.access, args, prepared); action.prepared = prepared;
                 const verdict = await evaluate(); this.current(run.id, signal);
+                this.middleware.review(executor, prepared, verdict);
+                if (action.environment) prepared.review = { ...(prepared.review as object), environment: action.environment };
                 action.authorization = verdict;
                 if (verdict.decision === 'deny') throw new SafeToolError('This action is blocked by project policy. Review its access rules in Tools.');
                 if (verdict.decision === 'ask') { this.store.transaction(() => {
@@ -333,11 +367,24 @@ export class TaskRuntime {
             }
             action.state = 'running'; action.updatedAt = Date.now(); this.store.putAction(action); this.store.event(action.taskId, run.id, 'action.running', { actionId: action.id });
             new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
-            const raw = await executor.execute(args, action.prepared!, context); this.current(run.id, signal);
+            const execution = await this.executions.run({ project: task.projectPath, taskId: task.id, runId: run.id, actionId: action.id, toolName: action.tool, method: action.method, environment: action.environment }, signal, async handle => {
+                action.executionId = handle.id; this.store.putAction(action);
+                const perform = async () => {
+                    const value = await this.middleware.execute(executor, args, action.prepared!, { ...context, signal: handle.signal, executionId: handle.id, execution: handle });
+                    const scope = (await import('../../environments/execution-environment')).currentEnvironment();
+                    if (typeof value !== 'string' || !scope?.secrets.length) return value;
+                    // Structured results stay valid JSON; replace known values in each string field.
+                    const sanitize = (item: unknown): unknown => typeof item === 'string' ? scope.mask(item) : Array.isArray(item) ? item.map(sanitize) : item && typeof item === 'object' ? Object.fromEntries(Object.entries(item).map(([key,entry]) => [scope.mask(key),sanitize(entry)])) : item;
+                    try { return JSON.stringify(sanitize(JSON.parse(value))); } catch { return scope.mask(value); }
+                };
+                const value = action.environment && this.tools.environments ? await this.tools.environments.run(task.projectPath, action.environment, handle.signal, perform) : await perform();
+                return typeof value === 'string' ? this.filter.filter(value) : value;
+            });
+            const raw = execution.value; this.current(run.id, signal);
             if (typeof raw !== 'string') {
                 this.store.transaction(() => {
                     const workflow = this.store.task(task.id).workflow;
-                    const request = this.interactions.create({ key: `question:${action.id}`, taskId: task.id, runId: run.id, actionId: action.id, ...raw, ...(workflow ? { stepId: workflow.steps[workflow.index]?.id, revision: workflow.revision } : {}) });
+                    const request = this.interactions.create({ key: `question:${action.id}`, taskId: task.id, runId: run.id, actionId: action.id, ...raw, ...(workflow ? { workflowRunId: workflow.instanceId, stepId: workflow.steps[workflow.index]?.id, revision: workflow.revision } : {}) });
                     action.state = 'waiting'; action.updatedAt = Date.now(); this.store.putAction(action);
                     run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
                     if (workflow) { workflow.waitingFor = request.id; task.workflow = workflow; this.store.putTask(task); }
@@ -352,63 +399,82 @@ export class TaskRuntime {
             this.interactions.invalidate(action.taskId, item => item.actionId === action.id);
             for (const approval of this.store.approvals(action.id).filter(item => item.state === 'pending')) { approval.state = 'revoked'; this.store.putApproval(approval); }
             const code = (error as NodeJS.ErrnoException)?.code;
-            const safe = error instanceof Error && error.name === 'SafeToolError' ? error.message : code === 'ENOENT' ? 'File or directory not found. List the repository to discover existing paths.' : code === 'ENOTDIR' ? 'The requested path is not a directory.' : code === 'EACCES' || code === 'EPERM' ? 'The operating system denied access to this path.' : 'The action could not be completed safely.';
-            this.store.transaction(() => { action.state = 'failed'; action.error = safe; action.updatedAt = Date.now(); this.store.putAction(action); this.toolResult(action, JSON.stringify({ error: safe })); this.store.event(action.taskId, run.id, 'action.failed', { actionId: action.id, error: safe }); });
+            const cancelled = !!action.executionId && this.executions.get(task.projectPath, action.executionId)?.state === 'cancelled';
+            const safe = cancelled ? 'Execution cancelled. Completed side effects were not rolled back.' : error instanceof Error && error.name === 'SafeToolError' ? error.message : code === 'ENOENT' ? 'File or directory not found. List the repository to discover existing paths.' : code === 'ENOTDIR' ? 'The requested path is not a directory.' : code === 'EACCES' || code === 'EPERM' ? 'The operating system denied access to this path.' : 'The action could not be completed safely.';
+            this.store.transaction(() => { action.state = cancelled ? 'cancelled' : 'failed'; action.error = safe; action.updatedAt = Date.now(); this.store.putAction(action); this.toolResult(action, JSON.stringify({ error: safe })); this.store.event(action.taskId, run.id, 'action.failed', { actionId: action.id, error: safe }); });
             return true;
         }
     }
     private async drive(runId: string, signal: AbortSignal): Promise<void> {
         try {
+            const initial=this.store.task(this.store.run(runId).taskId);
+            if(initial.workflow?.phase!=='completed')await this.tools.lifecycle?.observe(initial,{projectPath:initial.projectPath,taskId:initial.id,signal,purpose:initial.kind||'chat'});
             for (;;) {
                 let run = this.current(runId, signal);
                 for (const action of this.store.actions(runId).filter(item => ['requested', 'awaiting_approval'].includes(item.state))) {
                     if (!await this.dispatch(action, signal)) return;
+                    const completed=this.store.action(action.id);const observedTask=this.store.task(completed.taskId);
+                    await this.tools.lifecycle?.afterAction(observedTask,completed,{projectPath:observedTask.projectPath,taskId:observedTask.id,runId,signal,purpose:observedTask.kind||'chat'});
                 }
                 run = this.current(runId, signal);
                 const task = this.store.task(run.taskId);
-                if (task.workflow && task.workflow.phase !== 'active' && !(task.workflow.phase === 'review' && task.workflow.discussion)) {
+                if (task.workflow && task.workflow.phase !== 'active' && !(task.workflow.phase === 'completed' && run.discussion && run.workflowRunId === task.workflow.instanceId) && !(task.workflow.phase === 'review' && task.workflow.discussion)) {
                     const state = task.workflow.phase === 'review' ? 'waiting_review' : task.workflow.phase === 'completed' ? 'completed' : task.workflow.phase === 'blocked' ? 'blocked' : 'waiting_input';
                     run.outcome = task.workflow.waitingFor ? { kind: 'interaction', interactionId: task.workflow.waitingFor } : { kind: task.workflow.phase === 'blocked' ? 'blocked' : 'step_result' };
                     this.store.transaction(() => this.finish(run, state)); return;
                 }
                 if (run.kind === 'action') { this.store.transaction(() => this.finish(run, this.store.actions(runId).some(action => action.state === 'failed' || action.state === 'denied' || (toolOperation(action) === 'files_read' && summarizeReads(action).some(file => file.status === 'failed'))) ? 'failed' : 'completed')); return; }
                 if (task.kind === 'repository-analysis' && this.store.runs(task.id).some(item => this.store.actions(item.id).some(action => toolOperation(action) === 'context_publish' && action.state === 'succeeded'))) { this.store.transaction(() => this.finish(run, 'completed')); return; }
-                if (run.steps >= (task.workflow || task.workflowMode === 'auto' ? 80 : task.kind === 'repository-analysis' ? 24 : 12)) throw new Error('Run reached its action limit. Review the task before continuing.');
+                const budget = this.runBudget.assess(task, run, this.store.actions(run.id));
+                if (budget.exhausted) throw new RunBudgetExceeded(budget);
                 run.steps++; this.store.putRun(run); this.store.event(run.taskId, run.id, 'model.started', { step: run.steps });
-                const instructions = await this.context.instructions(task.projectPath, signal, task) + '\n' + (this.workflows ? await this.workflows.instructions(task) : ''); this.current(runId, signal);
-                const policy = { allowMessage: (!task.workflow && task.workflowMode !== 'auto') || !!(task.workflow?.phase === 'review' && task.workflow.discussion) };
+                let instructions = budget.instructions + '\n' + await this.context.instructions(task.projectPath, signal, task) + '\n' + (this.workflows ? await this.workflows.instructions(task) : ''); this.current(runId, signal);
+                instructions += '\n' + (this.tools.lifecycle?.instructions(this.store.task(task.id)) || '');
+                const policy = { allowMessage: (!this.tools.lifecycle?.pending(this.store.task(task.id)) || task.workflow?.phase === 'completed' || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) && (task.workflow?.phase === 'completed' || (!task.workflow && task.workflowMode !== 'auto') || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) };
                 await this.tools.refreshProject(task.projectPath);
-                const definitions = new WorkflowToolScope(this.tools).entries(task, { projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository }).map(item => item.executor.definition);
+                let definitions = new WorkflowToolScope(this.tools).entries(this.store.task(task.id), { projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository }).map(item => item.executor.definition);
+                if (this.tools.environments) { instructions += await this.tools.environments.instructions(task.projectPath); definitions = await this.tools.environments.definitions(task.projectPath, definitions); }
                 const messages = await this.taskContext.prepare(task, definitions, instructions, signal); this.current(runId, signal);
-                const reply = await this.model.respond(messages, definitions, instructions, signal, policy);
+                const reply = await this.models.resolve(task.providerId).respond(messages, definitions, instructions, signal, policy);
                 run = this.current(runId, signal);
                 const text = this.filter.filter(reply.text);
                 if (!['message', 'actions'].includes(reply.outcome) || (reply.outcome === 'message' ? reply.calls.length !== 0 : reply.calls.length === 0)) throw new ModelProtocolError('The model provider returned an invalid turn outcome.');
                 if (!policy.allowMessage && reply.outcome === 'message') throw new ModelProtocolError('The workflow provider returned a message instead of an explicit action, question or step result. Continue to retry this step.');
+                if (reply.outcome === 'message' && !task.workflow) await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{projectPath:task.projectPath,taskId:task.id,signal,purpose:task.kind||'chat'});
                 this.filter.filter(JSON.stringify(reply.continuation || []));
                 this.filter.filter(JSON.stringify(reply.calls));
                 if (reply.calls.length > 8 || new Set(reply.calls.map(call => call.id)).size !== reply.calls.length || reply.calls.some(call => this.store.messages(task.id).some(message => message.callId === call.id))) throw new Error('The model returned invalid tool calls.');
-                const calls=reply.calls.map(call=>({...call,...this.tools.call(call.tool,call.args,task.projectPath)}));
+                const profiles = this.tools.environments ? (await this.tools.environments.repository.list(task.projectPath)) : [];
+                const calls=reply.calls.map(call=>{
+                    const { environment, ...args } = call.args;
+                    if (profiles.length && (typeof environment !== 'string' || !profiles.some(profile => profile.id === environment))) throw new ModelProtocolError('Choose an project environment for every tool invocation.');
+                    if (environment !== undefined && !profiles.some(profile => profile.id === environment)) throw new ModelProtocolError('This environment is not available in the current project.');
+                    return {...call,...this.tools.call(call.tool,args,task.projectPath), ...(typeof environment === 'string' ? { environmentId: environment } : {})};
+                });
                 if (calls.some(call => call.registration?.executor.turnControl) && reply.calls.length !== 1) throw new Error('Workflow control and user question calls must run separately.');
                 this.store.transaction(() => {
                     this.store.putMessage({ id: randomUUID(), taskId: task.id, runId, role: 'assistant', text, continuation: reply.continuation, ...(calls.some(call => call.registration?.executor.interaction) ? { providerOnly: true } : {}), createdAt: Date.now() });
-                    for (const call of calls) this.store.putAction({ id: randomUUID(), taskId: task.id, runId, callId: call.id, tool: call.tool, ...(call.method ? {method:call.method} : {}), args: call.args, reason: call.tool === 'files_read' ? 'Read the requested file and return its contents to the external model. Connected repository reads run automatically; project-context files require approval.' : `Run ${call.tool} within its validated project scope.`, state: 'requested', createdAt: Date.now(), updatedAt: Date.now() });
+                    for (const call of calls) this.store.putAction({ id: randomUUID(), taskId: task.id, runId, callId: call.id, modelTurn: run.steps, tool: call.tool, ...(call.environmentId ? { environmentId: call.environmentId } : {}), ...(call.method ? {method:call.method} : {}), args: call.args, reason: call.tool === 'files_read' ? 'Read the requested file and return its contents to the external model. Connected repository reads run automatically; project-context files require approval.' : `Run ${call.tool} within its validated project scope.`, state: 'requested', createdAt: Date.now(), updatedAt: Date.now() });
                     this.store.event(task.id, runId, 'model.completed', { toolCalls: reply.calls.length });
                     if (reply.outcome === 'message') {
                         run.outcome = { kind: 'message' };
                         const reviewing = task.workflow?.phase === 'review'; this.workflows?.finishDiscussion(task.id);
-                        this.finish(run, task.kind === 'repository-analysis' ? 'failed' : reviewing ? 'waiting_review' : task.workflow || task.workflowMode === 'auto' ? 'idle' : 'completed', task.kind === 'repository-analysis' ? 'Research ended without saving a context map. Run the analysis again to retry.' : undefined);
+                        this.finish(run, task.kind === 'repository-analysis' ? 'failed' : reviewing ? 'waiting_review' : task.workflow?.phase === 'completed' ? 'completed' : task.workflow || task.workflowMode === 'auto' ? 'idle' : 'completed', task.kind === 'repository-analysis' ? 'Research ended without saving a context map. Run the analysis again to retry.' : undefined);
                     }
                 });
                 if (reply.outcome === 'message') return;
             }
         } catch (error) {
             const run = this.store.run(runId);
-            if (active(run)) this.store.transaction(() => this.finish(run, signal.aborted ? 'cancelled' : 'failed', signal.aborted ? undefined : this.safeError(error)));
+            if (active(run)) this.store.transaction(() => {
+                if (!signal.aborted && error instanceof ModelConnectionError) run.providerProblem = { ...error.problem, providerId: run.providerId || error.problem.providerId };
+                if (!signal.aborted && error instanceof RunBudgetExceeded) this.store.event(run.taskId, run.id, 'run.budget_exhausted', { rule: error.assessment.rule, used: run.steps, ...(error.assessment.stalledTurns !== undefined ? { stalledTurns: error.assessment.stalledTurns } : {}) });
+                this.finish(run, signal.aborted ? 'cancelled' : error instanceof RunBudgetExceeded ? 'interrupted' : 'failed', signal.aborted ? undefined : this.safeError(error));
+            });
         }
     }
     private safeError(error: unknown): string {
-        return error instanceof Error && ['ProviderError', 'SafeToolError', 'ModelProtocolError', 'TaskContextError'].includes(error.name) ? error.message : 'The task stopped because of an internal error. Its history is preserved. Review the task before continuing.';
+        return error instanceof Error && ['ModelConnectionError', 'ProviderError', 'SafeToolError', 'ModelProtocolError', 'TaskContextError', 'RunBudgetExceeded'].includes(error.name) ? error.message : 'The task stopped because of an internal error. Its history is preserved. Review the task before continuing.';
     }
-    shutdown(): void { for (const controller of this.controllers.values()) controller.abort(); }
+    shutdown(): void { this.stopRelocations(); for (const controller of this.controllers.values()) controller.abort(); }
 }

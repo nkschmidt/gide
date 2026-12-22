@@ -33,3 +33,9 @@ license-check-summary.txt*
 *.tar.gz
 *.pem
 *.key
+
+/packaging/speech/runtime/
+
+/release-assets/
+/.release-nixos/
+/.release-node-LICENSE

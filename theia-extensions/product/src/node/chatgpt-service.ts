@@ -1,3 +1,5 @@
+import { ModelConnectionError, ModelProblem, modelProblem } from '../common/model-connection';
+import { providerHttpError } from './model-provider-errors';
 import { governedDataDirectory } from './data-directory';
 import { injectable } from '@theia/core/shared/inversify';
 import { createServer, Server, ServerResponse } from 'http';
@@ -23,13 +25,15 @@ export class ChatGptService {
     protected directory = governedDataDirectory('auth', 'openai');
     protected attempt?: Attempt;
     protected lastError?: string;
+    protected lastProblem?: ModelProblem;
     protected refreshing?: Promise<Credentials>;
     protected refreshError?: string;
+    protected refreshProblem?: ModelProblem;
     protected retryRefreshAt = 0;
 
     protected async readCredentials(): Promise<Credentials | undefined> {
         try { return JSON.parse(await readFile(join(this.directory, 'credentials.json'), 'utf8')); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw new Error('Cannot read the saved ChatGPT connection.'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw new ModelConnectionError(modelProblem('openai-chatgpt', 'configuration')); }
     }
     protected async atomicWrite(file: string, data: unknown): Promise<void> {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -53,12 +57,12 @@ export class ChatGptService {
         let planEnabled = !!credentials?.scopes.includes('chatgpt.tokens.use.direct');
         if (planEnabled && credentials && credentials.expiresAt < Date.now() + 60000 && !this.attempt) {
             if (Date.now() >= this.retryRefreshAt) {
-                try { await this.accessToken(); this.refreshError = undefined; this.retryRefreshAt = 0; }
-                catch { this.refreshError = 'Could not renew your ChatGPT connection. Check your connection or sign in again.'; this.retryRefreshAt = Date.now() + 30000; }
+                try { await this.accessToken(); this.refreshError = undefined; this.refreshProblem = undefined; this.retryRefreshAt = 0; }
+                catch (error) { this.refreshProblem = error instanceof ModelConnectionError ? error.problem : modelProblem('openai-chatgpt', 'response'); this.refreshError = this.refreshProblem.message; this.retryRefreshAt = Date.now() + 30000; }
             }
             if (this.refreshError) planEnabled = false;
         }
-        return { signedIn: !!credentials, planEnabled, pending: !!this.attempt, email: credentials?.email, error: this.lastError || this.refreshError };
+        return { signedIn: !!credentials, planEnabled, pending: !!this.attempt, email: credentials?.email, error: this.lastError || this.refreshError, problem: this.lastProblem || this.refreshProblem };
     }
     async cancel(): Promise<void> {
         const pending = this.attempt; this.attempt = undefined;
@@ -67,7 +71,7 @@ export class ChatGptService {
     onStop(): void { void this.cancel(); }
 
     async startLogin(): Promise<{ authUrl: string }> {
-        await this.cancel(); this.lastError = undefined;
+        await this.cancel(); this.lastError = undefined; this.lastProblem = undefined;
         const saved = await this.readCredentials(); const hostId = await this.hostId();
         const state = randomBytes(32).toString('base64url'); const nonce = randomBytes(32).toString('base64url'); const verifier = randomBytes(48).toString('base64url');
         const server = createServer((request, response) => { void this.callback(request.url || '/', request.method || '', request.headers.host || '', response); });
@@ -107,18 +111,23 @@ export class ChatGptService {
             if (this.attempt !== attempt) throw new Error('This sign-in attempt was cancelled.');
             const credentials = this.credentialsFromToken(token, { clientId, subject: identity.subject, email: identity.email, hostId: attempt.hostId });
             await this.atomicWrite('credentials.json', credentials);
-            this.refreshError = undefined; this.retryRefreshAt = 0;
+            this.refreshError = undefined; this.refreshProblem = undefined; this.retryRefreshAt = 0;
             if (!credentials.scopes.includes('chatgpt.tokens.use.direct')) { this.lastError = 'Signed in, but ChatGPT plan access was not granted. Continue with ChatGPT again to authorize plan usage.'; this.reply(response, 200, 'Signed in. ChatGPT plan access was not granted. Return to Governed IDE to enable it.'); }
             else { this.lastError = undefined; this.reply(response, 200, 'Connected to Governed IDE. You can close this tab and return to the app.'); }
         } catch (error) {
+            this.lastProblem = error instanceof ModelConnectionError ? error.problem : modelProblem('openai-chatgpt', 'response');
             this.lastError = error instanceof Error ? error.message : 'Sign-in failed. Please try again.';
             this.reply(response, 400, this.lastError);
         } finally { if (this.attempt === attempt) await this.cancel(); }
     }
 
+    protected async request(url: string, init: RequestInit): Promise<Response> {
+        try { return await fetch(url, init); }
+        catch { throw new ModelConnectionError(modelProblem('openai-chatgpt', 'network')); }
+    }
     protected async tokenRequest(body: URLSearchParams): Promise<Record<string, unknown>> {
-        const response = await fetch(`${issuer}/api/accounts/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(30000), redirect: 'error' });
-        if (!response.ok) throw new Error('OpenAI could not complete authorization. Start sign-in again.');
+        const response = await this.request(`${issuer}/api/accounts/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(30000), redirect: 'error' });
+        if (!response.ok) throw await providerHttpError('openai-chatgpt', response, true);
         return await response.json() as Record<string, unknown>;
     }
     protected credentialsFromToken(token: Record<string, unknown>, base: Pick<Credentials, 'clientId' | 'subject' | 'email' | 'hostId'>, previous?: Credentials): Credentials {
@@ -145,12 +154,13 @@ export class ChatGptService {
 
     async accessToken(): Promise<string> {
         let credentials = await this.readCredentials();
-        if (!credentials?.scopes.includes('chatgpt.tokens.use.direct')) throw new Error('Sign in with ChatGPT and enable plan usage first.');
+        if (!credentials?.scopes.includes('chatgpt.tokens.use.direct')) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'authentication'));
         if (credentials.expiresAt < Date.now() + 60000) {
-            if (!this.refreshing) this.refreshing = this.refreshCredentials(credentials).finally(() => { this.refreshing = undefined; });
+            if (!this.refreshing) this.refreshing = this.refreshCredentials(credentials).catch(error => { throw error instanceof ModelConnectionError ? error : new ModelConnectionError(modelProblem('openai-chatgpt', 'response')); }).finally(() => { this.refreshing = undefined; });
             credentials = await this.refreshing;
         }
-        if (!credentials.scopes.includes('chatgpt.tokens.use.direct')) throw new Error('ChatGPT plan access is no longer granted. Sign in again.');
+        if (!credentials.scopes.includes('chatgpt.tokens.use.direct')) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'access'));
+        this.refreshError = undefined; this.refreshProblem = undefined; this.retryRefreshAt = 0;
         return credentials.accessToken;
     }
     protected async refreshCredentials(previous: Credentials): Promise<Credentials> {
@@ -162,13 +172,13 @@ export class ChatGptService {
         const signal = abort ? AbortSignal.any([abort, AbortSignal.timeout(10 * 60 * 1000)]) : AbortSignal.timeout(10 * 60 * 1000);
         signal.throwIfAborted();
         const accessToken = await this.accessToken();
-        const catalog = await fetch(`${resource}/models`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: 'error' });
-        if (!catalog.ok) throw new Error('Cannot load the models available to this ChatGPT account.');
+        const catalog = await this.request(`${resource}/models`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: 'error' });
+        if (!catalog.ok) throw await providerHttpError('openai-chatgpt', catalog);
         const available = await catalog.json() as { models?: { slug: string; visibility: string }[] };
         const model = available.models?.find(item => item.visibility === 'list')?.slug;
-        if (!model) throw new Error('No model is currently available for this ChatGPT connection.');
-        const response = await fetch(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: false } : {}) }), signal, redirect: 'error' });
-        if (!response.ok) throw new Error(`OpenAI request failed (${response.status}). Check ChatGPT plan usage or sign in again.`);
+        if (!model) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'access'));
+        const response = await this.request(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: false } : {}) }), signal, redirect: 'error' });
+        if (!response.ok) throw await providerHttpError('openai-chatgpt', response);
         return response;
     }
 }

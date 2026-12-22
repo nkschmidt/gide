@@ -38,7 +38,7 @@ export class WorkflowToolAccess {
     respond(request: InteractionRequest, response: InteractionResponse, context: ToolContext): string {
         if (!response || !('approved' in response) || typeof response.approved !== 'boolean' || Object.keys(response).length !== 1) throw new SafeToolError('Enable the requested methods or keep the current tools.');
         const task = this.store.task(request.taskId); const workflow = task.workflow;
-        if (request.kind !== 'workflow_tools' || !request.toolAccess || this.store.interaction(request.id).state !== 'pending' || !workflow || workflow.phase !== 'active' || workflow.waitingFor !== request.id || workflow.revision !== request.revision || workflow.steps[workflow.index]?.id !== request.stepId) throw new SafeToolError('This step tool request is no longer pending.');
+        if (request.kind !== 'workflow_tools' || request.workflowRunId !== workflow?.instanceId || !request.toolAccess || this.store.interaction(request.id).state !== 'pending' || !workflow || workflow.phase !== 'active' || workflow.waitingFor !== request.id || workflow.revision !== request.revision || workflow.steps[workflow.index]?.id !== request.stepId) throw new SafeToolError('This step tool request is no longer pending.');
         if (response.approved) {
             for (const previous of request.toolAccess.tools) {
                 const current = this.resolve(previous.id, context);

@@ -16,8 +16,8 @@ export { DefaultPolicy } from '../core/tool-access';
 export const within = (root: string, file: string) => { const path = relative(root, file); return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
 export const internalPath = (path: string): boolean => path.split(/[\\/]/).some(part => part === '.git');
 export class ReadFilesExecutor implements ToolExecutor {
-    readonly access = scopeAccess({ 'registered-repository': 'allow', project: 'ask' }, undefined, ['read']);
-    readonly definition = { name: 'files_read', description: 'Read a batch of UTF-8 text files. Always pass paths as an array, including for one file. Use repositories/<id>/file for connected repositories (no approval); project-context files require approval. Prefer batches of related files over separate calls. Up to 20 files, 64 KiB each and 90,000 output characters per batch. Each result contains content or an individual error. No secret detection. Git metadata is excluded.', parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Project-relative file paths. For one file pass a one-element array.' } }, required: ['paths'], additionalProperties: false } };
+    readonly access = { ...scopeAccess({ 'registered-repository': 'allow' }, undefined, ['read']), retiredCategories: ['project'] };
+    readonly definition = { name: 'files_read', description: 'Read a batch of UTF-8 text files. Always pass paths as an array, including for one file. Use repositories/<id>/file for connected repositories (no approval); Other project files are unavailable through this method; use dedicated Context/ChangeSets tools. Prefer batches of related files over separate calls. Up to 20 files, 64 KiB each and 90,000 output characters per batch. Each result contains content or an individual error. No secret detection. Git metadata is excluded.', parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Project-relative file paths. For one file pass a one-element array.' } }, required: ['paths'], additionalProperties: false } };
     private async inspect(args: Record<string, unknown>, context: ToolContext): Promise<{ path: string; digest: string; text: string; scope: string; repository?: string; root: string }> {
         context.signal.throwIfAborted();
         if (Object.keys(args).length !== 1 || typeof args.path !== 'string' || !args.path || args.path.length > 4096 || args.path.includes('\0') || isAbsolute(args.path)) throw new SafeToolError('Use one project-relative file path.');
@@ -27,6 +27,7 @@ export class ReadFilesExecutor implements ToolExecutor {
         const workspace = JSON.parse(await readFile(resolve(project, 'project.theia-workspace'), 'utf8')) as { governedRepositories?: { id: string; path: string }[] };
         let allowedRoot = project;
         const repository = workspace.governedRepositories?.find(item => /^[a-z0-9][a-z0-9-]*$/i.test(item.id) && within(resolve(project, 'repositories', item.id), requested));
+        if (!repository) throw new SafeToolError('Read files only inside registered repositories. Use dedicated tools for project context and ChangeSets.');
         if (repository) {
             allowedRoot = await realpath(resolve(project, repository.path));
             if (await realpath(resolve(project, 'repositories', repository.id)) !== allowedRoot) throw new SafeToolError('The repository link does not match its registration. Reconnect this repository.');
@@ -37,7 +38,7 @@ export class ReadFilesExecutor implements ToolExecutor {
         const handle = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
             const stat = await handle.stat();
-            if (!stat.isFile() || stat.size > 65536) throw new SafeToolError('Select a regular text file no larger than 64 KiB.');
+            if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) throw new SafeToolError('Select a regular text file no larger than 64 KiB.');
             const buffer = Buffer.alloc(65537); const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
             if (bytesRead > 65536 || await realpath(requested) !== canonical) throw new SafeToolError('The file changed while it was being read. Request it again.');
             let text: string;

@@ -1,3 +1,4 @@
+import { currentEnvironment } from '../../environments/execution-environment';
 import { fileState } from './repository-file-state';
 import { registerGitDelivery } from './git-delivery';
 import { scopeAccess } from '../core/tool-access';
@@ -33,7 +34,7 @@ export async function gitRoot(repository: unknown, context: ToolContext): Promis
 }
 export async function git(root: string, args: string[], context: ToolContext, options?: { environment: NodeJS.ProcessEnv; timeout: number; includeStderr?: boolean }): Promise<string> {
     context.signal.throwIfAborted();
-    try { const result = await exec('git', ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', ...args], { cwd: root, env: { ...environment(), ...options?.environment }, timeout: options?.timeout ?? 10000, maxBuffer: 512000, signal: context.signal }); return options?.includeStderr ? result.stdout + '\n' + result.stderr : result.stdout; }
+    try { const result = await exec('git', ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', ...args], { cwd: root, env: { ...environment(), ...options?.environment, ...currentEnvironment()?.variables }, timeout: options?.timeout ?? 10000, maxBuffer: 512000, signal: context.signal }); return options?.includeStderr ? result.stdout + '\n' + result.stderr : result.stdout; }
     catch { context.signal.throwIfAborted(); throw new SafeToolError('The bounded Git operation failed. Inspect repository state; no arbitrary Git command is accepted.'); }
 }
 export interface GitState { branch: string; head: string; defaultBranch: string; clean: boolean; entries: { status: string; path: string; previousPath?: string }[]; fingerprint: string; remoteFreshness: string; }

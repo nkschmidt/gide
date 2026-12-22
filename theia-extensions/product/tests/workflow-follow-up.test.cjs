@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,7 +24,7 @@ const until = async check => {
     throw new Error('Expected state not reached');
 };
 
-test('follow-up starts the selected workflow once, links bounded source context and keeps approvals independent', async t => {
+test('continuation reuses the task, archives exact evidence and starts once with independent permissions', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-follow-up-'));
     const database = path.join(root, 'tasks.sqlite');
     const store = new SqliteStore(database);
@@ -46,11 +47,10 @@ test('follow-up starts the selected workflow once, links bounded source context 
         instructions = text;
         return { text: '', calls: [{ id: 'review-question', tool: 'ask_user', args: { question: 'Which scenario matters most?', options: [] } }] };
     } });
-    runtime = new TaskRuntime(store, provider, registry, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    runtime = new TaskRuntime(store, new ModelProviderRegistry([provider]), registry, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const source = runtime.create(root);
     source.title = 'Update Docker';
-    source.state = 'completed';
-    source.closedAt = Date.now();
+    source.state = 'waiting_workflow';
     source.workflowMode = 'selected';
     source.workflow = {
         ...engine.snapshot(docs.development), phase: 'completed', index: 1,
@@ -64,14 +64,22 @@ test('follow-up starts the selected workflow once, links bounded source context 
     store.putMessage({ id: 'foreign-message', taskId: foreign.id, role: 'user', text: 'Other private task', createdAt: 1 });
 
     assert.deepEqual((await runtime.followUpOptions(source.id)).map(item => item.id), ['code-review']);
-    await assert.rejects(() => runtime.startFollowUp(foreign.id, 'code-review', 'active-task'), /Complete this task/);
+    await assert.rejects(() => runtime.startFollowUp(foreign.id, 'code-review', 'active-task'), /Complete the current workflow/);
     await assert.rejects(() => runtime.startFollowUp(source.id, 'missing', 'bad-target'), /not configured/);
 
+    const writeRun = store.putRun.bind(store);
+    store.putRun = () => { throw new Error('Simulated persistence failure'); };
+    await assert.rejects(() => runtime.startFollowUp(source.id, 'code-review', 'same-click'), /Simulated persistence/);
+    assert.equal(store.task(source.id).workflow.id, 'development');
+    assert.equal(store.task(source.id).workflowHistory, undefined);
+    store.putRun = writeRun;
     const [first, retry] = await Promise.all([
         runtime.startFollowUp(source.id, 'code-review', 'same-click'),
         runtime.startFollowUp(source.id, 'code-review', 'same-click')
     ]);
     assert.equal(first.id, retry.id);
+    assert.equal(first.id, source.id);
+    assert.equal(store.tasks(root).length, 2);
     await until(() => store.task(first.id).state === 'waiting_input');
     assert.equal(calls, 1);
     const child = store.task(first.id);
@@ -81,11 +89,13 @@ test('follow-up starts the selected workflow once, links bounded source context 
     assert.deepEqual(child.workflow.branches, {});
     assert.deepEqual(child.workflow.results, []);
     assert.equal(child.workflow.ready, undefined);
-    assert.equal(child.origin.taskId, source.id);
+    assert.equal(child.workflowHistory.length, 1);
+    assert.equal(child.workflow.input.workflowRunId, source.workflow.instanceId);
+    assert.notEqual(child.workflow.instanceId, source.workflow.instanceId);
     assert.equal(store.task(source.id).closedAt, source.closedAt);
     assert.match(instructions, /Docker was updated and verified/);
-    assert.match(instructions, /sourceTaskId/);
-    assert.equal(store.messageRecords(child.id).filter(message => message.role === 'user').length, 1);
+    assert.match(instructions, /sourceWorkflowRunId/);
+    assert.equal(store.messageRecords(child.id).filter(message => message.role === 'user').length, 2);
 
     const context = { projectPath: root, taskId: child.id, signal: new AbortController().signal };
     const reader = registry.get('task_memory_read_source');
@@ -97,6 +107,9 @@ test('follow-up starts the selected workflow once, links bounded source context 
     assert.equal((await read('message', 'original')).text, 'Update Node in Docker.');
     await assert.rejects(() => read('message', 'foreign-message'), /not found/);
 
+    const exact = registry.get('task_memory_read_step');
+    const args = { id: `${source.workflow.instanceId}/review@2`, offset: 0, limit: 12000 };
+    assert.equal(JSON.parse(JSON.parse(await exact.execute(args, await exact.prepare(args, context), context)).text).summary, 'Docker was updated and verified.');
     const copiedRevision = child.workflow.definitionRevision;
     docs['code-review'].revision++;
     docs['code-review'].steps[0].instructions = 'Changed future definition.';
@@ -104,9 +117,83 @@ test('follow-up starts the selected workflow once, links bounded source context 
     assert.equal((await runtime.startFollowUp(source.id, 'code-review', 'same-click')).id, child.id);
     docs.development.nextWorkflows = [];
     assert.deepEqual(await runtime.followUpOptions(source.id), []);
-    await assert.rejects(() => runtime.startFollowUp(source.id, 'code-review', 'new-click'), /not configured/);
+    await assert.rejects(() => runtime.startFollowUp(source.id, 'code-review', 'new-click'), /active run|pending question|Complete the current workflow/);
     assert.equal((await runtime.startFollowUp(source.id, 'code-review', 'same-click')).id, child.id);
     const reopened = new SqliteStore(database);
-    assert.equal(reopened.task(child.id).origin.taskId, source.id);
+    assert.equal(reopened.task(child.id).workflowHistory[0].instanceId, source.workflow.instanceId);
     reopened.close();
+});
+
+test('workflow completion leaves the task writable; repeated workflows isolate approvals, actions and durable history', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-chain-'));
+    const store = new SqliteStore(path.join(root, 'tasks.sqlite'));
+    let runtime;
+    t.after(async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review', ['development']) };
+    for (const doc of Object.values(docs)) doc.steps[0].approval = true;
+    const definitions = { get: async (_project, id) => structuredClone(docs[id]), list: async () => Object.values(docs) };
+    const tools = new ToolRegistry(); const engine = new WorkflowEngine(store, definitions, tools); engine.register(tools); tools.register(new AskUserTool()); registerTaskMemoryTools(tools, store);
+    let calls = 0; let discussionCalls = 0; const passes = new Map();
+    const provider = scriptedProvider({ id: 'chain-fixture', respond: async (_messages, _tools, instructions) => {
+        calls++;
+        if (instructions.includes('WORKFLOW COMPLETED:')) { discussionCalls++; return { text: 'The result can be discussed; execution requires a workflow selection.', calls: [] }; }
+        const task = store.tasks(root)[0]; const instance = task.workflow.instanceId;
+        const turn = (passes.get(instance) || 0) + 1; passes.set(instance, turn);
+        return { text: '', calls: [{ id: `chain-${calls}`, tool: turn === 1 ? 'workflow_ready' : 'workflow_report', args: turn === 1 ? { criteria: [] } : { status: 'completed', summary: `Completed ${instance}`, criteria: [], artifacts: [] } }] };
+    } });
+    runtime = new TaskRuntime(store, new ModelProviderRegistry([provider]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    const task = runtime.create(root); await runtime.setWorkflow(task.id, 'development'); runtime.send(task.id, 'Implement a feature', 'initial');
+    await until(() => store.task(task.id).state === 'waiting_review');
+    const first = runtime.snapshot(task.id).interactions.find(item => item.kind === 'workflow_approval' && item.state === 'pending');
+    const firstAction = runtime.snapshot(task.id).actions[0];
+    await runtime.respondInteraction(first.id, { approved: true });
+    assert.equal(store.task(task.id).state, 'waiting_workflow'); assert.equal(store.task(task.id).closedAt, undefined);
+    runtime.saveDraft(task.id, 'A follow-up question');
+    runtime.send(task.id, 'Explain the outcome', 'discussion');
+    await until(() => store.task(task.id).state === 'waiting_workflow');
+    assert.equal(discussionCalls, 1);
+    const before = calls;
+    const [a, b] = await Promise.all([runtime.startFollowUp(task.id, 'code-review', 'review-click'), runtime.startFollowUp(task.id, 'code-review', 'review-click')]);
+    assert.equal(a.id, task.id); assert.equal(b.id, task.id); assert.equal(store.tasks(root).length, 1);
+    await until(() => store.task(task.id).state === 'waiting_review');
+    assert.equal(calls, before + 2);
+    const second = runtime.snapshot(task.id).interactions.find(item => item.kind === 'workflow_approval' && item.state === 'pending');
+    assert.notEqual(first.workflowRunId, second.workflowRunId);
+    assert.throws(() => runtime.assertWorkflowAction(firstAction), /workflow step or version changed/);
+    await runtime.respondInteraction(first.id, { approved: true });
+    assert.equal(store.task(task.id).workflow.waitingFor, second.id);
+    assert.throws(() => runtime.complete(task.id), /Complete the active workflow/);
+    await runtime.respondInteraction(second.id, { approved: true });
+    await runtime.startFollowUp(task.id, 'development', 'fix-click');
+    await until(() => store.task(task.id).state === 'waiting_review');
+    const third = runtime.snapshot(task.id).interactions.find(item => item.kind === 'workflow_approval' && item.state === 'pending');
+    assert.notEqual(third.workflowRunId, first.workflowRunId);
+    assert.equal(third.revision, second.revision);
+    assert.equal(store.task(task.id).workflowHistory.length, 2);
+    assert.equal(store.task(task.id).workflowHistory[0].results[0].approvedAt > 0, true);
+    await runtime.respondInteraction(third.id, { approved: true });
+    const reopened = new SqliteStore(path.join(root, 'tasks.sqlite'));
+    assert.equal(reopened.task(task.id).workflowHistory.length, 2); reopened.close();
+    runtime.complete(task.id); runtime.complete(task.id);
+    assert.ok(store.task(task.id).closedAt);
+    assert.equal(store.events(task.id).filter(item => item.type === 'task.closed').length, 1);
+    assert.throws(() => runtime.send(task.id, 'Too late', 'closed'), /task is closed/);
+    await assert.rejects(() => runtime.startFollowUp(task.id, 'code-review', 'after-close'), /task is closed/);
+});
+
+test('a chat continuation proposal uses the same selection protocol and does not invalidate its own answer', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-route-'));
+    const store = new SqliteStore(path.join(root, 'tasks.sqlite')); let runtime;
+    t.after(async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review') };
+    const tools = new ToolRegistry(); const engine = new WorkflowEngine(store, { get: async (_project, id) => structuredClone(docs[id]) }, tools); engine.register(tools); tools.register(new AskUserTool());
+    let count = 0;
+    runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'route-fixture', respond: async (_messages, _tools, instructions) => ({ text: '', calls: [{ id: `route-${++count}`, tool: instructions.includes('WORKFLOW COMPLETED:') ? 'workflow_route' : 'ask_user', args: instructions.includes('WORKFLOW COMPLETED:') ? { id: 'code-review', reason: 'Review the implemented change.' } : { question: 'Which scenario should be reviewed?', options: [] } }] }) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
+    const task = runtime.create(root); task.workflow = { ...engine.snapshot(docs.development), phase: 'completed', index: 1 }; task.workflowMode = 'selected'; store.putTask(task);
+    runtime.send(task.id, 'Review it now', 'route'); await until(() => store.task(task.id).state === 'waiting_input');
+    const selection = runtime.snapshot(task.id).interactions.find(item => item.kind === 'workflow_selection');
+    await runtime.respondInteraction(selection.id, { optionId: 'code-review' });
+    await until(() => runtime.snapshot(task.id).interactions.some(item => item.kind === 'question' && item.state === 'pending'));
+    assert.equal(store.task(task.id).workflow.id, 'code-review'); assert.equal(store.task(task.id).workflowHistory.length, 1);
+    assert.equal(store.interaction(selection.id).state, 'answered'); assert.equal(store.tasks(root).length, 1);
 });

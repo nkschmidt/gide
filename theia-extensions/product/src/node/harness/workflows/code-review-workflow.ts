@@ -1,28 +1,41 @@
+import { ContextReadTools, McpWorkflowTools } from '../../../common/workflow-tool-defaults';
 import { WorkflowDefinition, WorkflowStep } from '../../../common/workflow-service';
 
 const readTools = [
     'builtin.repositories#list', 'builtin.repositories#browse', 'builtin.files#search',
-    'builtin.files#read', 'builtin.context#index', 'builtin.context#get',
-    'builtin.git#status', 'builtin.git#diff', 'builtin.git#command'
+    'builtin.files#read', 'builtin.files#find', ...ContextReadTools, ...McpWorkflowTools,
+    'builtin.git#status', 'builtin.git#diff', 'builtin.git#command',
+    'builtin.changesets#list', 'builtin.changesets#read'
 ];
-const step = (id: string, title: string, instructions: string, done: string): WorkflowStep => ({
+const step = (id: string, title: string, instructions: string, ready: string[], done: string[]): WorkflowStep => ({
     id, title, instructions, tools: [...readTools],
-    definitionOfReady: [], definitionOfDone: [done], approval: false, enabled: true
+    definitionOfReady: ready, definitionOfDone: done, approval: false, enabled: true
 });
 
 export const CodeReviewWorkflow: WorkflowDefinition = {
-    id: 'code-review', version: '1.0.0', name: 'Code Review',
-    description: 'Review a change for correctness, regressions and verification gaps.',
-    nextWorkflows: [],
+    id: 'code-review', version: '2.0.0', name: 'Code Review',
+    description: 'Review correctness, architecture, project conventions and verification; agree a concrete remediation report before further development.',
+    nextWorkflows: ['development'],
     steps: [
         step('scope', 'Identify the change',
-            'If this task follows another task, read its source overview and relevant step reports using task memory. Identify repositories, ChangeSets, base and feature commits. Inspect the actual current Git state and agree any missing scope with ask_user. Treat source results as historical evidence. Establish the review scope without modifying files or Git state.',
-            'The repositories, change range and review scope are identified from source evidence.'),
-        step('review', 'Review the code',
-            'Read the diff and relevant code. Check correctness, regressions, architectural conventions and missing verification. Prioritize concrete actionable issues with file and line references, impact and reasoning. Inspect existing source context as needed. Use read-only Git commands. Keep findings in this task and leave repository files and branches intact.',
-            'The scoped change was reviewed and concrete findings or an explicit no-findings conclusion are recorded.'),
-        step('report', 'Present the review',
-            'Present a concise Markdown review in the user’s language. Put actionable findings first, ranked by severity, with file and line references. State what was examined, unresolved questions and verification limitations. If no actionable issues were found, say so explicitly. Report this final step to complete the review task.',
-            'The user receives the review findings and scope or a no-findings result with its verification limitations.')
+            'Read the preceding workflow overview and relevant reports using task memory. Identify the actual repositories, ChangeSets, base and reviewed HEAD commits, branch and working-tree state. Review the intended change range, including local changes where relevant; do not assume HEAD alone contains the whole change. Resolve missing scope with ask_user. Record the precise review baseline and exclusions. Do not edit source files or mutate Git state.',
+            ['The task request or preceding workflow results are available.'],
+            ['Affected repositories, ChangeSets, review base and HEAD, local changes and exclusions are recorded.', 'Any ambiguity that would change the review scope is resolved.']),
+        step('architecture', 'Study architecture and project conventions',
+            'Search context.index in each affected repository using task terms, responsibilities and architecture concepts; follow matching pages and load relevant cards with context.get, then verify them against affected code and representative neighboring implementations. Identify module responsibilities, dependency direction, layering, data access, events, error handling, security boundaries and established testing patterns as applicable. Separate documented project conventions from personal preferences. Identify relevant interfaces, callers and consumers across repositories. Do not rewrite architecture or add speculative recommendations.',
+            ['The review range and affected repositories are identified.'],
+            ['Affected modules and their responsibilities, architectural constraints and existing implementation patterns are identified with source evidence.', 'Relevant cross-module and cross-repository contracts have been considered; unavailable context is explicitly recorded.', 'Relevant saved topics have been searched and loaded, or missing, unavailable or stale context is explicitly recorded.']),
+        step('review', 'Review correctness and architectural fit',
+            'Inspect the scoped diff and necessary surrounding code, callers and tests. Check behavior against the approved task and ChangeSet, regressions, edge cases, dependency boundaries, compatibility, security, unnecessary complexity and adherence to verified project patterns. Record only actionable evidence-backed findings, not stylistic preferences. Give each finding a stable ID, severity, repository and file/line reference, concrete failure or architectural violation, evidence and a focused correction. Distinguish confirmed defects from questions and optional suggestions. Record verification performed and its limits; never claim checks ran without evidence. Use read-only tools. Missing execution tools can be requested explicitly; never edit source during review.',
+            ['Review scope and relevant architecture and project conventions are understood.'],
+            ['Concrete findings or an explicit no-findings result are recorded with evidence and severity.', 'Acceptance criteria, affected contracts and verification gaps were reviewed without changing source.']),
+        {
+            ...step('report', 'Agree review report and remediation plan',
+                'Save a NEW Markdown review report in changesets/ with a distinct filename; do not overwrite the development plan. Include scope, exact reviewed revisions and working-tree state, architectural assessment, findings ranked by severity and stable ID, repository/file/line references, impact and evidence. For each proposed correction list the precise files, intended change, acceptance criteria and targeted verification. Separate required corrections, open questions and optional suggestions. Exclude unagreed work; ask_user if a selection is needed. Use the report ChangeSet scope for exact proposed source files, or [] if no changes are proposed. Include checks actually performed, limitations and a clear no-findings conclusion when applicable. Link the report artifact and present only a concise Markdown summary in chat. Submit for the engine approval; discussion and requested report revisions are supported. Approval accepts this report and proposed remediation scope, not execution or deployment. After approval offer the configured Development continuation if fixes are needed; it must establish its own Ready criteria and approved implementation plan. Never start corrections automatically.',
+                ['The scoped review and evidence-backed findings are available.'],
+                ['A saved, linked report identifies reviewed revisions, findings and limitations, or explicitly states no actionable findings.', 'Every proposed fix has a concrete file scope, intended result and verification plan; optional suggestions are clearly separated.', 'A concise summary and the report link are presented for user approval before any correction workflow starts.']),
+            tools: [...readTools, 'builtin.changesets#write'], approval: true,
+            reviewEvidence: ['repository-source'], reworkTargets: ['scope', 'architecture', 'review', 'report']
+        }
     ]
 };

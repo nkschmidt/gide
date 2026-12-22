@@ -1,3 +1,4 @@
+import { SettingsWidget } from './settings-widget';
 import { ProjectRepositoriesWidget } from './project-repositories-widget';
 /********************************************************************************
  * Copyright (C) 2021 Ericsson and others.
@@ -20,12 +21,12 @@ import { FrontendApplicationStateService } from '@theia/core/lib/browser/fronten
 import { ProjectChatWidget } from './project-chat-widget';
 import { ProjectContextWidget } from './project-context-widget';
 import { WorkflowWidget } from './workflow-widget';
-import { ToolsWidget } from './tools-widget';
 
 export namespace TheiaIDEMenus {
     export const THEIA_IDE_HELP: MenuPath = [...CommonMenus.HELP, 'theia-ide'];
 }
 export namespace TheiaIDECommands {
+    export const OPEN_ENVIRONMENTS: Command = { id: 'governed-ide:open-environments', category: 'Governed IDE', label: 'Project Environments' };
     export const OPEN_REPOSITORIES: Command = { id: 'governed-ide:open-repositories', category: 'Governed IDE', label: 'Project Repositories' };
     export const OPEN_WORKFLOW: Command = { id: 'governed-ide:open-workflow', category: 'Governed IDE', label: 'Project Workflow' };
     export const OPEN_TOOLS: Command = { id: 'governed-ide:open-tools', category: 'Governed IDE', label: 'Project Tools' };
@@ -78,6 +79,8 @@ export class TheiaIDEContribution implements CommandContribution, MenuContributi
         commandRegistry.registerCommand(TheiaIDECommands.OPEN_CONTEXT, { execute: () => this.openContext(), isEnabled: () => this.isProjectOpen() });
         commandRegistry.registerCommand(TheiaIDECommands.OPEN_WORKFLOW, { execute: () => this.openWorkflow(), isEnabled: () => this.isProjectOpen() });
         commandRegistry.registerCommand(TheiaIDECommands.OPEN_REPOSITORIES, { execute: () => this.openRepositories(), isEnabled: () => this.isProjectOpen() });
+        commandRegistry.registerCommand({ id: 'governed-ide:open-settings', category: 'Governed IDE', label: 'Project Settings' }, { execute: (section?: import('./settings-section').SettingsSectionId) => this.openSettings(section), isEnabled: () => this.isProjectOpen() });
+        commandRegistry.registerCommand(TheiaIDECommands.OPEN_ENVIRONMENTS, { execute: () => this.openSettings('environments'), isEnabled: () => this.isProjectOpen() });
         commandRegistry.registerCommand(TheiaIDECommands.OPEN_TOOLS, { execute: () => this.openTools(), isEnabled: () => this.isProjectOpen() });
     }
 
@@ -125,12 +128,14 @@ export class TheiaIDEContribution implements CommandContribution, MenuContributi
         if (!this.shell.getAreaFor(widget)) await this.shell.addWidget(widget, { area: 'main' });
         this.shell.activateWidget(widget.id);
     }
-    protected async openTools(): Promise<void> {
+    protected async openSettings(section?: import('./settings-section').SettingsSectionId): Promise<void> {
         if (!this.isProjectOpen()) return;
-        const widget = await this.widgetManager.getOrCreateWidget(ToolsWidget.ID);
+        const widget = await this.widgetManager.getOrCreateWidget<SettingsWidget>(SettingsWidget.ID);
+        if(section)await widget.selectSection(section);
         if (!this.shell.getAreaFor(widget)) await this.shell.addWidget(widget, { area: 'main' });
         this.shell.activateWidget(widget.id);
     }
+    protected async openTools(): Promise<void> { return this.openSettings('tools'); }
     protected async openContext(): Promise<void> {
         if (!this.isProjectOpen()) return;
         const widget = await this.widgetManager.getOrCreateWidget(ProjectContextWidget.ID);

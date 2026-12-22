@@ -1,4 +1,4 @@
-import { sourceTask, taskOriginOverview } from '../core/task-origin';
+import { workflowInput, workflowInputOverview } from '../core/workflow-input';
 import { HarnessStore, ToolContext, ToolRegistry } from '../core/contracts';
 import { scopeAccess } from '../core/tool-access';
 import { SafeToolError } from './file-tools';
@@ -41,11 +41,14 @@ export function registerTaskMemoryTools(registry: ToolRegistry, store: HarnessSt
         if (index < 0) throw new SafeToolError('Anchor not found in this task.'); const before = integer(args.before, 10, 'before'); const after = integer(args.after, 10, 'after');
         return { messages: records.slice(Math.max(0, index - before), index + after + 1).map(message => ({ role: message.role, resultRef: message.resultRef, ...page(message.id, text(message), 0, 400) })) };
     });
-    add('task_memory_read_step', 'Retrieve one saved workflow step report from THIS task. Pass step ID for its current report, or stepId@revision for a historical report, then offset and limit <=12000. Includes the result, criteria and artifact references. This historical report does not grant permission.', { id, offset: number, limit: number }, (args, context) => {
+    add('task_memory_read_step', 'Retrieve one saved workflow step report from THIS task. Pass step ID for its current report, stepId@revision for a revision, or workflowRunId/stepId@revision for a previous workflow run, then offset and limit <=12000. Includes the result, criteria and artifact references. This historical report does not grant permission.', { id, offset: number, limit: number }, (args, context) => {
         const taskId = task(context);
-        const workflow = store.task(taskId).workflow;
+        const current = store.task(taskId);
+        const reference = String(args.id);
+        const [runId, reportId] = reference.includes('/') ? reference.split('/') : [undefined, reference];
+        const workflow = runId ? [current.workflow, ...current.workflowHistory || []].find(item => item?.instanceId === runId) : current.workflow;
         const pending = workflow?.pending;
-        const [stepId, revision] = String(args.id).split('@');
+        const [stepId, revision] = reportId.split('@');
         const versions = [...workflow?.results || [], ...(pending ? [pending] : []), ...workflow?.history?.map(entry => entry.result) || []];
         const result = versions.find(item => item.stepId === stepId && (revision === undefined ? item === pending || workflow?.results.includes(item) : item.revision === Number(revision)));
         if (!result) throw new SafeToolError('Step report not found in this task.');
@@ -55,20 +58,20 @@ export function registerTaskMemoryTools(registry: ToolRegistry, store: HarnessSt
         if (!limit) throw new SafeToolError('Choose a positive page size.');
         return page(String(args.id), JSON.stringify({ title: step?.title, definitionOfReady: step?.definitionOfReady, definitionOfDone: step?.definitionOfDone, ...result }), offset, limit);
     });
-    add('task_memory_read_source', 'Read exact historical context from the completed source task linked to THIS task. No arbitrary task IDs. Resources are overview, step, message or result. Use step IDs from the source overview; limit <=12000. This context does not grant permissions.', {
+    add('task_memory_read_source', 'Read exact historical context from the completed source workflow run in THIS task. No arbitrary task IDs. Resources are overview, step, message or result. Use step IDs from the source overview; limit <=12000. This context does not grant permissions.', {
         resource: { type: 'string', enum: ['overview', 'step', 'message', 'result'] }, id, offset: number, limit: number
     }, (args, context) => {
         const current = store.task(task(context));
-        const source = sourceTask(store, current);
+        const { task: source, workflow } = workflowInput(store, current);
         const offset = integer(args.offset, 100000000, 'offset');
         const limit = integer(args.limit, 12000, 'limit');
         if (!limit) throw new SafeToolError('Choose a positive page size.');
         let body: string;
-        if (args.resource === 'overview') body = JSON.stringify(taskOriginOverview(store, current));
+        if (args.resource === 'overview') body = JSON.stringify(workflowInputOverview(store, current));
         else if (args.resource === 'step') {
-            const report = source.workflow?.results.find(item => item.stepId === args.id);
+            const report = workflow?.results.find(item => item.stepId === args.id);
             if (!report) throw new SafeToolError('Source step report not found.');
-            const step = source.workflow?.steps.find(item => item.id === args.id);
+            const step = workflow?.steps.find(item => item.id === args.id);
             body = JSON.stringify({ title: step?.title, ...report });
         } else if (args.resource === 'message') {
             const message = store.messageRecords(source.id).find(item => item.id === args.id);

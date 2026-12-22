@@ -1,107 +1,172 @@
-import { builtinTemplates } from '../core/tool-families';
-import { methodTool, ToolMethodSpec } from '../../../common/tool-methods';
-import { createHash } from 'crypto';
-import { isDeepStrictEqual } from 'util';
-import { access, readdir, realpath } from 'fs/promises';
+import { access, lstat, readdir, realpath, rmdir, unlink } from 'fs/promises';
 import { join } from 'path';
+import { randomUUID } from 'crypto';
+import { isDeepStrictEqual } from 'util';
 import { ProjectTool, SavedTool, ToolProblem } from '../../../common/project-tool-service';
+import { ToolMethodSpec, methodTool } from '../../../common/tool-methods';
 import { ToolRegistry } from '../core/contracts';
 import { ImplementationRegistry } from '../core/implementations';
-import { SafeToolError } from '../modules/file-tools';
+import { ToolCatalogRepository, toolDigest, validToolId, projectFunctionName } from './tool-catalog';
+import { ProjectToolPolicyRepository } from './project-tool-policies';
 import { projectDirectory, readProjectText, writeProjectText } from './project-files';
 import { projectMutations } from './mutation-queue';
-export const toolDigest = (text: string) => createHash('sha256').update(text).digest('hex');
-export function projectFunctionName(id: string): string { const name = 'project_' + id.replace(/[.-]/g, '_'); return name.length <= 64 ? name : name.slice(0, 53) + '_' + toolDigest(id).slice(0, 10); }
-export const validToolId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(id) && !id.includes('..');
-export class ProjectToolRepository {
-    constructor(readonly implementations: ImplementationRegistry, private readonly registry: ToolRegistry) { }
-    builtin(id: string) { return builtinTemplates(this.registry).find(item => item.tool.id === id); }
-    validate(value: unknown): ProjectTool {
-        const t = value as ProjectTool;
-        if (!t || Object.keys(t).sort().join(',') !== 'description,id,implementation,name,policy,schemaVersion,toolName' || t.schemaVersion !== 2 || !validToolId(t.id) || typeof t.toolName !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(t.toolName)) throw new SafeToolError('Use schemaVersion 2, a stable tool ID and a valid function name.');
-        if (typeof t.name !== 'string' || !t.name.trim() || t.name.length > 160 || typeof t.description !== 'string' || !t.description.trim() || t.description.length > 4000 || !t.implementation || Object.keys(t.implementation).sort().join(',') !== 'configuration,executor') throw new SafeToolError('Provide name, description and an implementation binding.');
-        const provider = this.implementations.get(t.implementation.executor); const configuration = provider.validate(t.implementation.configuration); const categories = provider.access(configuration).categories;
-        if (!t.policy || typeof t.policy !== 'object' || Array.isArray(t.policy) || Object.entries(t.policy).some(([id, decision]) => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(id) || !['allow', 'ask', 'deny'].includes(decision)) || categories.some(category => !Object.prototype.hasOwnProperty.call(t.policy, category.id))) throw new SafeToolError('Set Allow, Ask or Deny for every implementation policy category.');
-        const builtin = this.builtin(t.id);
-        if (builtin) {
-            if (!isDeepStrictEqual({ ...t, policy: builtin.tool.policy }, builtin.tool) || Object.keys(t.policy).length !== builtin.categories.length) {
-                throw new SafeToolError('Only access rules can be changed for a built-in tool.');
-            }
-            return { ...builtin.tool, policy: { ...t.policy } };
-        }
-        if (t.id.startsWith('builtin.') || builtinTemplates(this.registry).some(item => item.tool.toolName === t.toolName) || this.registry.catalog().some(item => item.executor.definition.name === t.toolName)) throw new SafeToolError('That built-in ID or function name is reserved.');
-        const result: ProjectTool = { schemaVersion: 2, id: t.id, toolName: t.toolName, name: t.name.trim(), description: t.description.trim(), implementation: { executor: t.implementation.executor, configuration }, policy: { ...t.policy } };
-        const limit=t.implementation.executor==='methods'?64000:32000; if (Buffer.byteLength(JSON.stringify(result, null, 2) + '\n') > limit) throw new SafeToolError(`Tool manifest exceeds the ${limit===64000?'64,000':'32,000'}-byte file limit.`); return result;
-    }
-    async project(project: string): Promise<string> { const root = await realpath(project); await access(join(root, 'project.theia-workspace')); await projectDirectory(root, ['tools'], true); return root; }
-    async initialize(project: string): Promise<void> {
-        project = await this.project(project);
-        await projectMutations.run(`manifests:${project}`, async () => {
-            const catalogText = await readProjectText(project, ['tools'], '.catalog.json'); const catalog = catalogText ? JSON.parse(catalogText) : {};
-            if (!catalog || Array.isArray(catalog) || typeof catalog !== 'object' || Object.values(catalog).some(ids => !Array.isArray(ids))) throw new SafeToolError('Tool manifest catalog is invalid. Restore tools/.catalog.json.');
-            for (const item of builtinTemplates(this.registry)) {
-                const id=item.tool.id;const name=`${id}.json`;const text=await readProjectText(project,['tools'],name,64000);
-                if(!text && !Object.prototype.hasOwnProperty.call(catalog,id)) await writeProjectText(project,['tools'],name,JSON.stringify(this.validate(item.tool),null,2)+'\n');
-                else if (text) {
-                    try {
-                        const raw = JSON.parse(text) as ProjectTool;
-                        if (!raw?.policy || typeof raw.policy !== 'object' || Array.isArray(raw.policy)) continue;
-                        const known = catalog[id] || [];
-                        const policy = Object.fromEntries(item.categories.flatMap(({ id: category, defaultDecision }) => {
-                            if (Object.prototype.hasOwnProperty.call(raw.policy, category)) return [[category, raw.policy[category]]];
-                            return known.includes(category) ? [] : [[category, defaultDecision]];
-                        }));
-                        let implementation = raw.implementation;
-                        if (implementation?.executor === 'methods' && item.tool.implementation.executor === 'methods' && Array.isArray(implementation.configuration?.methods)) {
-                            const installed = item.tool.implementation.configuration.methods as ToolMethodSpec[];
-                            // Retire installed methods removed by a module update. Keep unknown edits invalid for repair.
-                            const methods = (implementation.configuration.methods as ToolMethodSpec[]).filter(method => installed.some(candidate => candidate.id === method.id) || !known.some((key: string) => key.startsWith(`${method.id}--`))).map(method => {
-                                const definition = installed.find(candidate => candidate.id === method.id);
-                                return definition ? { ...method, name: definition.name, description: definition.description } : method;
-                            });
-                            for (const method of installed) {
-                                if (!methods.some(candidate => candidate.id === method.id) && !known.some((key: string) => key.startsWith(`${method.id}--`))) methods.push(method);
-                            }
-                            const order = new Map(installed.map((method, index) => [method.id, index]));
-                            methods.sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1));
-                            implementation = { ...implementation, configuration: { ...implementation.configuration, methods } };
-                        }
-                        const canonical = this.validate({ ...raw, name: item.tool.name, description: item.tool.description, implementation, policy });
-                        if (!isDeepStrictEqual(raw, canonical) && await readProjectText(project, ['tools'], name, 64000) === text) {
-                            await writeProjectText(project, ['tools'], name, JSON.stringify(canonical, null, 2) + '\n');
-                        }
-                    } catch { /* Invalid policies remain available for repair. */ }
-                }
-                catalog[id]=item.categories.map(category=>category.id);
-            }
-            const next = JSON.stringify(catalog, null, 2) + '\n'; if (next !== catalogText) await writeProjectText(project, ['tools'], '.catalog.json', next);
+import { SafeToolError } from '../modules/file-tools';
+export { toolDigest, validToolId, projectFunctionName } from './tool-catalog';
 
+/** A project view of the IDE catalog, composed with that project's explicit policy overrides. */
+export class ProjectToolRepository {
+    readonly catalog: ToolCatalogRepository;
+    readonly policies: ProjectToolPolicyRepository;
+    private catalogPath?: string;
+    private readonly moves = new Map<string, readonly string[]>();
+    private readonly unsubscribe: () => void;
+    constructor(readonly implementations: ImplementationRegistry, private readonly registry: ToolRegistry, readonly root: string) {
+        this.catalog = new ToolCatalogRepository(implementations, registry); this.policies = new ProjectToolPolicyRepository(root);
+        this.unsubscribe = registry.onToolRelocation((project, references) => { if (project === this.catalogPath) for (const [old, next] of references) this.moves.set(old, next); });
+    }
+    close(): void { this.unsubscribe(); }
+    builtin(id: string) { return this.catalog.builtin(id); }
+    validate(value: unknown): ProjectTool { return this.catalog.validate(value); }
+    async project(project: string): Promise<string> { const root = await realpath(project); await access(join(root, 'project.theia-workspace')); return root; }
+    async initialize(project: string): Promise<void> {
+        project = await this.project(project); this.catalogPath = await this.catalog.project(this.root); await this.catalog.initialize(this.catalogPath);
+        await projectMutations.run(`tool-view:${this.root}`, async () => {
+            let journal = JSON.parse(await readProjectText(this.root, [], 'relocations.json') || '{"revision":0,"references":{}}');
+            if (this.moves.size) { for (const [old, next] of this.moves) journal.references[old] = next; journal.revision++; await writeProjectText(this.root, [], 'relocations.json', JSON.stringify(journal)); this.moves.clear(); }
+            const document = await this.policies.read(project);
+            if (document.relocationRevision !== journal.revision) {
+                const references = new Map<string, readonly string[]>(Object.entries(journal.references));
+                for (const [old, targets] of references) {
+                    const [oldId, oldMethod] = old.split('#');
+                    for (const target of targets) {
+                        const [id, method] = target.split('#');
+                        const floors = document.minimumRisk?.[oldId];
+                        if (floors) {
+                            document.minimumRisk ||= {};
+                            if (oldMethod && method) {
+                                for (const [key, level] of Object.entries(floors)) if (key.startsWith(`${oldMethod}--`)) { const next = `${method}--${key.slice(oldMethod.length + 2)}`; document.minimumRisk[id] ||= {}; if (!(next in document.minimumRisk[id])) document.minimumRisk[id][next] = level; delete floors[key]; }
+                            } else if (!oldMethod && !method) { document.minimumRisk[id] = { ...floors, ...document.minimumRisk[id] }; delete document.minimumRisk[oldId]; }
+                        }
+                        const policy = document.tools[oldId]; if (!policy) continue;
+                        if (oldMethod && method) {
+                            for (const [key, decision] of Object.entries(policy)) if (key.startsWith(`${oldMethod}--`)) { const next = `${method}--${key.slice(oldMethod.length + 2)}`; document.tools[id] ||= {}; if (!(next in document.tools[id])) document.tools[id][next] = decision; delete policy[key]; }
+                        } else if (!oldMethod && !method) { document.tools[id] = { ...policy, ...document.tools[id] }; delete document.tools[oldId]; }
+                    }
+                    if (document.tools[oldId] && !Object.keys(document.tools[oldId]).length) delete document.tools[oldId];
+                    if (document.minimumRisk?.[oldId] && !Object.keys(document.minimumRisk[oldId]).length) delete document.minimumRisk[oldId];
+                }
+                await this.rewriteReferences(project, references); document.relocationRevision = journal.revision; await this.policies.write(document);
+            }
+            await this.importProject(project);
         });
     }
+    private async view(project: string, id: string): Promise<SavedTool> {
+        const saved = await this.catalog.get(this.root, id); const document = await this.policies.read(project);
+        const defaultMinimumRisk = saved.tool.minimumRisk || {}; const riskOverrides = { ...document.minimumRisk?.[id] };
+        const defaults = saved.tool.policy; const overrides = { ...document.tools[id] };
+        const access = this.implementations.get(saved.tool.implementation.executor).access(saved.tool.implementation.configuration);
+        for (const key of access.retiredCategories || []) { delete overrides[key]; delete riskOverrides[key]; }
+        const policyReviewRequired = Object.keys(overrides).some(key => !Object.prototype.hasOwnProperty.call(defaults, key)) || Object.keys(riskOverrides).some(key => !access.categories.some(category => category.id === key));
+        const minimumRisk = { ...defaultMinimumRisk, ...riskOverrides };
+        const tool = { ...saved.tool, ...(Object.keys(minimumRisk).length ? { minimumRisk } : {}), policy: policyReviewRequired ? Object.fromEntries(Object.keys(defaults).map(key => [key, 'deny' as const])) : { ...defaults, ...overrides } };
+        const revision = toolDigest(JSON.stringify({ definition: saved.revision, overrides, riskOverrides }));
+        const result: SavedTool = { ...saved, tool, revision, origin: this.builtin(id) ? 'builtin' : 'ide', defaultPolicy: { ...defaults }, defaultMinimumRisk, riskOverrides, policyOverrides: overrides, policyReviewRequired, definitionRevision: saved.revision, definitionPath: join(this.root, 'tools', `${id}.json`) };
+        if (tool.implementation.executor === 'methods') result.methods = Object.entries(this.implementations.get('methods').registration(result).executor.methods!).map(([method, entry]) => ({ id: method, name: (tool.implementation.configuration.methods as ToolMethodSpec[]).find(item => item.id === method)!.name, description: entry.executor.definition.description.slice(0, 240), workflowSupport: !!entry.executor.workflowSupport }));
+        return result;
+    }
+    async get(project: string, id: string): Promise<SavedTool> { project = await this.project(project); await this.initialize(project); return this.view(project, id); }
     async list(project: string): Promise<{ tools: SavedTool[]; unavailable: ToolProblem[]; errors: string[] }> {
-        project = await this.project(project); const errors: string[] = []; try { await this.initialize(project); } catch (error) { errors.push(error instanceof Error ? error.message : 'Tool initialization failed.'); }
-        const tools: SavedTool[] = []; const unavailable: ToolProblem[] = [];
-        for (const name of (await readdir(await projectDirectory(project, ['tools']))).filter(name => !name.startsWith('.') && name.endsWith('.json')).sort()) {
-            const id = name.slice(0, -5); try { tools.push(await this.get(project, id)); }
-            catch (error) { let text: string | undefined; let raw: ProjectTool | undefined; try { text = await readProjectText(project, ['tools'], name, 64000); raw = text ? JSON.parse(text) : undefined; } catch { /* Preserve unreadable files. */ } unavailable.push({ id, name: raw?.name || id, error: error instanceof Error ? error.message : 'Invalid tool', revision: text ? toolDigest(text) : undefined, tool: raw?.schemaVersion === 2 ? raw : undefined }); }
-        }
-        const counts = new Map<string, number>(); tools.forEach(item => counts.set(item.functionName, (counts.get(item.functionName) || 0) + 1));
-        const unique = tools.filter(item => { if (counts.get(item.functionName) === 1) return true; unavailable.push({ id: item.tool.id, name: item.tool.name, tool: item.tool, revision: item.revision, error: 'Duplicate function name; conflicting tools are unavailable.' }); return false; });
-        let known: Record<string, unknown> = {}; try { known = JSON.parse(await readProjectText(project, ['tools'], '.catalog.json') || '{}'); } catch { /* Reported above. */ }
-        for (const id of Object.keys(known)) if (!unique.some(item => item.tool.id === id) && !unavailable.some(item => item.id === id) && this.builtin(id)) unavailable.push({ id, name: id, error: 'Manifest is missing. Restore this tool file; it was not recreated.' });
-        return { tools: unique, unavailable, errors };
+        project = await this.project(project); const errors: string[] = []; try { await this.initialize(project); } catch (error) { errors.push(error instanceof Error ? error.message : 'Tool catalog initialization failed.'); }
+        const catalog = await this.catalog.list(this.root); const tools: SavedTool[] = []; const unavailable = [...catalog.unavailable];
+        for (const saved of catalog.tools) try { tools.push(await this.view(project, saved.tool.id)); } catch (error) { unavailable.push({ id: saved.tool.id, name: saved.tool.name, error: error instanceof Error ? error.message : 'Invalid project policy.' }); }
+        return { tools, unavailable, errors: [...errors, ...catalog.errors] };
     }
-    async get(project: string, id: string): Promise<SavedTool> {
-        if (!validToolId(id)) throw new SafeToolError('Invalid tool ID.'); const text = await readProjectText(project, ['tools'], `${id}.json`, 64000); if (!text) throw new SafeToolError('Tool manifest is missing.'); const tool = this.validate(JSON.parse(text)); if (tool.id !== id) throw new SafeToolError('Tool ID must match its file name.');
-        return { tool, revision: toolDigest(text), functionName: tool.toolName, origin: this.builtin(id) ? 'builtin' : 'project', workflowSupport: !!this.builtin(id)?.workflowSupport, ...(tool.implementation.executor === 'methods' ? { methods:Object.entries(this.implementations.get('methods').registration({tool,revision:toolDigest(text),functionName:tool.toolName,origin:this.builtin(id)?'builtin':'project'}).executor.methods!).map(([method,entry])=>({id:method,name:(tool.implementation.configuration.methods as ToolMethodSpec[]).find(item=>item.id===method)!.name,description:entry.executor.definition.description.slice(0,240),workflowSupport:!!entry.executor.workflowSupport})) } : {}), categories: this.implementations.get(tool.implementation.executor).access(tool.implementation.configuration).categories };
-    }
-    async executable(project:string,id:string,method?:string):Promise<SavedTool>{const saved=await this.get(project,id);if(saved.tool.implementation.executor==='methods'){if(!method)throw new SafeToolError('Choose a tool method.');return methodTool(saved,method);}if(method)throw new SafeToolError('This tool has no methods.');return saved;}
-    async save(project: string, value: ProjectTool, expectedRevision: string | null): Promise<SavedTool> {
-        project = await this.project(project); const tool = this.validate(value);
-        return projectMutations.run(`manifests:${project}`, async () => {
-            const previous = await readProjectText(project, ['tools'], `${tool.id}.json`, 64000); if ((previous === undefined ? null : toolDigest(previous)) !== expectedRevision) throw new SafeToolError('Tool changed. Reload before saving; nothing was overwritten.');
-            for (const name of (await readdir(await projectDirectory(project, ['tools']))).filter(name => !name.startsWith('.') && name.endsWith('.json') && name !== `${tool.id}.json`)) { const text = await readProjectText(project, ['tools'], name, 64000); try { if (text && JSON.parse(text).toolName === tool.toolName) throw new SafeToolError('Another tool uses this function name.'); } catch (error) { if (error instanceof SafeToolError) throw error; } }
-            await this.implementations.get(tool.implementation.executor).validateProject(tool, { projectPath: project, signal: AbortSignal.timeout(30000) }); await writeProjectText(project, ['tools'], `${tool.id}.json`, JSON.stringify(tool, null, 2) + '\n'); return this.get(project, tool.id);
+    async executable(project: string, id: string, method?: string): Promise<SavedTool> { const saved = await this.get(project, id); if (saved.tool.implementation.executor === 'methods') { if (!method) throw new SafeToolError('Choose a tool method.'); return methodTool(saved, method); } if (method) throw new SafeToolError('This tool has no methods.'); return saved; }
+    async save(project: string, value: ProjectTool, expectedRevision: string | null, options: { approveInstallation?: boolean; policyScope?: 'project' | 'ide' } = {}): Promise<SavedTool> {
+        project = await this.project(project); await this.initialize(project); const tool = this.validate(value);
+        return projectMutations.run(`tool-view:${this.root}`, async () => {
+            let saved: SavedTool | undefined; try { await this.catalog.get(this.root, tool.id); saved = await this.view(project, tool.id); } catch (error) { if (expectedRevision !== null) throw error; }
+            if ((saved?.revision ?? null) !== expectedRevision) throw new SafeToolError('Tool or inherited policy changed. Reload before saving; nothing was overwritten.');
+            const previousDefaults = saved?.defaultPolicy;
+            const categories = this.implementations.get(tool.implementation.executor).access(tool.implementation.configuration).categories;
+            const defaults = options.policyScope === 'ide' ? tool.policy : Object.fromEntries(categories.map(category => [category.id, previousDefaults?.[category.id] || category.defaultDecision]));
+            const riskDefaults = options.policyScope === 'ide' ? tool.minimumRisk || {} : Object.fromEntries(categories.flatMap(category => {
+                const level = saved?.defaultMinimumRisk?.[category.id] || category.defaultMinimumRisk;
+                return level ? [[category.id, level]] : [];
+            }));
+            const definition = { ...tool, ...(Object.keys(riskDefaults).length || tool.minimumRisk ? { minimumRisk: riskDefaults } : {}), policy: defaults };
+            const changed = !saved || !isDeepStrictEqual({ ...saved.tool, ...(Object.keys(riskDefaults).length || tool.minimumRisk ? { minimumRisk: riskDefaults } : {}), policy: defaults }, definition);
+            if (changed || options.policyScope === 'ide' || options.approveInstallation) await this.catalog.save(this.root, definition, saved?.definitionRevision ?? null, { approveInstallation: options.approveInstallation });
+            if (options.policyScope !== 'ide') {
+                const document = await this.policies.read(project); const overrides = Object.fromEntries(Object.entries(tool.policy).filter(([key, decision]) => defaults[key] !== decision || saved?.policyOverrides?.[key] === decision && saved.tool.policy[key] === decision));
+                if (Object.keys(overrides).length) document.tools[tool.id] = overrides; else delete document.tools[tool.id];
+                const floors = Object.fromEntries(Object.entries(tool.minimumRisk || {}).filter(([key, level]) => (riskDefaults[key] || 'low') !== level || saved?.riskOverrides?.[key] === level && saved.tool.minimumRisk?.[key] === level));
+                document.minimumRisk ||= {};
+                if (Object.keys(floors).length) document.minimumRisk[tool.id] = floors; else delete document.minimumRisk[tool.id];
+                await this.policies.write(document);
+            }
+            return this.view(project, tool.id);
         });
+    }
+    async resetPolicy(project: string, id: string, expectedRevision: string): Promise<SavedTool> {
+        project = await this.project(project); await this.initialize(project);
+        return projectMutations.run(`tool-view:${this.root}`, async () => { const saved = await this.view(project, id); if (saved.revision !== expectedRevision) throw new SafeToolError('Tool policy changed. Reload before resetting it.'); const document = await this.policies.read(project); delete document.tools[id]; if (document.minimumRisk) delete document.minimumRisk[id]; await this.policies.write(document); return this.view(project, id); });
+    }
+    private async rewriteReferences(project: string, mapping: ReadonlyMap<string, readonly string[]>): Promise<void> {
+        if (!mapping.size) return;
+        const moves = new Map(mapping);
+        for (const [old, targets] of mapping) if (!old.includes('#') && targets.length === 1 && !targets[0].includes('#')) { const saved = await this.catalog.get(this.root, targets[0]); for (const method of saved.methods || []) moves.set(`${old}#${method.id}`, [`${targets[0]}#${method.id}`]); }
+        const rewrite = (ref: string): readonly string[] => moves.get(ref) || [ref];
+        let files: string[] = []; try { files = await readdir(await projectDirectory(project, ['workflows'])); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        for (const name of files.filter(name => /^[a-z0-9][a-z0-9-]*\.json$/.test(name))) {
+            const text = await readProjectText(project, ['workflows'], name); if (!text) continue; const document = JSON.parse(text); let changed = false;
+            for (const step of document.steps || []) if (Array.isArray(step.tools)) step.tools = [...new Set(step.tools.flatMap((ref: string) => { const next = rewrite(ref); if (next.length !== 1 || ref !== next[0]) changed = true; return next; }))];
+            if (changed) { document.revision++; document.updatedAt = Date.now(); if (await readProjectText(project, ['workflows'], name) !== text) throw new SafeToolError('Workflow changed during tool import. Reload and retry.'); await writeProjectText(project, ['workflows'], name, JSON.stringify(document, null, 2) + '\n'); }
+        }
+        this.registry.relocateToolReferences(project, moves);
+    }
+    /** One-time import. A copy outside the project is retained before removing the old directory. */
+    private async importProject(project: string): Promise<void> {
+        let entries; try { const stat = await lstat(join(project, 'tools')); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new SafeToolError('Project tools must be a real directory before importing.'); entries = await readdir(join(project, 'tools'), { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+        if (entries.some(entry => !entry.isFile() || !/^[a-z0-9._-]+\.json$/i.test(entry.name))) throw new SafeToolError('The old tools directory contains unknown entries. It was preserved; move those entries before importing.');
+        const files = await Promise.all(entries.map(async entry => ({ name: entry.name, text: (await readProjectText(project, ['tools'], entry.name, 128000))! })));
+        const backup = ['imports', toolDigest(project), randomUUID()]; for (const file of files) await writeProjectText(this.root, backup, file.name, file.text);
+        const document = await this.policies.read(project); const mapping = new Map<string, readonly string[]>();
+        for (const file of files.filter(file => !file.name.startsWith('.'))) {
+            const raw = JSON.parse(file.text) as ProjectTool; if (!validToolId(raw.id) || file.name !== `${raw.id}.json`) throw new SafeToolError('Cannot import a tool whose ID differs from its file name. Original files are preserved.');
+            let definition: SavedTool | undefined; const builtin = this.builtin(raw.id);
+            if (raw.id.startsWith('builtin.') && raw.implementation?.executor === 'methods') {
+                const installed = (await this.catalog.list(this.root)).tools.filter(item => item.origin === 'builtin');
+                const targets: string[] = [];
+                for (const old of raw.implementation.configuration.methods as ToolMethodSpec[]) {
+                    const matches = installed.flatMap(target => ((target.tool.implementation.configuration.methods || []) as ToolMethodSpec[]).filter(next => isDeepStrictEqual(next.implementation, old.implementation)).map(next => ({ target, next })));
+                    if (!matches.length) continue;
+                    const { target, next } = matches[0]; const ref = `${target.tool.id}#${next.id}`; targets.push(ref);
+                    if (ref !== `${raw.id}#${old.id}`) mapping.set(`${raw.id}#${old.id}`, [ref]);
+                    for (const [key, decision] of Object.entries(raw.policy)) if (key.startsWith(`${old.id}--`)) {
+                        const mapped = `${next.id}--${key.slice(old.id.length + 2)}`;
+                        if (mapped in target.tool.policy) { document.tools[target.tool.id] ||= {}; if (!(mapped in document.tools[target.tool.id])) document.tools[target.tool.id][mapped] = decision; }
+                    }
+                }
+                if (!builtin && targets.length) { mapping.set(raw.id, targets); continue; }
+            }
+            if (builtin) definition = await this.catalog.get(this.root, raw.id);
+            else {
+                const tool = this.validate(raw); let id = tool.id; let existing: SavedTool | undefined; try { existing = await this.catalog.get(this.root, id); } catch { /* New tool. */ }
+                if (existing && !isDeepStrictEqual({ ...existing.tool, policy: {} }, { ...tool, policy: {} })) { id = `${tool.id.slice(0, 80)}-${toolDigest(JSON.stringify({ ...tool, policy: {} })).slice(0, 12)}`; mapping.set(tool.id, [id]); }
+                try { definition = await this.catalog.get(this.root, id); } catch { /* Install a shared definition below. */ }
+                if (!definition || definition.tool.id !== id) {
+                    const categories = this.implementations.get(tool.implementation.executor).access(tool.implementation.configuration).categories;
+                    definition = await this.catalog.save(this.root, { ...tool, id, toolName: id === tool.id ? tool.toolName : projectFunctionName(id), policy: Object.fromEntries(categories.map(category => [category.id, category.defaultDecision])) }, null);
+                }
+            }
+            await this.implementations.get(raw.implementation.executor).importInstallationConsent?.(raw, definition.tool, { projectPath: project, signal: AbortSignal.timeout(30000) });
+            const overrides = Object.fromEntries(Object.entries(raw.policy).filter(([key, decision]) => Object.prototype.hasOwnProperty.call(definition!.tool.policy, key)));
+            if (Object.keys(overrides).length) document.tools[definition.tool.id] = { ...overrides, ...document.tools[definition.tool.id] };
+            if (raw.minimumRisk) { document.minimumRisk ||= {}; document.minimumRisk[definition.tool.id] = { ...raw.minimumRisk, ...document.minimumRisk[definition.tool.id] }; }
+        }
+        await this.policies.write(document); await this.rewriteReferences(project, mapping);
+        for (const file of files) if (await readProjectText(project, ['tools'], file.name, 128000) !== file.text) throw new SafeToolError('Project tools changed during import. Reload before retrying.');
+        for (const file of files) await unlink(join(project, 'tools', file.name)); await rmdir(join(project, 'tools'));
     }
 }

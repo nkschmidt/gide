@@ -1,18 +1,22 @@
+import { ToolMiddlewareBinding, ToolMiddlewareRegistry } from './tool-middleware';
+import { isRiskLevel } from '../../../common/tool-risk';
 import { ToolFamily } from './tool-families';
 import { Action, Approval, Message, Run, Task, TaskEvent } from '../../../common/task-service';
 import { InteractionRequest, InteractionResponse, ToolInteraction } from '../../../common/interaction';
-import { ToolAccess, PolicyVerdict, defaultToolAccess } from './tool-access';
+import { ToolAccess, PolicyVerdict } from './tool-access';
 import { TaskCheckpoint, TaskResult } from '../../../common/task-memory';
 
 export interface ModelCall { id: string; tool: string; args: Record<string, unknown>; }
 export interface ModelReply { outcome: 'message' | 'actions'; text: string; calls: ModelCall[]; continuation?: unknown[]; }
 export interface ModelTurnPolicy { allowMessage: boolean; }
 export class ModelProtocolError extends Error { constructor(message: string) { super(message); this.name = 'ModelProtocolError'; } }
-export interface ModelProvider { readonly id: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy): Promise<ModelReply>; }
+export interface ModelProvider { readonly id: string; readonly name?: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy): Promise<ModelReply>; }
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown>; }
-export interface ToolContext { projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; purpose?: 'chat' | 'repository-analysis'; repository?: string; }
+export interface ToolContext { environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: 'chat' | 'repository-analysis'; repository?: string; }
 export interface ProjectContextSource { overview(projectPath: string, signal: AbortSignal): Promise<string>; }
 export interface ToolExecutor {
+    readonly policyConstraints?: readonly import('./policy-constraints').ToolPolicyConstraint[];
+    readonly middleware?: readonly ToolMiddlewareBinding[];
     readonly access?: ToolAccess;
     readonly methods?: Record<string, ToolRegistration>;
     readonly definition: ToolDefinition;
@@ -65,6 +69,12 @@ export interface ToolHandler {
 }
 export interface HandlerRegistration { handler: ToolHandler; module: string; version: string; }
 export class ToolRegistry {
+    lifecycle?: import('./task-lifecycle').TaskLifecycle;
+    environments?: import('../../environments/execution-environment').EnvironmentResolver;
+    executions?: import('./tool-executions').ToolExecutionLifecycle;
+    private readonly relocationListeners = new Set<(project: string, references: ReadonlyMap<string, readonly string[]>) => void>();
+    onToolRelocation(listener: (project: string, references: ReadonlyMap<string, readonly string[]>) => void): () => void { this.relocationListeners.add(listener); return () => this.relocationListeners.delete(listener); }
+    relocateToolReferences(project: string, references: ReadonlyMap<string, readonly string[]>): void { for (const listener of this.relocationListeners) listener(project, references); }
     readonly families: ToolFamily[] = [];
     registerFamily(family: ToolFamily): void { if (this.families.some(item=>item.id===family.id) || !/^[a-z][a-z0-9_]{0,31}$/.test(family.id) || !Array.isArray(family.methods) || !family.methods.length || family.methods.length>40 || new Set(family.methods.map(method=>method.id)).size!==family.methods.length || family.methods.some(method=>!this.registrations.has(method.source)||!/^[a-z][a-z0-9_]{0,31}$/.test(method.id)||!method.name)) throw new Error("Invalid tool family registration."); this.families.push(family); }
     private readonly executors = new Map<string, ToolExecutor>();
@@ -74,11 +84,11 @@ export class ToolRegistry {
     private readonly projects = new Map<string, ToolRegistration[]>();
     private projectLoader?: (project: string) => Promise<ToolRegistration[]>;
     private readonly loading = new Map<string, Promise<void>>();
-    constructor(private readonly moduleId = 'builtin', private readonly moduleVersion = '1.0.0') { }
+    constructor(private readonly moduleId = 'builtin', private readonly moduleVersion = '1.0.0', readonly middleware = new ToolMiddlewareRegistry()) { }
     register(executor: ToolExecutor): void {
         if (!/^[a-z][a-z0-9_]{0,79}$/.test(executor.definition.name) || this.executors.has(executor.definition.name)) throw new Error('Invalid or duplicate tool registration.');
-        const access = executor.access || defaultToolAccess();
-        if (!access.categories.length || access.categories.length > 30 || new Set(access.categories.map(item => item.id)).size !== access.categories.length || access.categories.some(item => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(item.id) || !['allow', 'ask', 'deny'].includes(item.defaultDecision))) throw new Error('Invalid tool access manifest.');
+        const access = this.middleware.access(executor);
+        if (!access.categories.length || access.categories.length > 30 || new Set(access.categories.map(item => item.id)).size !== access.categories.length || access.categories.some(item => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(item.id) || !['allow', 'ask', 'deny'].includes(item.defaultDecision) || item.defaultMinimumRisk !== undefined && !isRiskLevel(item.defaultMinimumRisk))) throw new Error('Invalid tool access manifest.');
         this.executors.set(executor.definition.name, executor);
         this.registrations.set(executor.definition.name, { executor, access, module: this.moduleId, version: this.moduleVersion });
         this.registerHandler({ id: `${this.moduleId}/${executor.definition.name}`, apiVersion: this.moduleVersion.split('.')[0], name: executor.definition.name, configurationSchema: { type: 'object', properties: {}, required: [], additionalProperties: false }, defaultConfiguration: {}, validate: configuration => { if (!configuration || typeof configuration !== 'object' || Array.isArray(configuration) || Object.keys(configuration).length) throw new Error('This handler does not accept settings.'); return {}; }, bind: () => executor });
@@ -94,7 +104,7 @@ export class ToolRegistry {
     handlerCatalog(): HandlerRegistration[] { return [...this.handlers.values()]; }
     registerModule(module: ToolModule): void {
         if (!/^[a-z0-9][a-z0-9.-]{0,99}$/.test(module.id) || !/^\d+\.\d+\.\d+$/.test(module.version) || this.modules.has(module.id)) throw new Error('Invalid or duplicate tool module.');
-        const scoped = new ToolRegistry(module.id, module.version); module.register(scoped);
+        const scoped = new ToolRegistry(module.id, module.version, this.middleware); module.register(scoped);
         for (const item of scoped.catalog()) if (this.executors.has(item.executor.definition.name)) throw new Error('Tool module conflicts with an existing tool.');
         for (const item of scoped.handlerCatalog()) if (this.handlers.has(item.handler.id)) throw new Error('Tool module conflicts with an existing handler.');
         for(const family of scoped.families)if(this.families.some(item=>item.id===family.id))throw new Error('Tool module conflicts with an existing family.');

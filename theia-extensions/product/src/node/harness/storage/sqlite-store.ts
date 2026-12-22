@@ -10,12 +10,12 @@ import { historyDigest } from '../core/task-memory-history';
 
 export class SqliteStore implements HarnessStore {
     private readonly db: DatabaseSync;
-    private readonly normalizedTasks = new Set<string>();
+    private transactionDepth = 0;
     constructor(file: string) {
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
         this.db = new DatabaseSync(file); chmodSync(file, 0o600);
         const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
-        if (![0, 5, 6].includes(version)) { this.db.close(); throw new Error('Unsupported task database format.'); }
+        if (![0, 7].includes(version) || version === 0 && this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get()) { this.db.close(); throw new Error('Unsupported task database format. Only the current format is supported; use a new task database.'); }
         this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, project_path TEXT NOT NULL, body TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_path);
@@ -36,13 +36,24 @@ export class SqliteStore implements HarnessStore {
             CREATE INDEX IF NOT EXISTS task_results_task ON task_results(task_id);
             CREATE TABLE IF NOT EXISTS task_checkpoints(id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(task_id,version));
             CREATE INDEX IF NOT EXISTS task_checkpoints_task ON task_checkpoints(task_id,version);`);
-        this.db.exec('PRAGMA user_version=6');
+        this.db.exec('PRAGMA user_version=7');
     }
     close(): void { this.db.close(); }
     transaction<T>(operation: () => T): T {
-        this.db.exec('BEGIN IMMEDIATE');
-        try { const result = operation(); this.db.exec('COMMIT'); return result; }
-        catch (error) { this.db.exec('ROLLBACK'); this.normalizedTasks.clear(); throw error; }
+        const depth = this.transactionDepth++;
+        const savepoint = `harness_${depth}`;
+        try {
+            this.db.exec(depth ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+            try {
+                const result = operation();
+                this.db.exec(depth ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
+                return result;
+            } catch (error) {
+                this.db.exec(depth ? `ROLLBACK TO SAVEPOINT ${savepoint}` : 'ROLLBACK');
+                if (depth) this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+                throw error;
+            }
+        } finally { this.transactionDepth--; }
     }
     private get<T>(table: string, id: string): T {
         const row = this.db.prepare(`SELECT body FROM ${table} WHERE id=?`).get(id);
@@ -61,16 +72,11 @@ export class SqliteStore implements HarnessStore {
         const row = this.db.prepare('SELECT text FROM task_results WHERE id=? AND task_id=?').get(id, taskId);
         if (!row) throw new Error('Result not found in this task.'); return { id, taskId, text: row.text as string };
     }
-    /** Lossless normalization of existing records; action and message reference the same stored result. */
-    private normalize(taskId: string): void {
-        if (this.normalizedTasks.has(taskId)) return;
-        for (const row of this.db.prepare('SELECT actions.body FROM actions JOIN runs ON runs.id=actions.run_id WHERE runs.task_id=?').all(taskId)) {
-            const action = JSON.parse(row.body as string) as Action; if (action.result !== undefined) this.putAction(action);
-        }
-        for (const message of this.list<Message>('messages', 'task_id', taskId)) if (message.role === 'tool' && !message.resultRef) this.putMessage(message);
-        this.normalizedTasks.add(taskId);
+    messageRecords(taskId: string): Message[] {
+        const records = this.list<Message>('messages', 'task_id', taskId);
+        if (records.some(message => message.role === 'tool' && (!message.resultRef || message.text !== ''))) throw new Error('Unsupported task message format. Only referenced tool results are supported.');
+        return records;
     }
-    messageRecords(taskId: string): Message[] { this.normalize(taskId); return this.list('messages', 'task_id', taskId); }
     messages(taskId: string): Message[] { return this.messageRecords(taskId).map(message => message.resultRef ? { ...message, text: this.result(taskId, message.resultRef).text } : message); }
     putMessage(message: Message): void {
         const stored = message.role === 'tool' ? { ...message, resultRef: message.resultRef && !message.text ? message.resultRef : this.storeResult(message.taskId, message.text), text: '' } : message;
@@ -92,7 +98,7 @@ export class SqliteStore implements HarnessStore {
     pendingRuns(): Run[] { return this.db.prepare("SELECT body FROM runs WHERE state='awaiting_approval'").all().map(row => JSON.parse(row.body as string)); }
     run(id: string): Run { return this.get('runs', id); }
     putRun(run: Run): void { this.db.prepare('INSERT INTO runs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,body=excluded.body').run(run.id, run.taskId, run.state, JSON.stringify(run)); }
-    private hydrateAction(action: Action & { resultRef?: string }): Action { return action.resultRef ? { ...action, result: this.result(action.taskId, action.resultRef).text } : action; }
+    private hydrateAction(action: Action & { resultRef?: string }): Action { if (action.result !== undefined) throw new Error('Unsupported task action format. Only referenced tool results are supported.'); return action.resultRef ? { ...action, result: this.result(action.taskId, action.resultRef).text } : action; }
     actions(runId: string): Action[] { return this.list<Action>('actions', 'run_id', runId).map(action => this.hydrateAction(action)); }
     action(id: string): Action { return this.hydrateAction(this.get('actions', id)); }
     putAction(action: Action): void {

@@ -21,6 +21,10 @@ export class ProjectFileSystemProvider extends DiskFileSystemProvider {
         try { await assertWritableProjectPath(this.toFilePath(resource)); }
         catch (error) { throw createFileSystemProviderError(error as Error, FileSystemProviderErrorCode.NoPermissions); }
     }
+    override async mkdir(resource: URI): Promise<void> {
+        await this.writable(resource);
+        return super.mkdir(resource);
+    }
     override async writeFile(resource: URI, content: Uint8Array, options: FileWriteOptions): Promise<void> {
         await this.writable(resource);
         return super.writeFile(resource, content, options);

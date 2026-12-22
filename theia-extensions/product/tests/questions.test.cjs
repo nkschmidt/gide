@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,7 +17,7 @@ async function until(check) { for (let i = 0; i < 200; i++) { if (check()) { awa
 async function fixture(t, provider) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-question-')); const database = path.join(root, 'tasks.sqlite');
     const tools = new ToolRegistry(); tools.register(new AskUserTool()); let store = new SqliteStore(database);
-    const create = () => new TaskRuntime(store, scriptedProvider(provider), tools, new DefaultPolicy(), new OutputSizeLimit()); let runtime = create();
+    const create = () => new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider(provider)]), tools, new DefaultPolicy(), new OutputSizeLimit()); let runtime = create();
     const task = runtime.create(root);
     t.after(async () => { runtime.shutdown(); await new Promise(r => setTimeout(r, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     return { get store() { return store; }, get runtime() { return runtime; }, task, restart() { runtime.shutdown(); store.close(); store = new SqliteStore(database); runtime = create(); } };

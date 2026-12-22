@@ -29,6 +29,13 @@ export class WorkflowEngine {
     }
     async select(taskId: string, choice: string, routing = false, request?: InteractionRequest): Promise<void> {
         const task = this.store.task(taskId);
+        if (routing && task.workflow?.phase === 'completed') {
+            const source = task.workflow.instanceId;
+            const view = await this.followUpDefinition(task, choice);
+            if (!request || this.store.interaction(request.id).state !== 'pending') throw new SafeToolError('This workflow choice is no longer pending.');
+            this.continue(taskId, view, request.id, source);
+            return;
+        }
         const canSelect = () => { const current = this.store.task(taskId); return !this.store.messages(taskId).length && !this.store.runs(taskId).length && !current.workflow?.results.length && !current.workflow?.pending && !current.workflow?.ready; };
         if (isTaskClosed(task)) throw new SafeToolError('This task is closed.');
         if (routing ? task.workflowMode !== 'auto' || !!task.workflow : !canSelect()) throw new SafeToolError('Choose a workflow before sending the first message.');
@@ -45,13 +52,12 @@ export class WorkflowEngine {
     snapshot(view: WorkflowView, phase: 'draft' | 'active' = 'draft'): WorkflowRun {
         const steps = materializeSteps(view.steps.map(editableStep));
         if (!steps.length) throw new SafeToolError('This workflow has no enabled steps.');
-        return { id: view.id, name: view.name, definitionRevision: view.revision, steps, index: 0, phase, revision: 1, results: [], branches: {} };
+        return { instanceId: randomUUID(), startedAt: Date.now(), nextWorkflows: workflowNextIds(view.nextWorkflows), id: view.id, name: view.name, definitionRevision: view.revision, steps, index: 0, phase, revision: 1, results: [], branches: {} };
     }
     async followUpOptions(task: Task): Promise<WorkflowSummary[]> {
-        if (!isTaskClosed(task) || !task.workflow) return [];
-        const definition = await this.definitions.get(task.projectPath, task.workflow.id);
+        if (isTaskClosed(task) || task.workflow?.phase !== 'completed') return [];
         const result: WorkflowSummary[] = [];
-        for (const id of workflowNextIds(definition.nextWorkflows)) {
+        for (const id of workflowNextIds(task.workflow.nextWorkflows)) {
             const target = await this.definitions.get(task.projectPath, id);
             if (target.steps.some(step => step.enabled)) result.push({
                 id: target.id, name: target.name, description: target.description,
@@ -61,9 +67,23 @@ export class WorkflowEngine {
         return result;
     }
     async followUpDefinition(task: Task, workflowId: string): Promise<WorkflowView> {
-        if (!isTaskClosed(task)) throw new SafeToolError('Complete this task before starting a follow-up workflow.');
+        if (isTaskClosed(task) || task.workflow?.phase !== 'completed') throw new SafeToolError('Complete the current workflow before choosing its continuation.');
         if (!(await this.followUpOptions(task)).some(option => option.id === workflowId)) throw new SafeToolError('This workflow is not configured as a completion action.');
         return this.definitions.get(task.projectPath, workflowId);
+    }
+    continue(taskId: string, view: WorkflowView, requestId: string, sourceId: string): Task {
+        return this.store.transaction(() => {
+            const task = this.store.task(taskId);
+            if (isTaskClosed(task) || task.workflow?.phase !== 'completed' || task.workflow.instanceId !== sourceId || !task.workflow.nextWorkflows.includes(view.id)) throw new SafeToolError('The workflow continuation changed. Refresh its available actions.');
+            const next = this.snapshot(view, 'active');
+            next.input = { workflowRunId: sourceId, requestId };
+            task.workflowHistory = [...task.workflowHistory || [], task.workflow];
+            task.workflow = next; task.workflowMode = 'selected'; task.state = 'idle';
+            this.interactions.invalidate(task.id, item => item.id !== requestId);
+            this.save(task, 'workflow.started', { workflowRunId: next.instanceId, sourceWorkflowRunId: sourceId });
+            this.transcript(task, `**${view.name}** · Workflow started.`);
+            return task;
+        });
     }
     start(taskId: string): void {
         const task = this.store.task(taskId);
@@ -72,11 +92,12 @@ export class WorkflowEngine {
     async instructions(task: Task): Promise<string> {
         if (!task.workflow && task.workflowMode === 'auto') return familyReferences(`WORKFLOW SELECTION: assess the user's first message and recommend a suitable saved workflow using workflow_route with its id and a short reason in the user's language. Available processes: ${JSON.stringify(await this.definitions.list(task.projectPath))}. Recommend id "chat" for a discussion that does not need a workflow. This proposes a choice; ONLY the user's selection starts the workflow or conversation. Do not execute the task, inspect repositories, or answer it before selection. If the request is too ambiguous to recommend a process, ask one clarifying question with ask_user. A workflow_route call must be the only tool call in its response.`);
         const workflow = task.workflow; if (!workflow) return '';
+        if (workflow.phase === 'completed') return familyReferences(`WORKFLOW COMPLETED: ${workflow.name}. The task remains open. Discuss the user's feedback without executing repository changes or treating messages as approval. To propose another workflow use workflow_route; only a user's explicit selection starts it. Configured continuations: ${JSON.stringify(await this.followUpOptions(task))}. The user can also finish the task using its completion button. Read historical evidence with task memory when needed.`);
         const step = editableStep(workflow.steps[workflow.index]);
         const evidence = { userMessages: this.store.messageRecords(task.id).filter(item => item.role === 'user').slice(-10).map(item => ({ id: item.id, text: item.text.slice(0, 800) })), actions: this.store.runs(task.id).flatMap(run => this.store.actions(run.id)).filter(action => action.state === 'succeeded').slice(-30).map(action => ({ id: action.id, tool: action.tool, ...(action.method?{method:action.method}:{}) })) };
         const discussion = workflow.phase === 'review' && workflow.discussion ? `REVIEW DISCUSSION: the user sent a message about the pending result. Classify its intent. For a question, answer concisely in ordinary chat and remain on this review; a message is permitted in this mode. For an explicit request to change work, use workflow_revise to select a configured rework target and record the requested changes. If scope changes, reopen the relevant agreement/plan step instead of silently editing beyond its scope. If ambiguous, ask_user. Never treat prose as approval. Pending result revision ${workflow.pending?.revision} stays unapproved. Source mutations, execution and publishing are forbidden during discussion; transition first.\n` : '';
-        return discussion + familyReferences(`ACTIVE WORKFLOW (persisted snapshot): ${JSON.stringify({ id: workflow.id, name: workflow.name, phase: workflow.phase, revision: workflow.revision, current: step, rework: workflow.rework, recordedBranches: Object.fromEntries(Object.entries(workflow.branches).map(([id, { commits, ...branch }]) => [id, { ...branch, commits: commits?.slice(-5) }])), recordedEdits: workflow.edits || {}, priorResults: workflow.results.map(result => ({ step: result.stepId, revision: result.revision, inputs: result.inputs, artifacts: result.artifacts, approved: !!result.approvedAt })), retiredReports: workflow.history?.slice(-10).map(entry => ({ id: `${entry.result.stepId}@${entry.result.revision}`, reason: entry.reason })), evidence })}
-Work only on this step. Use workflow_ready to assess every Ready criterion before performing mutations. Use successful action IDs or user-message IDs as references; do not invent evidence. For ALL questions, clarification requests and user decisions, call ask_user instead of writing a question in ordinary chat or workflow_report. Supply 2–5 meaningful options, or options: [] for an open-ended answer. The engine pauses until the real user answers; stay on this step. For a technical blocker that cannot be resolved by a user answer, use workflow_report with status blocked. Outside REVIEW DISCUSSION, this is an executing workflow: a standalone message is not a permitted end-of-turn outcome. Include the next tool call, ask_user for a question, or workflow_report for a step result/blocker. Narrative text may accompany tool calls as commentary; it never creates a wait, approves a result or advances a step. Explicit interaction requests and step results control those transitions. The summary in workflow_report is shown directly to the user. Write it in the user’s language as 2–5 short Markdown bullets, aiming for at most 900 characters. Describe the outcome, a material blocker or risk, and what comes next. Format file paths and commands as inline code. Detailed architecture inventories, full Git hashes, command logs and criterion-by-criterion evidence belong in ChangeSets and criterion assessments. Prior step reports are stored in task memory; use task_memory_read_step to retrieve a specific report when needed. For a finished step, call workflow_report with status completed, a concise result, every Done criterion and saved ChangeSet artifact paths where relevant. Criteria statuses are met, unmet or not_applicable; explain each. Only the engine advances steps and obtains required approvals. Never interpret ordinary chat text as approval. If a plan must change, use workflow_revise to reopen its step; dependent results and approvals are invalidated; unaffected results, recorded branches and actual edits are preserved. A workflow control call must be the ONLY tool call in its response. Only tools selected for this step and workflow support tools are available. If an installed method is missing from this step, use workflow_request_tools with explicit tool ID#method references and a reason. Wait for the actual access-review result; an ordinary ask_user response never changes access. After approval reassess Ready before using mutations. If access is denied, report the blocker rather than repeating the request. Never substitute another tool to bypass restrictions. A newly saved tool is not automatically enabled for this step. When tools_propose is available, it can propose definitions but cannot grant step access. Saving a tool is not execution evidence. Report actual results and limitations; ask the user only for unavailable prerequisites or scenarios the tools cannot perform. Architecture memory is optional: store only durable code-backed project knowledge, never task progress, observations about a test run, logs or verification reports. Those belong in ChangeSets. Use context_update only for a concrete, reviewed memory change; otherwise explicitly record no memory change in the step report.`);
+        return discussion + familyReferences(`ACTIVE WORKFLOW (persisted snapshot): ${JSON.stringify({ id: workflow.id, workflowRunId: workflow.instanceId, name: workflow.name, phase: workflow.phase, revision: workflow.revision, current: step, rework: workflow.rework, recordedBranches: Object.fromEntries(Object.entries(workflow.branches).map(([id, { commits, ...branch }]) => [id, { ...branch, commits: commits?.slice(-5) }])), recordedEdits: workflow.edits || {}, priorResults: workflow.results.map(result => ({ step: result.stepId, revision: result.revision, inputs: result.inputs, artifacts: result.artifacts, approved: !!result.approvedAt })), retiredReports: workflow.history?.slice(-10).map(entry => ({ id: `${entry.result.stepId}@${entry.result.revision}`, reason: entry.reason })), evidence })}
+Work only on this step. Use workflow_ready to assess every Ready criterion before performing mutations. Use successful action IDs or user-message IDs as references; do not invent evidence. For ALL questions, clarification requests and user decisions, call ask_user instead of writing a question in ordinary chat or workflow_report. Supply 2–5 meaningful options, or options: [] for an open-ended answer. The engine pauses until the real user answers; stay on this step. For a technical blocker that cannot be resolved by a user answer, use workflow_report with status blocked. Outside REVIEW DISCUSSION, this is an executing workflow: a standalone message is not a permitted end-of-turn outcome. Include the next tool call, ask_user for a question, or workflow_report for a step result/blocker. Narrative text may accompany tool calls as commentary; it never creates a wait, approves a result or advances a step. Explicit interaction requests and step results control those transitions. The summary in workflow_report is shown directly to the user. Write it in the user’s language as 2–5 short Markdown bullets, aiming for at most 900 characters. Describe the outcome, a material blocker or risk, and what comes next. Format file paths and commands as inline code. Detailed architecture inventories, full Git hashes, command logs and criterion-by-criterion evidence belong in ChangeSets and criterion assessments. Prior step reports are stored in task memory; use task_memory_read_step to retrieve a specific report when needed. For a finished step, call workflow_report with status completed, a concise result, every Done criterion and saved ChangeSet artifact paths where relevant. Criteria statuses are met, unmet or not_applicable; explain each. Only the engine advances steps and obtains required approvals. Never interpret ordinary chat text as approval. If a plan must change, use workflow_revise to reopen its step; dependent results and approvals are invalidated; unaffected results, recorded branches and actual edits are preserved. A workflow control call must be the ONLY tool call in its response. Completing this workflow does not close the task. Only tools selected for this step and workflow support tools are available. If an installed method is missing from this step, use workflow_request_tools with explicit tool ID#method references and a reason. Wait for the actual access-review result; an ordinary ask_user response never changes access. After approval reassess Ready before using mutations. If access is denied, report the blocker rather than repeating the request. Never substitute another tool to bypass restrictions. A newly saved tool is not automatically enabled for this step. When tools_propose is available, it can propose definitions but cannot grant step access. Saving a tool is not execution evidence. Report actual results and limitations; ask the user only for unavailable prerequisites or scenarios the tools cannot perform. Architecture memory is optional: store only durable code-backed project knowledge, never task progress, observations about a test run, logs or verification reports. Those belong in ChangeSets. Use context_update only for a concrete, reviewed memory change; otherwise explicitly record no memory change in the step report.`);
     }
     private current(context: ToolContext): Task {
         if (!context.taskId) throw new SafeToolError('This operation needs a task.'); const task = this.store.task(context.taskId);
@@ -110,6 +131,7 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
         if (typeof args.summary !== 'string' || !args.summary.trim() || args.summary.length > 1800 || !['blocked', 'completed'].includes(String(args.status))) throw new SafeToolError('Provide a brief user-facing Markdown result or technical blocker, up to 1800 characters. Put technical details in criteria or the ChangeSet.');
         if (args.status === 'blocked') { transitionPhase(workflow, 'block'); workflow.notice = args.summary; this.transcript(task, args.summary, context.runId); this.save(task, 'workflow.waiting'); return JSON.stringify({ state: workflow.phase }); }
         if (!workflow.ready || workflow.ready.some(item => item.status === 'unmet')) throw new SafeToolError('Assess Ready criteria first.');
+        if (workflow.index === workflow.steps.length - 1) await this.tools.lifecycle?.assertCompletion(task, context);
         const done = this.criteria(task, args.criteria, 'definitionOfDone'); if (done.some(item => item.status === 'unmet')) throw new SafeToolError('Done criteria are unmet. Report a blocker or request clarification.');
         if (!Array.isArray(args.artifacts) || args.artifacts.length > 10) throw new SafeToolError('Provide an array of saved ChangeSet paths.');
         const artifacts: WorkflowArtifact[] = [];
@@ -135,7 +157,7 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
             const result: WorkflowStepResult = { stepId: step.id, revision: ++workflow.revision, inputs: resultInputs(workflow), summary: [String(args.summary), ...Object.values(observations).flatMap(value => value.summary ? [value.summary] : [])].join('\n\n'), ready: workflow.ready!, done, artifacts, ...(step.approval ? { observations } : {}) };
             if (step.approval) {
                 workflow.pending = result; transitionPhase(workflow, 'requestReview'); workflow.notice = result.summary;
-                workflow.waitingFor = this.interactions.create({ key: `workflow:${result.stepId}:${result.revision}`, taskId: task.id, runId: context.runId, kind: 'workflow_approval', stepId: result.stepId, revision: result.revision, review: { step, result } }).id;
+                workflow.waitingFor = this.interactions.create({ key: `workflow:${workflow.instanceId}:${result.stepId}:${result.revision}`, workflowRunId: workflow.instanceId, taskId: task.id, runId: context.runId, kind: 'workflow_approval', stepId: result.stepId, revision: result.revision, review: { step, result } }).id;
             } else this.advance(task, result);
             this.transcript(task, result.summary, context.runId);
             this.save(task, 'workflow.reported');
@@ -156,11 +178,10 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
             return;
         }
         transitionPhase(workflow, 'complete');
-        task.closedAt = Date.now();
-        task.state = 'completed';
-        task.draft = '';
+        workflow.completedAt = Date.now();
+        task.state = 'waiting_workflow';
         this.interactions.invalidate(task.id, () => true);
-        this.store.event(task.id, undefined, 'task.closed', { workflow: workflow.id });
+        this.store.event(task.id, undefined, 'workflow.completed', { workflow: workflow.id, workflowRunId: workflow.instanceId });
     }
     async approve(taskId: string, revision: number): Promise<void> {
         const task = this.store.task(taskId); const workflow = task.workflow;
@@ -168,7 +189,8 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
         if (workflow.results.some(result => !resultIsCurrent(workflow, result)) || (workflow.pending.inputs && JSON.stringify(workflow.pending.inputs) !== JSON.stringify(resultInputs(workflow)))) throw new SafeToolError('The reviewed dependency versions changed. Request a fresh result.');
         const request = workflow.waitingFor && this.store.interaction(workflow.waitingFor);
         if (workflow.discussion) throw new SafeToolError('Wait for the current discussion to finish before approving.');
-        if (!request || request.kind !== 'workflow_approval' || request.state !== 'pending' || request.revision !== revision) throw new SafeToolError('The approval request changed. Review the current step.');
+        if (!request || request.kind !== 'workflow_approval' || request.workflowRunId !== workflow.instanceId || request.state !== 'pending' || request.revision !== revision) throw new SafeToolError('The approval request changed. Review the current step.');
+        if (workflow.index === workflow.steps.length - 1) await this.tools.lifecycle?.assertCompletion(task, {projectPath:task.projectPath,taskId:task.id,signal:AbortSignal.timeout(60000)});
         for (const artifact of workflow.pending.artifacts) if ((await this.documents.read(task.projectPath, artifact.path.slice(11))).planDigest !== artifact.digest) throw new SafeToolError('ChangeSet changed after review was requested. Send feedback to revise and submit it again.');
         for (const [id, observed] of Object.entries(workflow.pending.observations || {})) {
             const observer = this.observers.find(item => item.id === id);
@@ -179,8 +201,8 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
             this.interactions.approve(request, true);
             workflow.pending!.approvedAt = Date.now(); const approved = workflow.pending!;
             this.advance(task, approved); workflow.revision++; this.save(task, 'workflow.approved');
-            this.store.putMessage({ id: `workflow-approval:${task.id}:${approved.revision}`, taskId: task.id, role: 'user', providerOnly: true, text: `[IDE approval receipt] The user clicked Approve and continue for step "${approved.stepId}", result revision ${approved.revision}. The engine verified this result and its ChangeSet plan digests. This step is approved. Continue with the current step "${workflow.steps[workflow.index]?.title || 'Completed'}" from the active workflow snapshot; do not ask to approve the previous result again.`, createdAt: Date.now() });
-            this.store.putMessage({ id: `workflow-approval-display:${task.id}:${approved.revision}`, taskId: task.id, role: 'user', text: `Approved “${workflow.steps.find(step => step.id === approved.stepId)?.title || approved.stepId}”.`, createdAt: Date.now(), localOnly: true });
+            this.store.putMessage({ id: `workflow-approval:${task.id}:${workflow.instanceId}:${approved.revision}`, taskId: task.id, role: 'user', providerOnly: true, text: `[IDE approval receipt] The user clicked Approve and continue for step "${approved.stepId}", result revision ${approved.revision}. The engine verified this result and its ChangeSet plan digests. This step is approved. Continue with the current step "${workflow.steps[workflow.index]?.title || 'Completed'}" from the active workflow snapshot; do not ask to approve the previous result again.`, createdAt: Date.now() });
+            this.store.putMessage({ id: `workflow-approval-display:${task.id}:${workflow.instanceId}:${approved.revision}`, taskId: task.id, role: 'user', text: `Approved “${workflow.steps.find(step => step.id === approved.stepId)?.title || approved.stepId}”.`, createdAt: Date.now(), localOnly: true });
         });
     }
     feedback(taskId: string, discussion = false): void {
@@ -244,14 +266,16 @@ Work only on this step. Use workflow_ready to assess every Ready criterion befor
             prepare: async () => ({ scope: 'workflow-control' }), execute: async (args, _prepared, context) => toolAccess.propose(args, context), respond: async (request, response, context) => toolAccess.respond(request, response, context)
         });
         tools.register({
-            access: scopeAccess({ 'workflow-control': 'allow' }, undefined, ['write']), turnControl: true, interaction: true,
+            access: scopeAccess({ 'workflow-control': 'allow' }, undefined, ['write']), workflowSupport: true, turnControl: true, interaction: true,
             definition: { name: 'workflow_route', description: 'Recommend a saved workflow or chat from the first message and explain why. Presents all available choices to the user and pauses. Only the user can select and start a process.', parameters: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'], additionalProperties: false } },
-            available: context => !!context.taskId && context.purpose !== 'repository-analysis' && this.store.task(context.taskId).workflowMode === 'auto' && !this.store.task(context.taskId).workflow,
+            available: context => !!context.taskId && context.purpose !== 'repository-analysis' && !isTaskClosed(this.store.task(context.taskId)) && (this.store.task(context.taskId).workflow?.phase === 'completed' || this.store.task(context.taskId).workflowMode === 'auto' && !this.store.task(context.taskId).workflow),
             prepare: async () => ({ scope: 'workflow-control' }),
             execute: async (args, _prepared, context): Promise<ToolInteraction> => {
                 if (typeof args.id !== 'string' || typeof args.reason !== 'string' || !args.reason.trim() || args.reason.length > 2000) throw new SafeToolError('Recommend a workflow ID and provide a short reason.');
-                const choices = (await this.definitions.list(context.projectPath)).filter(item => item.stepCount > 0).map(item => ({ id: item.id, label: item.name, description: item.description }));
-                choices.push({ id: 'chat', label: 'Continue without workflow', description: 'Discuss this request without a step-by-step process.' });
+                const task = this.store.task(context.taskId!);
+                const continuation = task.workflow?.phase === 'completed';
+                const choices = (continuation ? await this.followUpOptions(task) : await this.definitions.list(context.projectPath)).filter(item => item.stepCount > 0).map(item => ({ id: item.id, label: item.name, description: item.description }));
+                if (!continuation) choices.push({ id: 'chat', label: 'Continue without workflow', description: 'Discuss this request without a step-by-step process.' });
                 if (!choices.some(item => item.id === args.id)) throw new SafeToolError('Recommend one of the available workflows or chat.');
                 choices.sort((a, b) => Number(b.id === args.id) - Number(a.id === args.id));
                 return { kind: 'workflow_selection', recommendedId: args.id, question: { question: args.reason.trim(), options: choices } };

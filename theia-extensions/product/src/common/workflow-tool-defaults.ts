@@ -1,21 +1,22 @@
+export const McpWorkflowTools: readonly string[] = ['builtin.mcp#list', 'builtin.mcp#tools', 'builtin.mcp#call'];
+export const ContextReadTools: readonly string[] = ['builtin.context#index', 'builtin.context#get'];
+
 /** Initial selections for the Development template, not an inherited restriction. */
 const developmentTools: Record<string, string[]> = {
     "understand": [
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.git#status"
     ],
     "study": [
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.git#status",
         "builtin.git#diff",
         "builtin.changesets#list",
@@ -26,9 +27,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.changesets#list",
         "builtin.changesets#read",
         "builtin.changesets#write"
@@ -36,6 +36,7 @@ const developmentTools: Record<string, string[]> = {
     "prepare-git": [
         "builtin.repositories#list",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.git#status",
         "builtin.git#command",
         "builtin.git#prepare_branch",
@@ -46,13 +47,13 @@ const developmentTools: Record<string, string[]> = {
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.git#status",
         "builtin.git#diff",
         "builtin.files#edit",
         "builtin.files#replace",
+        "builtin.files#replace_range",
         "builtin.changesets#read",
         "builtin.changesets#notes"
     ],
@@ -60,9 +61,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.git#status",
         "builtin.git#diff",
         "builtin.changesets#list",
@@ -78,9 +78,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
+        "builtin.files#find",
         "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
         "builtin.git#status",
         "builtin.git#diff",
         "builtin.git#command",
@@ -88,19 +87,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.tools#get",
         "builtin.tools#propose",
         "builtin.tools#implementations",
-        "builtin.executions#get",
-        "builtin.executions#cancel",
-        "builtin.changesets#read",
-        "builtin.changesets#notes"
-    ],
-    "memory": [
-        "builtin.repositories#list",
-        "builtin.repositories#browse",
-        "builtin.files#search",
-        "builtin.files#read",
-        "builtin.context#index",
-        "builtin.context#get",
-        "builtin.context#update",
+        "builtin.tools#get_execution",
+        "builtin.tools#cancel_execution",
         "builtin.changesets#read",
         "builtin.changesets#notes"
     ],
@@ -121,4 +109,4 @@ const developmentTools: Record<string, string[]> = {
         "builtin.changesets#read"
     ]
 };
-export function initialStepTools(workflowId: string, stepId: string): string[] { return workflowId === 'development' ? [...developmentTools[stepId] || []] : []; }
+export function initialStepTools(workflowId: string, stepId: string): string[] { return workflowId === 'development' && developmentTools[stepId] ? [...ContextReadTools, ...McpWorkflowTools, ...developmentTools[stepId]] : []; }

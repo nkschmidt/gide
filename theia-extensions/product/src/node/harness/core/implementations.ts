@@ -5,6 +5,8 @@ export interface ToolImplementation {
     readonly id: string;
     validate(configuration: unknown): Record<string, unknown>;
     validateProject(tool: ProjectTool, context: ToolContext): Promise<void>;
+    importInstallationConsent?(previous: ProjectTool, next: ProjectTool, context: ToolContext): Promise<void>;
+    approveInstallation?(tool: ProjectTool, context: ToolContext): Promise<void>;
     access(configuration: Record<string, unknown>): ToolAccess;
     choices(): ImplementationChoice[];
     registration(saved: SavedTool): ToolRegistration;

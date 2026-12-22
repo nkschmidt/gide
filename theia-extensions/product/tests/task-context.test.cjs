@@ -1,3 +1,4 @@
+const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'); const os = require('node:os'); const path = require('node:path');
@@ -12,7 +13,7 @@ const budget = { windowTokens: 12000, reserveTokens: 2000, triggerRatio: .7, tar
 const summary = sources => ({ goal: { text: 'Implement the requested change; preserve the user constraints.', refs: [sources[0].id] }, requirements: [], decisions: [], progress: [], verification: [], openQuestions: [], nextSteps: [] });
 async function fixture(t) {
  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-task-context-')); const file = path.join(root, 'tasks.sqlite'); const store = new SqliteStore(file);
- const task = { id: crypto.randomUUID(), projectPath: root, title: 'Context test', state: 'idle', draft: '', createdAt: 1, updatedAt: 1 }; store.putTask(task);
+ const task = { providerId: 'fixture', id: crypto.randomUUID(), projectPath: root, title: 'Context test', state: 'idle', draft: '', createdAt: 1, updatedAt: 1 }; store.putTask(task);
  t.after(async () => { try { store.close(); } catch {} await fs.rm(root, { recursive: true, force: true }); });
  const message = (id, role, text, more = {}) => { const item = { id, taskId: task.id, role, text, createdAt: Date.now(), ...more }; store.putMessage(item); return item; };
  return { root, file, store, task, message };
@@ -30,12 +31,12 @@ test('full tool results are stored once, shared by action and message, and recov
  const other = { ...f.task, id: 'other' }; f.store.putTask(other); assert.throws(() => f.store.result(other.id, record.resultRef), /not found/);
 });
 
-test('database update normalizes existing results without changing message order or losing text', async t => {
- const f = await fixture(t); f.message('u', 'user', 'Original request.');
- const old = { id: 'old-result', taskId: f.task.id, role: 'tool', callId: 'old-call', text: 'Original full result. '.repeat(1000), createdAt: 2 };
- f.store.db.prepare('INSERT INTO messages VALUES(?,?,?)').run(old.id, old.taskId, JSON.stringify(old)); f.store.db.exec('PRAGMA user_version=5');
- const reopened = new SqliteStore(f.file); assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,6);
- const records = reopened.messageRecords(f.task.id); assert.deepEqual(records.map(message => message.id), ['u','old-result']); assert.ok(records[1].resultRef); assert.equal(records[1].text,''); assert.equal(reopened.messages(f.task.id)[1].text,old.text); reopened.close();
+test('reads reject inline tool results instead of converting stored records', async t => {
+ const f = await fixture(t);
+ const unsupported = { id: 'inline-result', taskId: f.task.id, role: 'tool', callId: 'inline-call', text: 'Inline result', createdAt: 2 };
+ f.store.db.prepare('INSERT INTO messages VALUES(?,?,?)').run(unsupported.id, unsupported.taskId, JSON.stringify(unsupported));
+ assert.throws(() => f.store.messageRecords(f.task.id), /Unsupported task message format/);
+ assert.equal(JSON.parse(f.store.db.prepare('SELECT body FROM messages WHERE id=?').get(unsupported.id).body).text, 'Inline result');
 });
 
 test('checkpoints preserve full history, pin the original request, survive recovery, and do not rerun tools', async t => {
@@ -132,8 +133,8 @@ test('memory tools provide paged exact data, search, and neighborhoods inside th
 
 test('summary adapter has only one non-executable output tool, and budget counts multilingual text with BPE', async () => {
  const sources = [{ id: 'm', role: 'user', text: 'Добавить поиск по товарам.' }]; let received;
- const summarizer = new ModelTaskSummarizer({ id: 'fixture', respond: async (...args) => { received = args; return { outcome: 'actions', text: '', calls: [{ id: 'c', tool: 'submit_task_summary', args: summary(sources) }] }; } });
- assert.deepEqual(await summarizer.summarize(undefined, sources, new AbortController().signal), summary(sources)); assert.deepEqual(received[1].map(tool => tool.name), ['submit_task_summary']); assert.equal(received[4].allowMessage, false);
+ const summarizer = new ModelTaskSummarizer(new ModelProviderRegistry([{ id: 'fixture', respond: async (...args) => { received = args; return { outcome: 'actions', text: '', calls: [{ id: 'c', tool: 'submit_task_summary', args: summary(sources) }] }; } }]));
+ assert.deepEqual(await summarizer.summarize(undefined, sources, new AbortController().signal, { providerId: 'fixture' }), summary(sources)); assert.deepEqual(received[1].map(tool => tool.name), ['submit_task_summary']); assert.equal(received[4].allowMessage, false);
  const bpe = new BpeTokenCounter(); assert.ok(bpe.count('Добавить поиск по товарам.') > 0); assert.ok(bpe.count('<|endoftext|>') > 0);
 });
 
@@ -143,11 +144,19 @@ test('runtime reports memory preparation failures explicitly and retry does not 
  const memory = new TaskContextManager(f.store, { summarize: async (_previous, sources) => { if (fail) throw new Error('summary failure'); return summary(sources); } }, counter, { ...budget, windowTokens: 20000, batchTokens: 9000 });
  f.store.putRun({ id: 'completed-run', taskId: f.task.id, state: 'completed', kind: 'model', steps: 1, createdAt: 1, updatedAt: 1 });
  f.store.putAction({ id: 'completed-action', taskId: f.task.id, runId: 'completed-run', callId: 'completed-call', tool: 'mutation', args: {}, state: 'succeeded', reason: '', result: 'Performed once.', createdAt: 1, updatedAt: 1 });
- const runtime = new TaskRuntime(f.store, { id: 'fixture', respond: async () => { modelCalls++; return { outcome: 'message', text: 'Continued using task memory.', calls: [] }; } }, new ToolRegistry(), new DefaultPolicy(), new OutputSizeLimit(), undefined, undefined, memory);
+ const runtime = new TaskRuntime(f.store, new ModelProviderRegistry([{ id: 'fixture', respond: async () => { modelCalls++; return { outcome: 'message', text: 'Continued using task memory.', calls: [] }; } }]), new ToolRegistry(), new DefaultPolicy(), new OutputSizeLimit(), undefined, undefined, memory);
  t.after(() => runtime.shutdown());
  const until = async predicate => { for (let n = 0; n < 300; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); } assert.fail('Runtime did not settle.'); };
  runtime.send(f.task.id, 'Retry verification after starting the environment.', 'retry'); await until(() => f.store.task(f.task.id).state === 'failed');
  assert.match(f.store.runs(f.task.id).at(-1).error, /Could not prepare task memory/); assert.equal(modelCalls, 0); assert.equal(f.store.action('completed-action').state, 'succeeded');
  fail = false; runtime.resume(f.task.id); await until(() => f.store.task(f.task.id).state === 'completed'); assert.equal(modelCalls, 1);
  assert.equal(f.store.runs(f.task.id).flatMap(run => f.store.actions(run.id)).length, 1); assert.ok(f.store.checkpoint(f.task.id).version >= 1);
+});
+
+test('provider errors during summarization preserve recovery diagnostics and the current checkpoint', async t => {
+ const f = await fixture(t); history(f); const { ModelConnectionError, modelProblem } = require('../lib/common/model-connection');
+ const failure = new ModelConnectionError(modelProblem('claude-cli', 'authentication'));
+ const manager = new TaskContextManager(f.store, { summarize: async () => { throw failure; } }, counter, budget);
+ await assert.rejects(manager.prepare(f.task, [], '', new AbortController().signal), error => error === failure);
+ assert.equal(f.store.checkpoint(f.task.id), undefined); assert.equal(f.store.messageRecords(f.task.id).length, 70);
 });

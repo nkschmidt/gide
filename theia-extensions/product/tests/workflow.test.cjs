@@ -4,13 +4,15 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { WorkflowRepository } = require('../lib/node/harness/workflows/workflow-repository');
+const { BuiltinWorkflowTemplates } = require('../lib/node/harness/workflows/workflow-templates');
+const { CodeReviewWorkflow } = require('../lib/node/harness/workflows/code-review-workflow');
 const { DevelopmentWorkflow } = require('../lib/node/harness/workflows/default-workflow');
 const { workflowIssues, editableStep, canMoveWorkflowStep } = require('../lib/common/workflow-service');
 const { registerWorkflowTools } = require('../lib/node/harness/workflows/workflow-tools');
 const { ToolRegistry } = require('../lib/node/harness/core/contracts');
 const { DefaultPolicy } = require('../lib/node/harness/modules/file-tools');
 const copy = value => structuredClone(value);
-async function fixture(t) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-workflow-')); t.after(() => fs.rm(root, { recursive: true, force: true })); return root; }
+async function fixture(t, templates = new BuiltinWorkflowTemplates()) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-workflow-')); t.after(() => fs.rm(root, { recursive: true, force: true })); await new WorkflowRepository(templates).initialize(root); return root; }
 const draft = view => ({ expectedRevision: view.revision, steps: view.steps.map(editableStep) });
 const custom = () => ({ id: 'project-api-review', title: 'Review API compatibility', instructions: 'Compare the public API with existing clients and record any compatibility changes.', definitionOfReady: [], definitionOfDone: ['Compatibility risks are documented.'], tools: [], approval: true, enabled: true });
 
@@ -26,7 +28,7 @@ test('Ready and Done criteria validate count and individual fields before saving
 
 test('catalog creates empty and copied workflows, persists their steps independently, and reopens them by ID', async t => {
     const root = await fixture(t); const repository = new WorkflowRepository();
-    assert.deepEqual((await repository.list(root)).map(item => item.id), ['development']);
+    assert.deepEqual((await repository.list(root)).map(item => item.id), ['development', 'code-review']);
     const empty = await repository.create(root, { name: 'Исследование проекта', description: 'Архитектура и паттерны' });
     assert.deepEqual(empty.steps, []);
     await repository.save(root, { id: empty.id, expectedRevision: empty.revision, steps: [custom()] });
@@ -38,7 +40,7 @@ test('catalog creates empty and copied workflows, persists their steps independe
     assert.deepEqual((await reopened.get(root, copied.id)).steps, []);
     assert.equal((await reopened.get(root)).steps.length, DevelopmentWorkflow.steps.length);
     assert.equal((await reopened.list(root)).find(item => item.id === empty.id).stepCount, 1);
-    const otherProject = await fixture(t); assert.equal((await reopened.list(otherProject)).length, 1);
+    const otherProject = await fixture(t); assert.equal((await reopened.list(otherProject)).length, 2);
 });
 
 test('workflow creation rejects duplicate names, missing sources and path escapes without making files', async t => {
@@ -49,7 +51,7 @@ test('workflow creation rejects duplicate names, missing sources and path escape
     await assert.rejects(() => repository.create(root, { name: 'Missing source', description: '', sourceId: 'missing' }), /not found/);
     await assert.rejects(() => repository.get(root, '../development'), /Invalid workflow ID/);
     await assert.rejects(() => repository.create(root, { name: 'Bad source', description: '', sourceId: '../development' }), /Invalid workflow ID/);
-    assert.equal((await repository.list(root)).length, 2);
+    assert.equal((await repository.list(root)).length, 3);
 });
 
 
@@ -63,9 +65,9 @@ test('each project receives an independent full template copy and later template
     const changes = draft(view); changes.steps[1].instructions += ' Check API compatibility.'; changes.steps.splice(3, 0, custom());
     view = await repository.save(root, changes);
     const next = copy(DevelopmentWorkflow); next.version = '2.0.0'; next.steps[1].instructions = 'Changed template instructions.';
-    const updated = new WorkflowRepository(next); const reloaded = await updated.get(root);
+    const updated = new WorkflowRepository(new BuiltinWorkflowTemplates([next, CodeReviewWorkflow])); const reloaded = await updated.get(root);
     assert.equal(reloaded.steps.length, DevelopmentWorkflow.steps.length + 1); assert.match(reloaded.steps[1].instructions, /Check API compatibility/);
-    const other = await fixture(t); const otherView = await updated.get(other);
+    const other = await fixture(t, new BuiltinWorkflowTemplates([next, CodeReviewWorkflow])); const otherView = await updated.get(other);
     assert.equal(otherView.steps[1].instructions, 'Changed template instructions.');
     assert.ok(!DevelopmentWorkflow.steps[1].instructions.includes('Check API compatibility.'));
 });
@@ -74,10 +76,10 @@ test('every copied step can be moved, disabled, changed or deleted, including th
     const root = await fixture(t); const repository = new WorkflowRepository(); const view = await repository.get(root);
     assert.equal(canMoveWorkflowStep(view.steps, 1, 1), true);
     assert.equal(canMoveWorkflowStep(view.steps, 0, -1), false);
-    const changes = draft(view); const [memory] = changes.steps.splice(changes.steps.findIndex(step => step.id === 'memory'), 1); memory.definitionOfDone = ['Document the result.']; memory.enabled = false; changes.steps.unshift(memory);
+    const changes = draft(view); const [moved] = changes.steps.splice(changes.steps.findIndex(step => step.id === 'complete'), 1); moved.definitionOfDone = ['Document the result.']; moved.enabled = false; changes.steps.unshift(moved);
     changes.steps = changes.steps.filter(step => step.id !== 'verify');
     const saved = await repository.save(root, changes);
-    assert.equal(saved.steps[0].id, 'memory'); assert.equal(saved.steps[0].enabled, false); assert.deepEqual(saved.steps[0].definitionOfDone, ['Document the result.']);
+    assert.equal(saved.steps[0].id, 'complete'); assert.equal(saved.steps[0].enabled, false); assert.deepEqual(saved.steps[0].definitionOfDone, ['Document the result.']);
     assert.ok(!saved.steps.some(step => step.id === 'verify'));
     const empty = await repository.save(root, { expectedRevision: saved.revision, steps: [] });
     assert.deepEqual(empty.steps, []); assert.deepEqual((await repository.get(root)).steps, []);
@@ -113,7 +115,7 @@ test('completion actions persist, validate target workflows and initialize edita
     const root = await fixture(t);
     const repository = new WorkflowRepository();
     await repository.initialize(root);
-    assert.equal((await repository.get(root, 'code-review')).steps.length, 3);
+    assert.equal((await repository.get(root, 'code-review')).steps.length, 4);
     const development = await repository.get(root);
     assert.deepEqual(development.nextWorkflows, ['code-review']);
     const saved = await repository.save(root, { ...draft(development), nextWorkflows: [] });
@@ -131,4 +133,26 @@ test('completion actions persist, validate target workflows and initialize edita
 test('result dependencies, configured rework and review safeguards persist in independent workflow copies',async t=>{
  const root=await fixture(t);const repository=new WorkflowRepository();const view=await repository.get(root);const next=draft(view);const review=next.steps.find(step=>step.id==='review-implementation');assert.ok(review);assert.equal(review.approval,true);assert.deepEqual(review.dependsOn,['implement']);assert.deepEqual(review.reviewEvidence,['repository-source']);
  review.reworkTargets=['implement'];await repository.save(root,next);const loaded=await repository.get(root);assert.deepEqual(loaded.steps.find(step=>step.id===review.id).reworkTargets,['implement']);const copied=await repository.create(root,{name:'Alternative process',description:'Independent graph.',sourceId:view.id});assert.deepEqual(copied.steps.find(step=>step.id===review.id).reviewEvidence,['repository-source']);
+});
+
+test('IDE templates are cloned only by explicit project initialization; reads never restore missing workflows', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gide-workflow-explicit-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const repository = new WorkflowRepository();
+    await assert.rejects(() => repository.get(root), /not found/);
+    await assert.rejects(() => fs.access(path.join(root, 'workflows')));
+    const catalog = new BuiltinWorkflowTemplates();
+    const copy = catalog.list(); copy[0].steps[0].title = 'Mutated external copy';
+    assert.notEqual(catalog.list()[0].steps[0].title, 'Mutated external copy');
+    await repository.initialize(root);
+    assert.deepEqual(new Set((await repository.list(root)).map(item => item.id)), new Set(['development', 'code-review']));
+    const review = await repository.get(root, 'code-review');
+    const edited = structuredClone(review.steps); edited[0].instructions = 'Project-specific review scope.';
+    await repository.save(root, { id: review.id, expectedRevision: review.revision, steps: edited });
+    await repository.initialize(root);
+    assert.equal((await repository.get(root, 'code-review')).steps[0].instructions, 'Project-specific review scope.');
+    await fs.unlink(path.join(root, 'workflows/development.json'));
+    await assert.rejects(() => repository.get(root), /not found/);
+    assert.deepEqual((await repository.list(root)).map(item => item.id), ['code-review']);
+    await assert.rejects(() => fs.access(path.join(root, 'workflows/development.json')));
 });
