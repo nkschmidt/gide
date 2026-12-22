@@ -38,12 +38,12 @@
   "scripts": {
     "clean": "lerna run clean && rimraf node_modules",
     "build": "yarn build:extensions && yarn build:applications",
-    "build:dev": "yarn build:extensions && yarn build:applications:dev",
-    "build:applications": "lerna run --scope=\"theia-ide*app\" --ignore=\"theia-ide-next*\" build:prod --concurrency 1",
-    "build:applications:dev": "lerna run --scope=\"theia-ide*app\" --ignore=\"theia-ide-next*\" build --concurrency 1",
+    "build:dev": "yarn build",
+    "build:applications": "yarn --cwd applications/browser build && yarn --cwd applications/electron build",
+    "build:applications:dev": "yarn build:applications",
     "build:applications:next": "lerna run --scope=\"theia-ide-next*\" build:prod --concurrency 1",
     "build:applications:next:dev": "lerna run --scope=\"theia-ide-next*\" build --concurrency 1",
-    "build:extensions": "lerna run --scope=\"theia-ide*ext\" build",
+    "build:extensions": "yarn --cwd theia-extensions/product build",
     "build:local-theia": "node scripts/build-with-local-theia.js",
     "download:plugins": "theia download:plugins --rate-limit=15 --parallel=false && yarn permissions:writeable",
     "package:applications": "lerna run --scope=\"theia-ide*app\" --ignore=\"theia-ide-next*\" package --concurrency 1",
@@ -81,8 +81,9 @@
     "vscode.microsoft-authentication"
   ],
   "workspaces": [
-    "applications/*",
-    "theia-extensions/*"
+    "applications/browser",
+    "applications/electron",
+    "theia-extensions/product"
   ],
   "resolutions": {
     "@types/puppeteer": "^5.4.7",

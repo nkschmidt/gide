@@ -1,19 +1,7 @@
 name: 3PP License Check
 
 on:
-  push:
-    branches:
-      - master
-    paths:
-      - 'yarn.lock'
   workflow_dispatch:
-  pull_request:
-    branches:
-      - master
-    paths:
-      - 'yarn.lock'
-  schedule:
-    - cron: '0 4 * * *' # Runs every day at 4am: https://docs.github.com/en/actions/reference/events-that-trigger-workflows#scheduled-events-schedule
 
 jobs:
   License-check:

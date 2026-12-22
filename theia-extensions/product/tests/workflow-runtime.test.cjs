@@ -23,7 +23,9 @@ async function until(check) { for (let i = 0; i < 300; i++) { if (check()) retur
 async function fixture(t, steps, respond, observers = []) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'governed-workflow-runtime-')); const project = path.join(root, 'project'); const repo = path.join(root, 'repo');
     await fs.mkdir(path.join(project, 'repositories'), { recursive: true }); await fs.mkdir(repo);
-    execFileSync('git', ['init', '-q', '-b', 'main', repo]); await fs.writeFile(path.join(repo, 'app.ts'), 'export const value = 1;\n');
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Fixture']);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'fixture@example.invalid']); await fs.writeFile(path.join(repo, 'app.ts'), 'export const value = 1;\n');
     execFileSync('git', ['-C', repo, 'add', 'app.ts']); execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Initial']);
     await fs.symlink(repo, path.join(project, 'repositories', 'back'));
     await fs.writeFile(path.join(project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedRepositories: [{ id: 'back', path: repo }] }));
