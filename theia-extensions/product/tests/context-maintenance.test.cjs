@@ -19,6 +19,40 @@ test('kernel tracks source independently of workflow steps, protects shared memo
 
 test('custom workflow with no memory step cannot complete changed work; pending maintenance supplies its methods',async t=>{const f=await fixture(t);const task=f.runtime.create(f.project),context={projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000),purpose:'chat'};await f.maintenance.observe(task,context);await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="changed";\n');await f.maintenance.observe(task,context);const step={id:'finish',title:'Finish',instructions:'Complete work.',definitionOfReady:[],definitionOfDone:[],tools:[],approval:false,enabled:true};const engine=workflowEngine(f.store,{get:async()=>({id:'custom',name:'Custom',revision:1,steps:[step]})},f.registry);const current=f.store.task(task.id);current.workflow=engine.snapshot({id:'custom',name:'Custom',revision:1,steps:[step]},'active');f.store.putTask(current);await f.registry.refreshProject(f.project);const scope=new WorkflowToolScope(f.registry);scope.assert('context',current,context,'get');scope.assert('context',current,context,'update');scope.assert('context',current,context,'reconcile');engine.ready({criteria:[]},context);await assert.rejects(()=>engine.report({status:'completed',summary:'Finished.',criteria:[],artifacts:[]},context),/maintenance is pending/);assert.notEqual(f.store.task(task.id).workflow.phase,'completed');});
 
-test('unchanged memory requires a deliberate evidence-backed receipt and source changes invalidate it',async t=>{const f=await fixture(t);const task=f.runtime.create(f.project),ctx={projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000),purpose:'chat'};await f.maintenance.observe(task,ctx);await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="repository"; // spelling\n');await f.maintenance.observe(task,ctx);await assert.rejects(()=>f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Only spelling changed without architectural impact.',references:['invented']},ctx),/References/);const now=Date.now(),run={id:crypto.randomUUID(),taskId:task.id,state:'completed',kind:'model',steps:1,createdAt:now,updatedAt:now};f.store.putRun(run);const readArgs={paths:[source]};const reader=new ReadFilesExecutor();const prepared=await reader.prepare(readArgs,ctx);const result=await reader.execute(readArgs,prepared,ctx);const action={prepared,id:crypto.randomUUID(),taskId:task.id,runId:run.id,callId:'source',tool:'files_read',args:{paths:[source]},reason:'Read current source.',state:'succeeded',readFiles:[{path:source,status:'read'}],result,createdAt:now,updatedAt:now};f.store.putAction(action);await f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Only a comment changed; the repository persistence contract is unchanged.',references:[action.id]},ctx);f.registry.lifecycle.assertSettled(f.store.task(task.id));await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="new-service";\n');await f.maintenance.observe(f.store.task(task.id),ctx);assert.throws(()=>f.registry.lifecycle.assertSettled(f.store.task(task.id)),/pending/);});
+test('unchanged memory requires a deliberate evidence-backed receipt and source changes invalidate it',async t=>{const f=await fixture(t);const task=f.runtime.create(f.project),ctx={projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000),purpose:'chat'};await f.maintenance.observe(task,ctx);await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="repository"; // spelling\n');await f.maintenance.observe(task,ctx);await assert.rejects(()=>f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Only spelling changed without architectural impact.',references:['invented']},ctx),/References/);const now=Date.now(),run={id:crypto.randomUUID(),taskId:task.id,state:'completed',kind:'model',steps:1,createdAt:now,updatedAt:now};f.store.putRun(run);const readArgs={paths:[source]};const reader=new ReadFilesExecutor();const prepared=await reader.prepare(readArgs,ctx);const result=await reader.execute(readArgs,prepared,ctx);const action={prepared,id:crypto.randomUUID(),taskId:task.id,runId:run.id,callId:'source',tool:'files_read',args:{paths:[source]},reason:'Read current source.',state:'succeeded',result,createdAt:now,updatedAt:now};f.store.putAction(action);await f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Only a comment changed; the repository persistence contract is unchanged.',references:[action.id]},ctx);f.registry.lifecycle.assertSettled(f.store.task(task.id));await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="new-service";\n');await f.maintenance.observe(f.store.task(task.id),ctx);assert.throws(()=>f.registry.lifecycle.assertSettled(f.store.task(task.id)),/pending/);});
 
 test('source-only observation supports an unborn repository branch without requiring a first commit',async t=>{const f=await fixture(t);f.git(['switch','--orphan','bootstrap']);const task=f.runtime.create(f.project);const result=await f.sources.capture(task,{projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000)});assert.equal(result.back.branch,'bootstrap');assert.equal(result.back.canonical,false);assert.equal(typeof result.back.fingerprint,'string');});
+
+test('real family batch reads reconcile unchanged context using saved execution evidence, without UI-only fields', async t => {
+    let f, task, turn = 0;
+    f = await fixture(t, async () => {
+        if (++turn === 1) return { text: '', calls: [{ id: crypto.randomUUID(), tool: 'fixture_comment', args: {} }] };
+        if (turn === 2) return { text: '', calls: [{ id: crypto.randomUUID(), tool: 'files', args: { call: { method: 'read', arguments: { paths: [source] } } } }] };
+        if (turn === 3) return call('get', { repository: 'back', topics: ['architecture'] });
+        if (turn === 4) {
+            const actions = f.store.runs(task.id).flatMap(run => f.store.actions(run.id));
+            const read = actions.find(action => action.handlerTool === 'files_read');
+            const get = actions.find(action => action.handlerTool === 'context_get');
+            assert.equal(read.readFiles, undefined);
+            assert.equal(read.presentation.readFiles[0].path, source);
+            assert.equal(read.args.repository, undefined);
+            assert.match(f.maintenance.instructions(f.store.task(task.id)), new RegExp(read.id));
+            assert.ok(f.maintenance.instructions(f.store.task(task.id)).includes(source));
+            await assert.rejects(() => f.maintenance.reconcile({repository:'other',decision:'unchanged',reason:'The source belongs to a different registered repository.',references:[read.id]}, {projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000)}), /not connected/);
+            return call('reconcile', { repository: 'back', decision: 'unchanged', reason: 'Only a source comment changed; the documented persistence architecture remains current.', references: [get.id, read.id] });
+        }
+        return { text: 'Comment updated; architecture context checked.', calls: [] };
+    });
+    f.registry.register({
+        definition: { name: 'fixture_comment', description: 'Add a source comment.', parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } },
+        access: scopeAccess({ edit: 'allow' }, () => 'edit', ['write']), prepare: async () => ({}),
+        execute: async () => { await fs.appendFile(path.join(f.repo, 'app.ts'), '// Clarify persistence.\n'); return 'Comment added.'; }
+    });
+    task = f.runtime.create(f.project);
+    f.runtime.send(task.id, 'Clarify the persistence comment.', 'comment');
+    await until(() => f.store.task(task.id).state === 'completed');
+    const action = f.store.runs(task.id).flatMap(run => f.store.actions(run.id)).find(action => action.handlerTool === 'context_reconcile');
+    assert.equal(action.state, 'succeeded');
+    assert.equal(f.store.task(task.id).maintenance['project-context'].receipts.back.decision, 'unchanged');
+    assert.equal((await f.memory.index(f.project, AbortSignal.timeout(10000))).repositories[0].context.generation, f.saved.generation);
+});

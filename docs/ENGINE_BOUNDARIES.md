@@ -66,3 +66,10 @@ overriding the adapter's Git controls. Local Git reads do not load host credenti
 settings. Authentication does not grant tool permission: network and publication
 policies still apply, and standard flags such as `pull --ff-only` do not require
 an additional unrecognized-flag approval.
+
+File-read evidence is derived from canonical saved results and matching prepared
+repository metadata. Context reconciliation, task overlays, research and project
+publication share that observation reader. UI `readFiles` and presentation
+projections never establish source verification or tool failure. The common
+file-read result contract is parsed independently of display summaries; actual
+file-read outcomes determine partial failure even when UI fields disagree.

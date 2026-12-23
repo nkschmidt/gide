@@ -1,4 +1,4 @@
-import { summarizeReads } from '../../../common/task-timeline';
+import { fileReadResults, fileReadSummaries } from '../../../common/file-read-result';
 import { ToolResultSemantics } from '../core/tool-results';
 import { ToolProgressReporter } from '../core/tool-progress';
 import { scopeAccess } from '../core/tool-access';
@@ -20,7 +20,10 @@ export { DefaultPolicy } from '../core/tool-access';
 export const within = (root: string, file: string) => { const path = relative(root, file); return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
 export const internalPath = (path: string): boolean => path.split(/[\\/]/).some(part => part === '.git');
 export class ReadFilesExecutor implements ToolExecutor {
-    readonly results:ToolResultSemantics={project:action=>({omitResult:true,readFiles:summarizeReads(action)}),failed:action=>summarizeReads(action).some(file=>file.status==='failed')};
+    readonly results: ToolResultSemantics = {
+        project: action => ({ omitResult: true, readFiles: fileReadSummaries(action) }),
+        failed: action => { const files = fileReadResults(action.result); return !files?.length || files.some(file => !!file.error); }
+    };
     readonly concurrency = 'parallel-read' as const;
     readonly progress: ToolProgressReporter = { observe: (_args, _prepared, result) => {
         const files = (JSON.parse(result).files as { path: string; content?: string; digest?: string; error?: string }[]).filter(file => !file.error && typeof file.content === 'string').sort((a,b) => a.path.localeCompare(b.path));

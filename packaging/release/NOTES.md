@@ -1,4 +1,7 @@
-## GIDE 0.4.2 — Git authentication and reliable task summaries
+## GIDE 0.4.3 — reliable context evidence and Git authentication
+
+- **Correct batch-read evidence:** context reconciliation recognizes successful repository reads from their saved results and verified preparation metadata. A compact chat projection cannot hide valid source evidence. Maintenance guidance lists valid read references and their repository paths.
+- **Shared read-result contract:** evidence collection, architecture research, task context and project publication use the same observation reader. File-read failure checks use actual per-file outcomes independently of display fields. Regression tests cover real family calls, invalid evidence, renamed tools, current-source verification and contradictory display metadata.
 
 - **Host Git authentication:** network commands and branch publication share an authentication adapter using the computer's configured Git credential helpers and SSH agent. Repository-defined helpers cannot replace the trusted host configuration; credentials stay out of action reviews.
 - **Accurate Git approvals:** standard fetch/pull flags, including `--ff-only`, no longer require a separate unrecognized-flag approval. Existing network and publication policies remain in force.
@@ -9,11 +12,11 @@
 - **Clear diagnostics:** invalid references, oversized prose and malformed sections are reported separately with field paths. Diagnostic events exclude rejected prose and reference values.
 - **Existing work continues:** the fix was verified against the previously failing repository analysis, which saved its next checkpoint and continued in the same task. The core repair path is provider-independent and covered by regression tests.
 
-This release includes the summary fixes from the cancelled, unpublished 0.4.1 release.
+This release includes the summary and Git fixes prepared for the unpublished 0.4.1 and 0.4.2 releases.
 
 ### Upgrading from 0.4.0
 
-**No database reset or migration is required.** Install 0.4.2 over 0.4.0 and keep your existing application data, chats, project context and schedules. Stop the previous IDE instance before replacing the application. Reopen the project and use Continue or resume its analysis if a task is stopped; do not delete the task database for this patch.
+**No database reset or migration is required.** Install 0.4.3 over 0.4.0 and keep your existing application data, chats, project context and schedules. Stop the previous IDE instance before replacing the application. Reopen the project and use Continue or resume its analysis if a task is stopped; do not delete the task database for this patch.
 
 ### Upgrading from 0.3.0
 

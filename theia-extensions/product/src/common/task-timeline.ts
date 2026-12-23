@@ -1,3 +1,4 @@
+import { fileReadSummaries } from './file-read-result';
 import { toolOperation } from './task-service';
 import { Action, Message, ReadFileSummary } from './task-service';
 import { InteractionRequest } from './interaction';
@@ -7,14 +8,7 @@ export function readPaths(action: Action): string[] {
 }
 export function summarizeReads(action: Action): ReadFileSummary[] {
     if (action.readFiles) return action.readFiles;
-    const status = action.state === 'succeeded' ? 'read' : action.state === 'running' ? 'reading' : action.state === 'failed' || action.state === 'interrupted' ? 'failed' : action.state === 'denied' ? 'denied' : action.state === 'cancelled' ? 'cancelled' : 'pending';
-    try {
-        if (action.result) {
-            const result = JSON.parse(action.result) as { files?: { path: string; error?: string }[] };
-            if (Array.isArray(result.files)) return result.files.map(file => ({ path: file.path, status: file.error ? 'failed' : 'read', error: file.error }));
-        }
-    } catch { /* Failed reads may carry a plain diagnostic. */ }
-    return readPaths(action).map(path => ({ path, status, error: action.error }));
+    return fileReadSummaries(action);
 }
 export type TaskTimelineEntry = { kind: 'message'; message: Message } | { kind: 'action'; action: Action } | { kind: 'reads'; id: string; actions: Action[] } | { kind: 'interaction'; request: InteractionRequest };
 export function buildTaskTimeline(messages: Message[], actions: Action[], interactions: InteractionRequest[] = []): TaskTimelineEntry[] {
