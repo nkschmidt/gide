@@ -83,30 +83,15 @@ export async function githubRequest(remote: GitRemote, target: PublicationTarget
 }
 
 export async function pushTaskBranch(remote: GitRemote, target: PublicationTarget, title: string, description: string, context: ToolContext): Promise<string | undefined> {
-    const controls = ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'credential.interactive=false',
+    const controls = ['-c', 'http.followRedirects=false', '-c', 'credential.interactive=false',
         '-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'push.followTags=false', '-c', 'push.recurseSubmodules=no'];
-    if (remote.transport.startsWith('https:')) {
-        const configured = await git(target.root, ['config', '--global', '--get-urlmatch', 'credential.helper', remote.transport], context,
-            { environment: { GIT_CONFIG_GLOBAL: undefined }, timeout: 10000 }).catch(() => '');
-        const helpers = configured.split(/\r?\n/).map(line => line.trim());
-        for (const helper of helpers) {
-            if (['manager', 'manager-core', 'osxkeychain', 'wincred', 'libsecret', 'cache', 'store'].includes(helper)) controls.push('-c', `credential.helper=${helper}`);
-        }
-        if (remote.provider === 'github' && helpers.some(helper => /^!.*[\/\\]gh(?:\.exe)?["']? auth git-credential$/i.test(helper) || helper === '!gh auth git-credential')) {
-            const gh = await nativeExecutable('gh').catch(() => undefined);
-            if (gh && !/[\r\n]/.test(gh.path)) {
-                const path = "'" + gh.path.replace(/'/g, "'\\''") + "'";
-                controls.push('-c', `credential.helper=!${path} auth git-credential`);
-            }
-        }
-    }
     const options = remote.provider === 'gitlab' ? [
         '-o', 'merge_request.create', '-o', `merge_request.target=${target.base}`, '-o', `merge_request.title=${title}`,
         '-o', `merge_request.description=${description.replace(/\r\n|\r|\n/g, '\\n')}`
     ] : [];
     const environment = { GIT_ALLOW_PROTOCOL: 'https:ssh', GIT_ASKPASS: 'false', SSH_ASKPASS: 'false', GCM_INTERACTIVE: 'never' };
     const output = await git(target.root, [...controls, 'push', ...options, '--', remote.transport,
-        `${target.head}:refs/heads/${target.branch}`], context, { environment, timeout: 120000, includeStderr: true }).catch(() => {
+        `${target.head}:refs/heads/${target.branch}`], context, { environment, timeout: 120000, includeStderr: true, authentication: true }).catch(() => {
         context.signal.throwIfAborted();
         throw new SafeToolError('Git could not confirm the push. Check the configured SSH key or HTTPS credential helper and remote branch permissions.');
     });

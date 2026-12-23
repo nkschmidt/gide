@@ -1,3 +1,4 @@
+import { GitAuthenticationSource, hostGitAuthentication } from './git-authentication';
 import { createHash } from 'crypto';
 import { readFile, lstat, realpath } from 'fs/promises';
 import { resolve, isAbsolute, dirname } from 'path';
@@ -33,13 +34,13 @@ export function gitArguments(value: unknown): string[] {
 }
 export function gitCategory(args: string[]): string { return analyzeGitCommand(args).category; }
 export class GitCommand implements ToolExecutor {
-    constructor(private readonly workflow?: WorkflowEngine) { }
+    constructor(private readonly workflow?: WorkflowEngine,private readonly authentication:GitAuthenticationSource=hostGitAuthentication) { }
     readonly workflowOperations = ['repository-edit'] as const;
     readonly access: ToolAccess = commandFlagAccess({ categories: [
         { id: 'read', label: 'Read repository state', defaultDecision: 'allow' }, { id: 'local', label: 'Change local Git state / other commands', defaultDecision: 'ask' },
         { id: 'network', label: 'Fetch / pull / remote reads', defaultDecision: 'ask' }, { id: 'publish', label: 'Push changes', defaultDecision: 'ask' }, { id: 'destructive', label: 'Potential data loss / forced operations', defaultDecision: 'ask' }
     ], analyze: args => analyzeGitCommand(gitArguments(args.arguments)), classify: args => analyzeGitCommand(gitArguments(args.arguments)).category });
-    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/network/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Existing workflow branch/scope guards still apply; git_branch_create remains the scoped branch-preparation action. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
+    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/network/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. Network operations use this computer’s configured Git credential helpers and SSH agent; account access and tool approval are separate. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Existing workflow branch/scope guards still apply; git_branch_create remains the scoped branch-preparation action. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
     available(context: ToolContext): boolean { return context.purpose !== 'repository-analysis'; }
     private async inspect(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         if (Object.keys(args).sort().join(',') !== 'arguments,repository') throw new SafeToolError('Pass repository and arguments only.');
@@ -92,7 +93,8 @@ export class GitCommand implements ToolExecutor {
         const refs = readOnly ? '' : await git(root, ['show-ref'], context);
         const index = await readFile(resolve(root, '.git/index')).catch(() => Buffer.alloc(0));
         const executable = await nativeExecutable('git');
-        return { root, executable, arguments: argv, category, operation, branch: state.branch, head: state.head, clean: state.clean, fingerprint, metadata: hash(config + refs + hash(index)) };
+        const authenticationRevision=operation.effects.includes('network')?(await this.authentication.resolve(root,context.signal)).revision:undefined;
+        return { root, executable, authenticationRevision, arguments: argv, category, operation, branch: state.branch, head: state.head, clean: state.clean, fingerprint, metadata: hash(config + refs + hash(index)) };
     }
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         const target = await this.inspect(args, context);
@@ -103,11 +105,13 @@ export class GitCommand implements ToolExecutor {
             const target = await this.inspect(args, context);
             if (JSON.stringify(target) !== JSON.stringify(prepared.target)) throw new SafeToolError('Repository, source or Git state changed after review. Request this Git action again.');
             const root = String(target.root); const argv = target.arguments as string[];
-            const environment = { ...Object.fromEntries(['PATH', 'HOME', 'SystemRoot', 'WINDIR', 'TMPDIR', 'TMP', 'TEMP'].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'false', SSH_ASKPASS: 'false', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: 'false', GIT_SEQUENCE_EDITOR: 'false', GIT_ALLOW_PROTOCOL: 'https:ssh', GIT_ATTR_NOSYSTEM: '1', GIT_PROTOCOL_FROM_USER: '0', LC_ALL: 'C' };
-            const controls = ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'core.editor=false', '-c', 'sequence.editor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'credential.helper=', '-c', 'credential.interactive=false', '-c', 'core.sshCommand=ssh', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', '-c', 'rebase.instructionFormat=%s', '-c', 'log.showSignature=false', '-c', 'merge.verifySignatures=false'];
+            const connection=await this.authentication.resolve(root,context.signal,target.authenticationRevision?'host':'none');
+            if(target.authenticationRevision&&connection.revision!==target.authenticationRevision)throw new SafeToolError('Host Git authentication configuration changed after review. Request the operation again.');
+            const environment=connection.environment();
+            const controls = ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'core.editor=false', '-c', 'sequence.editor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'credential.interactive=false', '-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', '-c', 'rebase.instructionFormat=%s', '-c', 'log.showSignature=false', '-c', 'merge.verifySignatures=false'];
             const command = [...argv]; if (['diff', 'show', 'log'].includes(argv[0])) command.splice(1, 0, '--no-ext-diff', '--no-textconv');
-            const result = await runNative({ program: (target.executable as { path: string }).path, arguments: [...controls, ...command], cwd: root, environment, timeoutMs: 120000, outputLimit: 12000 }, context.signal);
-            return JSON.stringify({ repository: args.repository, arguments: argv, ...result });
+            const result = await runNative({ program: (target.executable as { path: string }).path, arguments: [...controls, ...command], cwd: root, environment, environmentMode:'explicit', execution:context.execution, timeoutMs: 120000, outputLimit: 12000 }, context.signal);
+            return JSON.stringify({ repository: args.repository, arguments: argv, ...result,output:connection.redact(result.output),...(result.state==='failed'&&/unable to get password|could not read (?:Username|Password)|authentication failed|permission denied \(publickey\)/i.test(result.output)?{connectionProblem:{kind:'authentication',instructions:'Sign in using this computer’s configured Git credential manager or SSH agent, then retry. Do not put passwords or tokens in chat.'}}:{}) });
         });
     }
 }

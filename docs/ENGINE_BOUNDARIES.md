@@ -53,3 +53,16 @@ The context manager independently validates structure, prose limits, source owne
 ## Verification
 
 `tests/engine-boundaries.test.cjs` checks dependency direction and exercises synthetic task kinds and tools whose names are unknown to the engine. Existing suites cover workflow rework and continuation, source evidence, repository boundaries, provider recovery, middleware, environments, approval invalidation, scheduled execution, persistence, batching and cancellation.
+
+Git authentication belongs to the host adapter. Network Git commands and branch
+publication share `GitAuthenticationSource`; the kernel does not select account
+providers or credential managers. The adapter imports authentication settings
+from explicit system and global Git scopes, resets repository credential helpers,
+and preserves the host SSH agent. It never imports unrelated host Git settings,
+disables certificate checks, or adds authentication values to action reviews.
+An opaque configuration revision binds reviewed network commands to the host
+configuration. Explicit native-process environments prevent project variables from
+overriding the adapter's Git controls. Local Git reads do not load host credential
+settings. Authentication does not grant tool permission: network and publication
+policies still apply, and standard flags such as `pull --ff-only` do not require
+an additional unrecognized-flag approval.

@@ -155,3 +155,16 @@ test('unknown Git flags are policy controlled even in read-only workflows; hard 
  await assert.rejects(()=>tool.prepare({repository:'back',arguments:['log','--no-walk','--output=report']},context),/feature branch/);
  assert.equal(f.git(['status','--porcelain']).trim(),'');
 });
+
+test('Git reviews contain no host authentication settings and reject a changed authentication source', async t => {
+    const f = await fixture(t);
+    let revision = 'first';
+    const authentication = { resolve: async () => ({ revision, environment: () => ({}), redact: text => text }) };
+    const tool = new GitCommand(undefined, authentication);
+    const args = { repository: 'back', arguments: ['ls-remote', 'origin', 'HEAD'] };
+    const prepared = await tool.prepare(args, f.context);
+    assert.equal(prepared.target.authenticationRevision, 'first');
+    assert.doesNotMatch(JSON.stringify(prepared), /credential\.helper|GIT_CONFIG_VALUE|password/);
+    revision = 'changed';
+    await assert.rejects(() => tool.execute(args, prepared, f.context), /changed after review/);
+});

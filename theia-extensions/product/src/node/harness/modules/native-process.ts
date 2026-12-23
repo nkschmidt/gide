@@ -11,14 +11,15 @@ export async function nativeExecutable(name: string): Promise<{ path: string; di
     for (const candidate of paths) { try { const path = await realpath(candidate); const stat = await lstat(path); if (!stat.isFile() || stat.size > 256 * 1024 * 1024 || /\.(cmd|bat)$/i.test(path)) continue; await access(path, constants.X_OK); return { path, digest: createHash('sha256').update(await readFile(path)).digest('hex') }; } catch { /* Next PATH candidate. */ } }
     throw new Error(`Native executable ${name} is unavailable.`);
 }
-export interface ProcessRequest { outputPurpose?: 'protocol' | 'result'; program: string; arguments: string[]; cwd: string; environment: NodeJS.ProcessEnv; timeoutMs: number; outputLimit: number; onOutput?(chunk: Buffer): void; onStdout?(chunk: Buffer): void; onStopping?(): void; input?: string; }
+export interface ProcessRequest { environmentMode?:'inherit'|'explicit'; execution?:Pick<import('../core/tool-executions').ExecutionHandle,'update'>; outputPurpose?: 'protocol' | 'result'; program: string; arguments: string[]; cwd: string; environment: NodeJS.ProcessEnv; timeoutMs: number; outputLimit: number; onOutput?(chunk: Buffer): void; onStdout?(chunk: Buffer): void; onStopping?(): void; input?: string; }
 export interface ProcessResult { exitCode: number | null; signal: string | null; state: 'passed' | 'failed' | 'cancelled' | 'timed_out'; output: string; truncated: boolean; }
 /** Host process adapter. Cwd is not an OS isolation boundary. */
 export function runNative(request: ProcessRequest, signal: AbortSignal): Promise<ProcessResult> {
     const scope = currentEnvironment();
-    if (scope) request = { ...request, environment: { ...request.environment, ...scope.variables } };
+    if (scope && request.environmentMode !== 'explicit') request = { ...request, environment: { ...request.environment, ...scope.variables } };
     signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
+    return new Promise((resolveResult, reject) => {
+        const resolve=(result:ProcessResult)=>{request.execution?.update({state:result.state,exitCode:result.exitCode,signal:result.signal});resolveResult(result);};
         const child = spawn(request.program, request.arguments, { cwd: request.cwd, env: request.environment, shell: false, detached: process.platform !== 'win32', windowsHide: true, stdio: [request.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
         // Input is data, never shell arguments. EPIPE is expected if a child exits early.
         child.stdin?.on('error', () => undefined); if (request.input !== undefined) child.stdin?.end(request.input);

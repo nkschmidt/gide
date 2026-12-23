@@ -1,3 +1,4 @@
+import { hostGitAuthentication } from './git-authentication';
 import { jsonProgress } from '../core/tool-progress';
 import { currentEnvironment } from '../../environments/execution-environment';
 import { fileState } from './repository-file-state';
@@ -14,7 +15,7 @@ import { SafeToolError, within } from './file-tools';
 import { resolveRepositoryTarget } from './repository-tools';
 import { hashText, repositoryFilePath } from './changesets';
 const exec = promisify(execFile);
-const environment = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' });
+const environment = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' });
 export async function gitRoot(repository: unknown, context: ToolContext): Promise<string> {
     const { root } = await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, context);
     const metadata = resolve(root, '.git'); const info = await lstat(metadata);
@@ -33,9 +34,12 @@ export async function gitRoot(repository: unknown, context: ToolContext): Promis
     const top = await git(root, ['rev-parse', '--show-toplevel'], context);
     if (await realpath(top.trim()) !== root) throw new SafeToolError('The registered folder must be the Git repository root.'); return root;
 }
-export async function git(root: string, args: string[], context: ToolContext, options?: { environment: NodeJS.ProcessEnv; timeout: number; includeStderr?: boolean }): Promise<string> {
+export async function git(root: string, args: string[], context: ToolContext, options?: { environment: NodeJS.ProcessEnv; timeout: number; includeStderr?: boolean; authentication?: boolean }): Promise<string> {
     context.signal.throwIfAborted();
-    try { const result = await exec('git', ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', ...args], { cwd: root, env: { ...environment(), ...options?.environment, ...currentEnvironment()?.variables }, timeout: options?.timeout ?? 10000, maxBuffer: 512000, signal: context.signal }); return options?.includeStderr ? result.stdout + '\n' + result.stderr : result.stdout; }
+    const connection = options?.authentication ? await hostGitAuthentication.resolve(root, context.signal) : undefined;
+    const variables = Object.fromEntries(Object.entries(currentEnvironment()?.variables || {}).filter(([key]) => !/^(GIT_|SSH_|GCM_)/i.test(key)));
+    const processEnvironment = connection ? { ...connection.environment(), ...options?.environment } : { ...environment(), ...variables, ...options?.environment };
+    try { const result = await exec('git', ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', ...args], { cwd: root, env: processEnvironment, timeout: options?.timeout ?? 10000, maxBuffer: 512000, signal: context.signal }); const output = options?.includeStderr ? result.stdout + '\n' + result.stderr : result.stdout; return connection ? connection.redact(output) : output; }
     catch { context.signal.throwIfAborted(); throw new SafeToolError('The bounded Git operation failed. Inspect repository state; no arbitrary Git command is accepted.'); }
 }
 export interface GitState { branch: string; head: string; defaultBranch: string; clean: boolean; entries: { status: string; path: string; previousPath?: string }[]; fingerprint: string; remoteFreshness: string; }

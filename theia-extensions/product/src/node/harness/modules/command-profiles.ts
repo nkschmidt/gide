@@ -19,7 +19,7 @@ const gitProfile: CommandProfile = {
     id: 'git', fallback: { category: 'local', effects: ['unknown'] }, rules: [
         ...['add', 'rm', 'mv', 'commit', 'switch', 'checkout', 'rebase', 'merge', 'reset', 'branch', 'tag', 'apply', 'revert', 'cherry-pick', 'stash'].map(command => ({ command: [command], category: 'local', effects: ['write'] as const, options: gitOptions, unknownOptions: 'policy' as const })),
         ...readGit.map(command => ({ command: [command], category: 'read', effects: ['read'] as const, options: gitReadOptions, numericOptions: true, abbreviations: true, unknownOptions: 'policy' as const })),
-        ...['fetch', 'pull', 'ls-remote'].map(command => ({ command: [command], category: 'network', effects: ['network', ...(command === 'ls-remote' ? [] : ['write'])] as OperationAnalysis['effects'], options: gitOptions, unknownOptions: 'policy' as const })),
+        ...['fetch', 'pull', 'ls-remote'].map(command => ({ command: [command], category: 'network', effects: ['network', ...(command === 'ls-remote' ? [] : ['write'])] as OperationAnalysis['effects'], options: [...gitOptions,...['--ff-only','--ff','--no-ff','--no-rebase','--all','--prune','--prune-tags','--tags','--no-tags','--no-recurse-submodules'].map(name=>({name})),{name:'--rebase',value:'optional' as const},{name:'--depth',value:true},{name:'--deepen',value:true}], unknownOptions: 'policy' as const })),
         { command: ['push'], category: 'publish', effects: ['network', 'publish'], options: gitOptions, unknownOptions: 'policy' },
         ...['clean', 'restore'].map(command => ({ command: [command], category: 'destructive', effects: ['write', 'delete'] as const, options: gitOptions, unknownOptions: 'policy' as const }))
     ]
