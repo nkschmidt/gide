@@ -1,3 +1,4 @@
+import { ToolProgressReporter } from '../core/tool-progress';
 import { scopeAccess } from '../core/tool-access';
 import { constants } from 'fs';
 import { open, readFile, realpath } from 'fs/promises';
@@ -16,7 +17,12 @@ export { DefaultPolicy } from '../core/tool-access';
 export const within = (root: string, file: string) => { const path = relative(root, file); return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
 export const internalPath = (path: string): boolean => path.split(/[\\/]/).some(part => part === '.git');
 export class ReadFilesExecutor implements ToolExecutor {
-    readonly access = { ...scopeAccess({ 'registered-repository': 'allow' }, undefined, ['read']), retiredCategories: ['project'] };
+    readonly concurrency = 'parallel-read' as const;
+    readonly progress: ToolProgressReporter = { observe: (_args, _prepared, result) => {
+        const files = (JSON.parse(result).files as { path: string; content?: string; digest?: string; error?: string }[]).filter(file => !file.error && typeof file.content === 'string').sort((a,b) => a.path.localeCompare(b.path));
+        return files.length ? { request: files.map(file => file.path), value: files } : undefined;
+    } };
+    readonly access = scopeAccess({ 'registered-repository': 'allow' }, undefined, ['read']);
     readonly definition = { name: 'files_read', description: 'Read a batch of UTF-8 text files. Always pass paths as an array, including for one file. Use repositories/<id>/file for connected repositories (no approval); Other project files are unavailable through this method; use dedicated Context/ChangeSets tools. Prefer batches of related files over separate calls. Up to 20 files, 64 KiB each and 90,000 output characters per batch. Each result contains content or an individual error. No secret detection. Git metadata is excluded.', parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Project-relative file paths. For one file pass a one-element array.' } }, required: ['paths'], additionalProperties: false } };
     private async inspect(args: Record<string, unknown>, context: ToolContext): Promise<{ path: string; digest: string; text: string; scope: string; repository?: string; root: string }> {
         context.signal.throwIfAborted();

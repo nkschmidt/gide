@@ -1,3 +1,4 @@
+import { canonical, jsonProgress, ToolProgressReporter } from '../core/tool-progress';
 import { currentEnvironment } from '../../environments/execution-environment';
 import { registerFileOccurrences } from './file-occurrences';
 import { searchWithRipgrep, SearchFile } from './ripgrep-search';
@@ -67,6 +68,8 @@ const baseProperties = {
 };
 
 export class ListRepositoriesExecutor implements ToolExecutor {
+    readonly progress = jsonProgress;
+    readonly concurrency = 'parallel-read' as const;
     readonly access = scopeAccess({ 'registered-repository': 'allow' }, undefined, ['read']);
     readonly definition = { name: 'repositories_list', description: 'List repositories registered in the current project. Returns IDs and project-relative paths, never remote credentials or absolute checkout paths. No approval required.', parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } };
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> { validate(args, []); await repositories(context); return { scope: 'registered-repository' }; }
@@ -82,14 +85,18 @@ abstract class RepositoryExecutor implements ToolExecutor {
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         validate(args, this.keys, this.optionalKeys); const item = await target(args, context); return { scope: 'registered-repository', root: item.root };
     }
-    protected async files(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<{ root: string; id: string; path: string; files: string[] }> {
+    protected async files(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext, cache?: Map<string, Promise<string[]>>): Promise<{ root: string; id: string; path: string; files: string[] }> {
         validate(args, this.keys, this.optionalKeys); const item = await target(args, context);
         if (prepared.scope !== 'registered-repository' || prepared.root !== item.root) throw new SafeToolError('Repository registration changed. Request the operation again.');
-        return { ...item, files: await inventory(item.root, item.path, context) };
+        const key = JSON.stringify([item.root, item.path]);
+        let pending = cache?.get(key); if (!pending) { pending = inventory(item.root, item.path, context); cache?.set(key, pending); }
+        return { ...item, files: await pending };
     }
     abstract execute(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<string>;
 }
 export class ListRepositoryExecutor extends RepositoryExecutor {
+    readonly progress = jsonProgress;
+    readonly concurrency = 'parallel-read' as const;
     protected readonly keys = ['repository', 'path', 'offset'];
     readonly definition = { name: 'repository_list', description: 'List immediate files and directories of a connected Git repository. Respects Git ignores for untracked files and excludes Git metadata, generated folders and unsafe links. No secret filename filtering. Empty directories are not listed. No approval required. Pages contain up to 200 entries.', parameters: { type: 'object', properties: baseProperties, required: this.keys, additionalProperties: false } };
     async execute(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<string> {
@@ -109,21 +116,70 @@ export class ListRepositoryExecutor extends RepositoryExecutor {
     }
 }
 export class SearchRepositoryExecutor extends RepositoryExecutor {
+    readonly progress: ToolProgressReporter = { observe: (args, _prepared, result) => {
+        const queries = args.queries as Record<string, unknown>[];
+        const rows = (JSON.parse(result).results as Record<string, unknown>[]).filter(row => !row.error).map(row => {
+            const input = queries.find(query => query.id === row.id)!;
+            const { id: _id, ...value } = row;
+            const request = { repository: input.repository, path: subpath(input.path), query: String(input.query).toLowerCase(), mode: input.mode, offset: input.offset, fileOffset: input.fileOffset || 0 };
+            return { request, value: { ...value, query: String(value.query).toLowerCase() } };
+        }).sort((a,b) => canonical(a.request).localeCompare(canonical(b.request)));
+        return rows.length ? { request: rows.map(row => row.request), value: rows.map(row => row.value) } : undefined;
+    } };
+    readonly concurrency = 'parallel-read' as const;
     protected readonly keys = ['repository', 'path', 'offset', 'query', 'mode'];
     protected readonly optionalKeys = ['fileOffset'];
-    readonly definition = { name: 'repository_search', description: 'Find literal occurrences in UTF-8 source files with mode content: returns repository-relative paths, line numbers and short matching excerpts. Use this before reading whole files to locate implementations and usages. Mode paths searches filenames. Case-insensitive, powered by the bundled cross-platform ripgrep binary; no shell or separate installation required. Search is restricted to connected repositories and is allowed without approval. Excludes ignored/generated files, Git metadata, binaries and unsafe links; no secret redaction. Up to 100 matches/85,000 excerpt characters, 1000 files and 4 MiB per call, 2 MiB per file. For nextOffset repeat with that match offset and the SAME fileOffset; once exhausted use nextFileOffset with offset 0. Narrow path for focused searches.', parameters: { type: 'object', properties: { ...baseProperties, query: { type: 'string', minLength: 1, maxLength: 200 }, mode: { type: 'string', enum: ['paths', 'content'] }, fileOffset: { type: 'integer', minimum: 0, maximum: 1000000, description: 'Optional scan position, default 0. Use nextFileOffset to continue beyond a scan limit, with offset 0.' } }, required: this.keys, additionalProperties: false } };
+    readonly definition = { name: 'repository_search', description: 'Search a batch of 1–8 literal queries in connected repositories. Always pass queries as an array, even for one search. Each query has a unique id and its own repository/path/mode/offset. Results preserve query order and IDs. Related queries reuse the file inventory within this call. Mode content returns line numbers and excerpts; paths searches filenames. Uses bundled cross-platform ripgrep, excludes Git metadata, ignored/generated files and unsafe links. No secret redaction. Results are bounded per query and per batch; follow each result nextOffset/nextFileOffset to paginate. Prefer one focused batch over repeated single-query turns.', parameters: { type: 'object', properties: { queries: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 64 }, ...baseProperties, query: { type: 'string', minLength: 1, maxLength: 200 }, mode: { type: 'string', enum: ['paths', 'content'] }, fileOffset: { type: 'integer', minimum: 0, maximum: 1000000 } }, required: ['id', ...this.keys], additionalProperties: false } } }, required: ['queries'], additionalProperties: false } };
+    private queries(args: Record<string, unknown>): { id: string; args: Record<string, unknown> }[] {
+        validate(args, ['queries']);
+        if (!Array.isArray(args.queries) || !args.queries.length || args.queries.length > 8) throw new SafeToolError('Pass 1–8 search queries as an array.');
+        const ids = new Set<string>();
+        return args.queries.map(value => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SafeToolError('Invalid search query.');
+            const { id, ...query } = value;
+            if (typeof id !== 'string' || !id.trim() || id.length > 64 || ids.has(id)) throw new SafeToolError('Search query IDs must be unique nonempty strings of at most 64 characters.');
+            ids.add(id); validate(query, this.keys, this.optionalKeys); this.searchArgs(query);
+            return { id, args: query };
+        });
+    }
     private searchArgs(args: Record<string, unknown>): void {
         if (typeof args.query !== 'string' || !args.query.trim() || /[\r\n\0]/.test(args.query) || args.query.length > 200 || !['paths', 'content'].includes(String(args.mode))) throw new SafeToolError('Choose paths or content search and enter a literal query of 1–200 characters.');
         if (args.fileOffset !== undefined && (!Number.isInteger(args.fileOffset) || Number(args.fileOffset) < 0 || Number(args.fileOffset) > 1000000)) throw new SafeToolError('File offset must be an integer between 0 and 1000000.');
     }
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
-        this.searchArgs(args);
-        return super.prepare(args, context);
+        const queries = this.queries(args); const bindings = [];
+        // Every target is validated before any query executes. One batch policy
+        // covers exactly these prepared repository bindings, never arbitrary paths.
+        for (const query of queries) bindings.push({ id: query.id, binding: await super.prepare(query.args, context) });
+        return { scope: 'registered-repository', queries: bindings };
     }
     async execute(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<string> {
+        const queries = this.queries(args); const bindings = prepared.queries as { id: string; binding: Record<string, unknown> }[];
+        if (!Array.isArray(bindings) || bindings.length !== queries.length || queries.some((query, index) => query.id !== bindings[index].id)) throw new SafeToolError('Search batch changed after preparation.');
+        const cache = new Map<string, Promise<string[]>>(); const results: Record<string, unknown>[] = [];
+        const limit = Math.floor(78000 / queries.length);
+        for (let start = 0; start < queries.length; start += 2) {
+            context.signal.throwIfAborted();
+            const group = await Promise.allSettled(queries.slice(start, start + 2).map(async (query, position) => {
+                try {
+                    const value = JSON.parse(await this.searchOne(query.args, bindings[start + position].binding, context, cache));
+                    const matches = value.matches as unknown[]; const selected: unknown[] = []; let size = 0;
+                    for (const match of matches) { const bytes = JSON.stringify(match).length; if (size + bytes > limit) break; selected.push(match); size += bytes; }
+                    if (selected.length !== matches.length) { value.matches = selected; value.nextOffset = Number(query.args.offset) + selected.length; value.nextFileOffset = null; value.outputLimited = true; }
+                    return { id: query.id, ...value };
+                } catch (error) {
+                    context.signal.throwIfAborted();
+                    return { id: query.id, error: error instanceof SafeToolError ? error.message : 'Search could not complete safely.' };
+                }
+            }));
+            for (const result of group) { if (result.status === 'rejected') throw result.reason; results.push(result.value); }
+        }
+        return JSON.stringify({ results });
+    }
+    private async searchOne(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext, cache: Map<string, Promise<string[]>>): Promise<string> {
         // Repeat validation at execution; a prepared target does not authorize changed parameters.
         this.searchArgs(args);
-        const item = await this.files(args, prepared, context); const query = String(args.query).toLowerCase(); const offset = Number(args.offset); const fileOffset = Number(args.fileOffset || 0);
+        const item = await this.files(args, prepared, context, cache); const query = String(args.query).toLowerCase(); const offset = Number(args.offset); const fileOffset = Number(args.fileOffset || 0);
         const matches: { path: string; line?: number; text?: string }[] = []; const candidates: SearchFile[] = [];
         let count = 0; let scanned = 0; let bytes = 0; let scanLimited = false; let hasMore = false; let index = fileOffset; let skippedFiles = 0;
         const deadline = Date.now() + 5000;

@@ -22,22 +22,17 @@ async function fixture(t, item=tool()) {
  const tools=new ToolRegistry(); tools.registerModule({id:'sample.module',version:'1.0.0',register:r=>r.register(item)}); const policies=new ToolPolicies(tools);const manifests=new ProjectTools(tools,policies,path.join(root,'executions.sqlite'));registerCleanup(t,async()=>{await manifests.onStop();manifests.close();});
  return {root,tools,policies,manifests,file:path.join(manifests.repository.root,'tools','builtin.'+item.definition.name+'.json'),context:{projectPath:root,signal:new AbortController().signal},action:{tool:item.definition.name,args:{},prepared:{}}};
 }
-test('registered module automatically gets a project policy; direct edits apply and defaults never overwrite choices', async t=>{
+test('installed definitions are authoritative and IDE rules never replace project decisions',async t=>{
  const f=await fixture(t);let view=(await f.policies.list(f.root))[0];assert.equal(view.module,'sample.module');assert.equal(view.document.categories.execute,'ask');
- view=await f.policies.save(f.root,'sample_tool',{...view.document,categories:{execute:'allow'}},view.revision);
- assert.equal((await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context)).decision,'allow');
- await assert.rejects(()=>f.policies.save(f.root,'sample_tool',view.document,'old-revision'),/changed/);
- await fs.writeFile(f.file,JSON.stringify({...JSON.parse(await fs.readFile(f.file,'utf8')),policy:{execute:'deny'}}));await f.policies.initialize(f.root);
- assert.equal((await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context)).decision,'allow');assert.equal((await f.manifests.get(f.root,'builtin.sample_tool')).defaultPolicy.execute,'deny');
- f.tools.registerModule({id:'another.module',version:'1.0.0',register:r=>r.register(tool('new_tool'))});
- assert.equal((await f.policies.list(f.root)).length,2);assert.equal(JSON.parse(await fs.readFile(f.file,'utf8')).policy.execute,'deny');
+ view=await f.policies.save(f.root,'sample_tool',{...view.document,categories:{execute:'allow'}},view.revision);await assert.rejects(()=>f.policies.save(f.root,'sample_tool',view.document,'old-revision'),/changed/);
+ await fs.writeFile(f.file,JSON.stringify({id:'builtin.sample_tool',description:'Stale definition',policy:{execute:'deny'},implementation:{executor:'uninstalled'}}));await f.policies.initialize(f.root);
+ assert.equal((await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context)).decision,'allow');let saved=await f.manifests.get(f.root,'builtin.sample_tool');assert.equal(saved.tool.description,'Fixture tool');assert.equal(saved.definitionPath,undefined);
+ await f.manifests.save(f.root,{...saved.tool,policy:{execute:'deny'}},saved.revision,'ide');saved=await f.manifests.get(f.root,'builtin.sample_tool');assert.equal(saved.defaultPolicy.execute,'deny');assert.equal(saved.tool.policy.execute,'allow');assert.equal(JSON.parse(await fs.readFile(f.file,'utf8')).description,'Stale definition');
 });
-test('missing, malformed and incomplete known policies fail closed without silent repair',async t=>{
- const f=await fixture(t);await f.policies.initialize(f.root);const text=await fs.readFile(f.file,'utf8');await fs.unlink(f.file);await f.policies.initialize(f.root);
- await assert.rejects(()=>fs.access(f.file));await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/not available|missing/);
- await fs.writeFile(f.file,'{');assert.ok((await f.manifests.list(f.root)).unavailable.length);assert.equal(await fs.readFile(f.file,'utf8'),'{');
- await fs.writeFile(f.file,JSON.stringify({...JSON.parse(text),policy:{}}));await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/Policy blocked/);
- await fs.writeFile(f.file,text);await fs.writeFile(path.join(f.manifests.repository.root,'tools/.catalog.json'),'{');await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/Policy blocked/);
+test('malformed access settings fail closed without modifying installed definitions',async t=>{
+ const f=await fixture(t);await f.policies.initialize(f.root);const file=path.join(f.manifests.repository.root,'ide-access/builtin.sample_tool.json');await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,'{');await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/Policy blocked/);assert.equal(await fs.readFile(file,'utf8'),'{');
+ await fs.writeFile(file,JSON.stringify({schemaVersion:1,policy:{execute:'deny'},implementation:{executor:'handler'}}));await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/Policy blocked/);
+ await fs.writeFile(file,JSON.stringify({schemaVersion:1,policy:{execute:'deny'}}));await f.policies.initialize(f.root);assert.equal((await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context)).decision,'deny');
 });
 test('module upgrades append new categories and preserve project overrides',async t=>{
  const f=await fixture(t);const previous=(await f.policies.list(f.root))[0];await f.policies.save(f.root,'sample_tool',{...previous.document,categories:{execute:'allow'}},previous.revision);
@@ -58,4 +53,12 @@ test('runtime applies Allow and Deny and invalidates an approved action when its
  await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');assert.equal(executions,0);assert.match(result,/policy changed/);
  runtime.send(task.id,'Run under Allow','two');await until(()=>store.task(task.id).state==='completed');assert.equal(executions,1);
  await f.policies.save(f.root,'sample_tool',{...view.document,categories:{execute:'deny'}},view.revision);runtime.send(task.id,'Run denied','three');await until(()=>store.task(task.id).state==='completed');assert.equal(executions,1);assert.match(result,/blocked by project policy/);
+});
+test('unchanged catalog is compiled once while each policy check reads fresh permissions',async t=>{
+ const f=await fixture(t);await f.policies.initialize(f.root);const loader=f.tools.projectLoader;let loads=0;const original=loader.load;loader.load=async(...args)=>{loads++;return original(...args);};
+ for(let n=0;n<5;n++)await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context);assert.equal(loads,0);
+ const previous=await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context);
+ const document=await f.manifests.repository.policies.read(f.root);document.tools['builtin.sample_tool']={execute:'deny'};await f.manifests.repository.policies.write(document);
+ const next=await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context);assert.equal(next.decision,'deny');assert.notEqual(next.revision,previous.revision);assert.ok(loads>0);const count=loads;await f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context);assert.equal(loads,count);
+ const file=path.join(f.manifests.repository.root,'ide-access/builtin.sample_tool.json');await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,'{');await assert.rejects(()=>f.policies.evaluate(f.action,f.tools.registration('sample_tool').access,f.context),/Policy blocked/);
 });

@@ -12,13 +12,13 @@ Tools now includes:
 - `get_execution`: retrieve status and a bounded result excerpt, plus source observations when supported.
 - `cancel_execution`: request cancellation of an execution belonging to that task.
 
-The Tools page shows the project execution history and can stop a running handler or process. Task/project checks prevent model-side inspection or cancellation of another task's executions. Listing applies the task filter before its size limit. Full task results remain in canonical task history; execution records retain a bounded excerpt and the action/run IDs. On restart, unfinished records become interrupted and are never replayed automatically.
+The model can inspect and cancel executions through the Tools methods. Task/project checks prevent model-side inspection or cancellation of another task's executions. Listing applies the task filter before its size limit. Full task results remain in canonical task history; execution records retain a bounded excerpt and the action/run IDs. On restart, unfinished records become interrupted and are never replayed automatically.
 
 Cancellation is cooperative for in-process handlers: implementations must pass `context.signal` to cancellable work and check it before mutations. Process adapters also terminate the child process group. A request remains cancelling until the operation settles. Completed side effects are not rolled back; a cancelled file operation may already have reached its atomic save. Tool metadata accurately distinguishes cancelled, timed-out, failed and successful process outcomes.
 
-Calls currently await their result in the model loop. This change unifies tracking and cancellation; it does not silently turn every tool into a background task. Users can inspect and cancel the current call from Tools while the model is waiting. Interactive tools finish their execution when they return a question/proposal; the separate durable interaction continues to own the user's pending answer.
+Calls currently await their result in the model loop. This change unifies tracking and cancellation; it does not silently turn every tool into a background task. The shared execution interface remains available while the model is waiting. Interactive tools finish their execution when they return a question/proposal; the separate durable interaction continues to own the user's pending answer.
 
-Installed method relocation matches stable handler bindings, transfers policies and rewrites stored workflow selections and task snapshots. The retired manifest/catalog entry is removed only after those updates complete. There are no callable aliases for the old Executions family.
+Installed definitions come from the current runtime through `ToolDefinitionSource`; shared storage contains only access settings for built-ins. Executions and approvals bind to the installed contract revision and effective project policy. Runtime versions do not relocate tool IDs or rewrite task snapshots.
 
 # File occurrences and range replacement
 
@@ -27,3 +27,42 @@ Installed method relocation matches stable handler bindings, transfers policies 
 `Files.replace_range` accepts `{repository, path, expectedDigest, edits}`. Each edit has `{startByte, endByte, expectedText, newText}`. Up to 20 sorted, disjoint edits refer to the original file. The digest must still match; boundaries cannot split a UTF-8 character, and the original bytes must equal `expectedText`. Invalid or stale batches write nothing.
 
 The replacement reuses the existing file-edit pipeline: registered repository and real path, approved ChangeSet scope, active ready write step, task feature branch, owned working-tree changes and atomic save. It preserves untouched bytes and line endings. Only the small query/ranges/replacement text travel through model context; the local implementation still performs an atomic file rewrite on disk.
+
+
+# Scheduling and timing
+
+`ToolScheduler` is the runtime scheduling interface. `BoundedToolScheduler` runs at most four explicitly independent readers at once. An installed `ToolExecutor` opts in with `concurrency: 'parallel-read'`; handler bindings preserve that capability. The kernel also verifies the prepared operation has only `read` effects. Tools with unknown effects, middleware, interactions or workflow transitions are not shared readers. Everything else is a sequential barrier, including arbitrary command and TypeScript handlers. A tool name or model argument cannot grant parallel execution.
+
+Each shared group first clears preparation, repository/workflow boundaries, environment snapshots and the policy/approval checks for every member. A pending approval pauses the group before any member executes. Deny produces a result for only that call. Approving one call never approves its siblings. Authorization and implementation revisions are checked again immediately before execution. Started calls share the run cancellation signal and the scheduler waits for all started calls to settle before proceeding. Results are persisted in original call order, including across an approval pause. Every invocation keeps its separate shared execution record and cancellation handle.
+
+Providers receive `ModelTurnPolicy.maxToolCalls`; normal turns permit up to eight calls and summarization requests one. ChatGPT enables parallel tool calls; Claude's structured response schema uses the same limit. The kernel owns scheduling regardless of provider. Dependent operations must wait for preceding results, and workflow transitions/questions remain single-call turns.
+
+`ExecutionTiming` is available on `ToolContext`. `TaskTiming` records monotonic durations as `performance.span` events in the task database, without prompts, arguments, credentials, output or error text. Stages separate model responses, instructions, context preparation/summarization, tool preparation, policy, execution, middleware and after-action checks. Approval wait uses persisted timestamps so it survives restarts. Snapshot aggregates include the whole task, not just the latest event page. The chat header's **Timing** disclosure shows calls, total duration and longest duration for each stage. Nested spans overlap, as do concurrent calls: these totals must not be added together to infer elapsed time. Existing history is not assigned invented measurements.
+
+# Batched repository search
+
+`Files.search` has one array-only input. A single search is a one-element batch; there is no separate single-search or batch-search method:
+
+```json
+{
+  "queries": [
+    {"id":"entry-points","repository":"backend","path":"src","mode":"content","query":"createServer","offset":0},
+    {"id":"routes","repository":"backend","path":"src","mode":"paths","query":"route","offset":0}
+  ]
+}
+```
+
+A batch contains 1–8 unique query IDs. Each target is validated before execution; execution rechecks its prepared repository binding. Related queries reuse the file inventory within that batch only. At most two queries execute simultaneously within a batch. Results use `{results:[{id,...}]}` in input order. Each query retains independent match/file pagination and bounded excerpts. The combined output is bounded; an output-limited query returns its next match offset without skipping the rest of the current file page. Runtime errors are isolated by query, while invalid target bindings fail preparation. Git metadata, excluded/generated files, unsafe links, unregistered repositories and filesystem escapes remain blocked.
+
+When task context needs a compact transport view, the budget is shared across batch members so later query IDs and errors stay visible. Truncated members are explicitly marked, and the canonical full result remains retrievable by its result reference.
+
+
+# Progress and loop protection
+
+Every model run uses `RunProgressPolicy`; the application installs `ProgressRunPolicy` for ordinary chat, workflows and analysis alike. There are no total turn ceilings such as 12 or 80. The default pause thresholds are eight model turns without new progress, or eight failures/denials of the same operation without a verified state change. Independent calls in one response belong to one model turn, so batching does not consume extra stalled turns.
+
+An installed `ToolExecutor.progress` reporter projects `{request, value?}` from its validated arguments, prepared binding and result. Return `undefined` for results that contain no useful observation. The runtime persists only canonical SHA-256 signatures on the action, never a duplicate result or credentials. Handler and method bindings preserve this capability. File reads report successful files only; search excludes query IDs and normalizes independent query order; Context ignores volatile update times. Git reads report stable source observations. Unknown handlers conservatively earn progress for a new successful request, not for fresh execution IDs or clocks in their output. Failed native execution metadata cannot grant progress even if its adapter returns a JSON result.
+
+Workflow checkpoints use engine-owned step/phase, criterion statuses and verified branch/edit state, not generated summaries, references, timestamps or revision counters. Lifecycle participants may supply stable observed state through `TaskLifecycleParticipant.progress`; repository context maintenance contributes observed source versions and reconciliation state. This lets repeated commands continue when actual source state changes, while an A/B cycle of previously seen states does not keep a run alive. Verified state changes reset repeated-failure detection; merely reading a new diagnostic result does not.
+
+This policy detects observable repetition, not semantic task completion. Workflow criteria, approvals, repository guards, cancellation and execution resource bounds still govern actual work. A stalled run becomes `interrupted`, records `run.progress_stalled`, and preserves history/results. Continue starts a new attempt using saved history; finished executions are not replayed automatically. Progress signatures are rebuilt from persisted action evidence, so UI reconnects do not reset a running attempt's detector.

@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { AccessDecision } from '../../../common/tool-policy';
 import { readProjectText, writeProjectText } from './project-files';
 import { SafeToolError } from '../modules/file-tools';
-export interface ProjectToolPolicies { schemaVersion: 1; project: string; relocationRevision?: number; tools: Record<string, Record<string, AccessDecision>>; minimumRisk?: Record<string, RiskFloors>; }
+export interface ProjectToolPolicies { schemaVersion: 1; project: string; tools: Record<string, Record<string, AccessDecision>>; minimumRisk?: Record<string, RiskFloors>; }
 /** Only explicit differences live here. Missing values inherit the current IDE defaults. */
 export class ProjectToolPolicyRepository {
     constructor(private readonly root: string) { }

@@ -70,12 +70,6 @@ export class TypeScriptHandlerExecutor implements ExecutionAdapter {
         return { type: 'object', properties: { repository: { type: 'string', description: 'Connected repository ID.' }, input: tool.implementation.configuration.inputSchema }, required: ['repository', 'input'], additionalProperties: false };
     }
     private consent(tool: ProjectTool) { return { parts: ['approvals'], name: `${digest({ id: tool.id, configuration: tool.implementation.configuration })}.json` }; }
-    async importInstallationConsent(previous: ProjectTool, next: ProjectTool, context: ToolContext): Promise<void> {
-        if (JSON.stringify(previous.implementation.configuration) !== JSON.stringify(next.implementation.configuration)) return;
-        const name = this.consent(previous).name;
-        const approved = await readProjectText(this.home, ['approvals', digest(context.projectPath)], name) === '{"approved":true}\n' || await readProjectText(this.home, ['approvals'], name) === '{"approved":true}\n';
-        if (approved) { const consent = this.consent(next); await writeProjectText(this.home, consent.parts, consent.name, '{"approved":true}\n'); }
-    }
     async approveInstallation(tool: ProjectTool, context: ToolContext): Promise<void> {
         context.signal.throwIfAborted(); await this.validateProject(tool); await mkdir(this.home, { recursive: true, mode: 0o700 });
         const consent = this.consent(tool); await writeProjectText(this.home, consent.parts, consent.name, '{"approved":true}\n');

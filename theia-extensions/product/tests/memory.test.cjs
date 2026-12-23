@@ -1,5 +1,5 @@
 const {registerCleanup}=require('./test-cleanup.cjs');
-const { FixedRunBudget } = require('../lib/node/harness/core/run-budget');
+const { ProgressRunPolicy } = require('../lib/node/harness/core/run-progress');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
 const { test } = require('node:test');
@@ -233,33 +233,33 @@ test('repository-relative publication evidence resolves to read files without we
     }
 });
 
-test('research pauses with a clear budget reason and explicitly resumes the same task without repeating successful reads', async t => {
+test('stalled research pauses with a clear progress reason and explicitly resumes the same task without repeating successful reads', async t => {
     let turns = 0;
     const f = await fixture(t, async (_messages, _definitions, instructions) => {
         turns++;
-        assert.match(instructions, new RegExp(`RUN BUDGET: ${turns % 2 === 0 ? 1 : 2} model turns`));
+        assert.match(instructions, /no fixed model-turn limit/);
         if (turns === 1) return call('files_read', { paths: [sourcePath] });
-        if (turns === 2) return planCall();
+        if (turns >= 2 && turns <= 4) return planCall();
         const proposal = publication();
         for (const topic of proposal.topics) { for (const fact of topic.facts) fact.evidence = ['main.ts']; for (const example of topic.examples) example.path = 'main.ts'; }
-        if (turns === 3) return stageCall(proposal);
+        if (turns === 5) return stageCall(proposal);
         return finishCall();
-    }, new FixedRunBudget(2));
+    }, new ProgressRunPolicy(2));
     const revision = (await require('../lib/node/harness/storage/project-layout').projectIdentity(f.project)).repositoryRevision;
     const job = f.runtime.analyzeRepository(f.project, 'back', revision);
     await until(() => f.store.task(job.id).state === 'interrupted');
     const first = f.store.runs(job.id)[0];
-    assert.equal(turns, 2); assert.equal(first.steps, 2); assert.match(first.error, /Paused after 2 model turns/); assert.doesNotMatch(first.error, /internal error/);
-    assert.ok(f.store.events(job.id).some(event => event.type === 'run.budget_exhausted'));
+    assert.equal(turns, 4); assert.equal(first.steps, 4); assert.match(first.error, /2 consecutive model turns without new progress/); assert.doesNotMatch(first.error, /internal error/);
+    assert.ok(f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
     const continued = f.runtime.analyzeRepository(f.project, 'back', revision); assert.equal(continued.id, job.id);
     await until(() => f.store.task(job.id).state === 'completed');
-    assert.equal(turns, 4); assert.equal(f.store.runs(job.id).length, 2);
+    assert.equal(turns, 6); assert.equal(f.store.runs(job.id).length, 2);
     assert.equal(f.store.runs(job.id).flatMap(run => f.store.actions(run.id)).filter(action => action.tool === 'files_read').length, 1);
     assert.equal((await f.memory.get(f.project, 'back', ['architecture'], f.context.signal)).topics[0].facts[0].evidence[0], sourcePath);
 });
 
 test('research continuation never reuses a different provider or a changed repository registration', async t => {
-    const f = await fixture(t, async () => call('repositories_list', {}), new FixedRunBudget(1));
+    const f = await fixture(t, async () => call('repositories_list', {}), new ProgressRunPolicy(1));
     const original = f.runtime.analyzeRepository(f.project, 'back', 'one'); await until(() => f.store.task(original.id).state === 'interrupted');
     f.runtime.models.register(scriptedProvider({ id: 'alternate', respond: async () => ({ text: 'Not completed.', calls: [] }) })); f.runtime.models.selectProject(f.project, 'alternate');
     const other = f.runtime.analyzeRepository(f.project, 'back', 'one'); assert.notEqual(other.id, original.id); assert.equal(other.providerId, 'alternate');
@@ -282,7 +282,7 @@ test('autonomous analysis passes 24 turns and publishes without manual continuat
     f.tools.register({ definition: { name: 'progress_probe', description: 'Read the next synthetic observation.', parameters: { type: 'object', properties: { page: { type: 'integer' } }, required: ['page'], additionalProperties: false } }, access: { categories: [{ id: 'read', label: 'Read', defaultDecision: 'allow' }], classify: () => 'read' }, prepare: async () => ({}), execute: async args => JSON.stringify({ observation: args.page }) });
     const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(turns, 33); assert.equal(f.store.runs(job.id).length, 1);
-    assert.ok(!f.store.events(job.id).some(event => event.type === 'run.budget_exhausted'));
+    assert.ok(!f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
     assert.ok((await f.memory.index(f.project, f.context.signal)).repositories[0].context);
 });
 
@@ -290,7 +290,7 @@ test('repeated identical research outputs stop a stalled loop with a specific ex
     let turns = 0; const f = await fixture(t, async () => { turns++; return call('repositories_list', {}); });
     const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => f.store.task(job.id).state === 'interrupted');
     assert.equal(turns, 9); const run = f.store.runs(job.id)[0];
-    assert.match(run.error, /8 consecutive model turns without new successful tool results/);
+    assert.match(run.error, /8 consecutive model turns without new progress/);
     assert.doesNotMatch(run.error, /internal error/);
     assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined);
 });

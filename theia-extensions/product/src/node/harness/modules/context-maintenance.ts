@@ -10,6 +10,7 @@ interface State {version:1;observed:Record<string,ContextSourceVersion>;checked:
 export class ContextMaintenance implements TaskLifecycleParticipant {
     readonly id='project-context';
     constructor(private readonly store:HarnessStore,readonly sources:ContextSourceObserver,readonly overlays:TaskContextMemory){}
+    progress(task:Task){const state=this.state(task);return state?{observed:state.observed,checked:state.checked}:undefined;}
     private state(task:Task){return task.maintenance?.[this.id] as State|undefined;}
     private save(task:Task,state:State){const current=this.store.task(task.id);current.maintenance={...current.maintenance,[this.id]:state};this.store.putTask(current);task.maintenance=current.maintenance;}
     async observe(task:Task,context:ToolContext){if(task.kind==='repository-analysis')return;const observed=await this.sources.capture(task,context);context.signal.throwIfAborted();let state=this.state(task);if(!state)state={version:1,observed,checked:Object.fromEntries(Object.entries(observed).map(([id,v])=>[id,v.fingerprint])),receipts:{}};else state={...state,observed};this.save(task,state);}

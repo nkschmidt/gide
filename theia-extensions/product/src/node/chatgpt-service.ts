@@ -168,7 +168,7 @@ export class ChatGptService {
         if (token.id_token) { const identity = await this.validateIdentity(token.id_token, previous.clientId); if (identity.subject !== previous.subject) throw new Error('OpenAI refreshed a different account. Sign in again.'); }
         const credentials = this.credentialsFromToken(token, previous, previous); await this.atomicWrite('credentials.json', credentials); return credentials;
     }
-    async streamResponse(input: unknown[], instructions: string, tools: unknown[] = [], abort?: AbortSignal, toolChoice: 'auto' | 'required' = 'auto'): Promise<Response> {
+    async streamResponse(input: unknown[], instructions: string, tools: unknown[] = [], abort?: AbortSignal, toolChoice: 'auto' | 'required' = 'auto', maxToolCalls = 8): Promise<Response> {
         const signal = abort ? AbortSignal.any([abort, AbortSignal.timeout(10 * 60 * 1000)]) : AbortSignal.timeout(10 * 60 * 1000);
         signal.throwIfAborted();
         const accessToken = await this.accessToken();
@@ -177,7 +177,7 @@ export class ChatGptService {
         const available = await catalog.json() as { models?: { slug: string; visibility: string }[] };
         const model = available.models?.find(item => item.visibility === 'list')?.slug;
         if (!model) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'access'));
-        const response = await this.request(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: false } : {}) }), signal, redirect: 'error' });
+        const response = await this.request(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: maxToolCalls > 1 } : {}) }), signal, redirect: 'error' });
         if (!response.ok) throw await providerHttpError('openai-chatgpt', response);
         return response;
     }

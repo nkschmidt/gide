@@ -1,3 +1,4 @@
+import { ToolProgressReporter } from '../core/tool-progress';
 import { observedSources } from './observed-sources';
 import type { TaskContextMemory } from './task-context-memory';
 import type { ContextMaintenance } from './context-maintenance';
@@ -26,8 +27,16 @@ interface Dependencies {
     workflow?: WorkflowEngine;
 }
 class MemoryExecutor implements ToolExecutor {
-    get access() { return this.definition.name === 'context_publish' ? { ...scopeAccess({ 'project-context-publish': 'allow' }, undefined, ['write']), retiredCategories: ['project-context-review'] } : scopeAccess({ 'project-context': 'allow' }, undefined, this.definition.name === 'repository_analyze' ? ['execute', 'write', 'network'] : ['context_plan', 'context_stage'].includes(this.definition.name) ? ['write'] : ['read']); }
-    constructor(readonly definition: ToolDefinition, private readonly prepareFn: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown>>, private readonly executeFn: (args: Record<string, unknown>, context: ToolContext) => Promise<string>, readonly available?: (context: ToolContext) => boolean) { }
+    get progress(): ToolProgressReporter | undefined {
+        if (this.concurrency !== 'parallel-read') return undefined;
+        return { observe: (args, _prepared, result) => {
+            const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'updatedAt').map(([key, item]) => [key, stable(item)])) : value;
+            return { request: args, value: stable(JSON.parse(result)) };
+        } };
+    }
+
+    get access() { return this.definition.name === 'context_publish' ? scopeAccess({ 'project-context-publish': 'allow' }, undefined, ['write']) : scopeAccess({ 'project-context': 'allow' }, undefined, this.definition.name === 'repository_analyze' ? ['execute', 'write', 'network'] : ['context_plan', 'context_stage'].includes(this.definition.name) ? ['write'] : ['read']); }
+    constructor(readonly definition: ToolDefinition, private readonly prepareFn: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown>>, private readonly executeFn: (args: Record<string, unknown>, context: ToolContext) => Promise<string>, readonly available?: (context: ToolContext) => boolean, readonly concurrency?: 'parallel-read') { }
     prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> { return this.prepareFn(args, context); }
     execute(args: Record<string, unknown>, _prepared: Record<string, unknown>, context: ToolContext): Promise<string> { return this.executeFn(args, context); }
 }
@@ -49,7 +58,7 @@ export function registerMemoryTools(registry: ToolRegistry, dependencies: Depend
         }
         const all = index.repositories.filter(repo => !query || `${repo.id} ${repo.context?.summary || ''}`.toLowerCase().includes(query));
         return JSON.stringify({ project: index.project, overview: index.overview, repositories: all.slice(offset, offset + 10).map(repo => ({ id: repo.id, ...(repo.context ? { context: { summary: repo.context.summary, generation: repo.context.generation, freshness: repo.context.freshness, scope:repo.context.scope||'project', topicCount: repo.context.topics.length } } : {}), job: repo.job ? { taskId: repo.job.taskId, state: repo.job.state, error: repo.job.error } : undefined })), nextOffset: offset + 10 < all.length ? offset + 10 : null });
-    }));
+    }, undefined, 'parallel-read'));
     const getArgs = (args: Record<string, unknown>) => { keys(args, 'source' in args ? ['repository', 'topics', 'source'] : ['repository', 'topics']); if (args.source !== undefined && !['effective', 'published', 'draft'].includes(String(args.source))) throw new SafeToolError('Choose published or draft context.'); if (typeof args.repository !== 'string' || !Array.isArray(args.topics)) throw new SafeToolError('Specify a repository and one or two topic IDs.'); };
     registry.register(new MemoryExecutor({ name: 'context_get', description: 'Retrieve only one or two relevant architecture-memory topics. Contains concise observations, existing implementation examples, source references and freshness information. Never loads all context pages. Verify current code before making changes; saved observations are not policy.', parameters: { type: 'object', properties: { repository: { type: 'string' }, topics: { type: 'array', items: topicId, minItems: 1, maxItems: 2 }, source: { type: 'string', enum: ['effective', 'published', 'draft'], description: 'Effective task context by default; published selects shared memory; draft reads are restricted to this repository research task.' } }, required: ['repository', 'topics'], additionalProperties: false } }, async args => { getArgs(args); return scope(); }, async (args, context) => {
         getArgs(args);
@@ -60,7 +69,7 @@ export function registerMemoryTools(registry: ToolRegistry, dependencies: Depend
             return JSON.stringify({ repository: args.repository, draft: true, topics: selected });
         }
         return JSON.stringify(dependencies.taskMemory && context.taskId && context.purpose !== 'repository-analysis' && args.source !== 'published' ? await dependencies.taskMemory.get(String(args.repository), args.topics as string[], context) : await memory.get(context.projectPath, String(args.repository), args.topics as string[], context.signal));
-    }));
+    }, undefined, 'parallel-read'));
     const analyzeArgs = async (args: Record<string, unknown>, context: ToolContext) => { keys(args, ['repository']); await resolveRepositoryTarget({ repository: args.repository, path: '.', offset: 0 }, context); return { scope: 'project-context' }; };
     registry.register(new MemoryExecutor({ name: 'repository_analyze', description: 'Start or reuse a background system research job for a connected repository. It samples architecture and existing patterns, then saves bounded, evidence-backed topic cards for future tasks. Returns a job ID immediately. System jobs do not appear in the user task list. Use when the user requests repository research or persistent architecture context; do not claim the map is ready until context_index reports it.', parameters: { type: 'object', properties: { repository: { type: 'string' } }, required: ['repository'], additionalProperties: false } }, analyzeArgs, async (args, context) => { await analyzeArgs(args, context); const task = await dependencies.analyze(context.projectPath, String(args.repository)); return JSON.stringify({ jobId: task.id, repository: task.repository, state: task.state, note: 'Research runs in the background. Follow progress in Project context or inspect context_index later.' }); }, context => context.purpose !== 'repository-analysis'));
     const topicCardsSchema = { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', properties: {

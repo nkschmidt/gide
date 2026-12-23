@@ -10,7 +10,6 @@ export class ProcessImplementation implements ToolImplementation {
     constructor(private readonly adapter: ExecutionAdapter, private readonly executions: ToolExecutionService) { this.id = adapter.id; }
     validate(configuration: unknown): Record<string, unknown> { return this.adapter.validate(configuration); }
     validateProject(tool: ProjectTool, context: ToolContext): Promise<void> { return this.adapter.validateProject(tool, context); }
-    importInstallationConsent(previous: ProjectTool, next: ProjectTool, context: ToolContext): Promise<void> { return this.adapter.importInstallationConsent?.(previous, next, context) || Promise.resolve(); }
     approveInstallation(tool: ProjectTool, context: ToolContext): Promise<void> { return this.adapter.approveInstallation?.(tool, context) || Promise.resolve(); }
     access() { return { ...scopeAccess({ execute: 'ask' }), analyze: () => ({ category: 'execute', effects: ['execute', 'unknown'] as const }) }; }
     choices() { return [{ key: this.id, label: this.adapter.label || this.id, executor: this.id, configuration: {}, configurationSchema: this.adapter.configurationSchema, categories: this.access().categories }]; }

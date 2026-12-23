@@ -2,7 +2,7 @@
 
 A background analysis completes only when its `context.publish` action succeeds. It inventories repository areas, reads their sources and publishes focused architecture topics; a prose model response is not a saved result.
 
-The runtime receives a `RunBudgetPolicy`. Normal bounded runs use `FixedRunBudget`; autonomous repository analysis uses `ProgressRunBudget` and has no fixed model-turn ceiling. Analysis continues automatically while it obtains new successful tool results. The progress policy fingerprints results rather than counting repeated calls as progress. Eight consecutive turns without a new successful result pause a stalled job with an explicit explanation. User cancellation and provider failures remain separate conditions.
+The runtime receives a provider-neutral `RunProgressPolicy`. Chat, workflows and repository analysis all use the same `ProgressRunPolicy`, with no fixed model-turn ceiling. New successful requests, declared semantic observations and verified engine/source state changes advance work. Repeated requests, previously seen observations and errors do not. Eight stalled turns pause the run; repeated failures of the same request also pause it unless verified state changes justify another attempt. The policy is independent of task kind. User cancellation and provider failures remain separate conditions.
 
 Model-issued actions record their turn number so progress can be reconstructed from durable execution history. Explicit retries reuse a failed or interrupted analysis only when repository registration and provider match. Completed actions and evidence remain available; they are not replayed. A changed provider or registration starts a new analysis.
 

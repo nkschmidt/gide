@@ -161,3 +161,9 @@ test('provider errors during summarization preserve recovery diagnostics and the
  await assert.rejects(manager.prepare(f.task, [], '', new AbortController().signal), error => error === failure);
  assert.equal(f.store.checkpoint(f.task.id), undefined); assert.equal(f.store.messageRecords(f.task.id).length, 70);
 });
+test('large batch results retain every member ID and later errors in compact transport',()=>{
+ const {BoundedTaskResultView}=require('../lib/node/harness/core/task-result-view');
+ const value={results:[{id:'first',matches:Array.from({length:100},()=>({path:'src/first.ts',line:1,text:'x'.repeat(200)}))},{id:'second',matches:Array.from({length:100},()=>({path:'src/second.ts',line:2,text:'y'.repeat(200)}))},{id:'failed',error:'Search timed out; narrow the query.'}]};
+ const raw=JSON.stringify(value);const projected=JSON.parse(new BoundedTaskResultView().project(raw,'result:batch',6000));
+ assert.equal(projected.resultRef,'result:batch');assert.equal(projected.truncated,true);assert.deepEqual(projected.excerpt.results.map(row=>row.id),['first','second','failed']);assert.match(projected.excerpt.results[2].error,/timed out/);assert.ok(projected.excerpt.results[0].truncated);assert.ok(JSON.stringify(projected).length<9000);assert.equal(value.results[0].matches.length,100);
+});

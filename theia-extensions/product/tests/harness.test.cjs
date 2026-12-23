@@ -174,7 +174,8 @@ async function repositoryFixture(t, model) {
     f.tools.get('files_read').access.categories[0].defaultDecision = 'allow';
     const context = { projectPath: f.project, signal: new AbortController().signal };
     const call = async (name, args) => { const tool = f.tools.get(name); return JSON.parse(await tool.execute(args, await tool.prepare(args, context), context)); };
-    return { ...f, repo, call, context };
+    const search = async args => (await call('repository_search', {queries:[{id:'one',...args}]})).results[0];
+    return { ...f, repo, call, search, context };
 }
 
 test('repository tools include credential-like names/content but exclude ignored/generated/escaped paths', async t => {
@@ -187,16 +188,16 @@ test('repository tools include credential-like names/content but exclude ignored
     assert.ok(listing.entries.some(entry => entry.name === 'guide.md'));
     assert.ok(listing.entries.some(entry => entry.name === '.env'));
     assert.ok(!listing.entries.some(entry => ['.git', 'ignored.txt', 'node_modules', 'escape.md'].includes(entry.name)));
-    const paths = await f.call('repository_search', { repository: 'back', path: '.', offset: 0, query: 'MAIN', mode: 'paths' });
+    const paths = await f.search( { repository: 'back', path: '.', offset: 0, query: 'MAIN', mode: 'paths' });
     assert.deepEqual(paths.matches, [{ path: 'repositories/back/src/main.ts' }]);
-    const content = await f.call('repository_search', { repository: 'back', path: '.', offset: 0, query: 'marker', mode: 'content' });
+    const content = await f.search( { repository: 'back', path: '.', offset: 0, query: 'marker', mode: 'content' });
     assert.deepEqual(content.matches.map(match => match.path).sort(), ['repositories/back/config.json', 'repositories/back/guide.md', 'repositories/back/src/main.ts']);
     assert.match(JSON.stringify(content), /not-for-model/);
     assert.doesNotMatch(JSON.stringify(content), /outside|ignored|generated/);
     assert.equal(content.matches.find(match => match.path.endsWith('main.ts')).line, 1);
-    const named = await f.call('repository_search', { repository: 'back', path: '.', offset: 0, query: 'token', mode: 'paths' });
+    const named = await f.search( { repository: 'back', path: '.', offset: 0, query: 'token', mode: 'paths' });
     assert.deepEqual(named.matches, [{ path: 'repositories/back/src/tokenizer.ts' }]);
-    const environment = await f.call('repository_search', { repository: 'back', path: '.', offset: 0, query: 'PASSWORD=', mode: 'content' });
+    const environment = await f.search( { repository: 'back', path: '.', offset: 0, query: 'PASSWORD=', mode: 'content' });
     assert.deepEqual(environment.matches, [{ path: 'repositories/back/.env', line: 1, text: 'PASSWORD=not-for-model' }]);
 });
 
@@ -207,7 +208,7 @@ test('repository tools reject unregistered IDs, parent paths, external links and
     await assert.rejects(() => f.call('repository_list', { repository: 'back', path: '/tmp', offset: 0 }), /relative/);
     await assert.rejects(() => f.call('repository_list', { repository: 'back', path: '.git', offset: 0 }), /excluded/);
     await assert.rejects(() => f.call('repository_list', { repository: 'back', path: '.', offset: -1 }), /Offset/);
-    await assert.rejects(() => f.call('repository_search', { repository: 'back', path: '.', offset: 0, query: '', mode: 'content' }), /query/);
+    await assert.rejects(() => f.search( { repository: 'back', path: '.', offset: 0, query: '', mode: 'content' }), /query/);
     await assert.rejects(() => f.call('repositories_list', { root: '/tmp' }), /parameters/);
     await fs.symlink(f.root, path.join(f.repo, 'outside'));
     await assert.rejects(() => f.call('repository_list', { repository: 'back', path: 'outside', offset: 0 }), /outside/);
@@ -220,7 +221,7 @@ test('discovery → listing → content search → model completes without any a
     const calls = [
         { tool: 'repositories_list', args: {} },
         { tool: 'repository_list', args: { repository: 'back', path: '.', offset: 0 } },
-        { tool: 'repository_search', args: { repository: 'back', path: '.', offset: 0, query: 'marker', mode: 'content' } }
+        { tool: 'repository_search', args: {queries:[{id:'marker',repository: 'back', path: '.', offset: 0, query: 'marker', mode: 'content'}]} }
     ]; let turn = 0;
     const f = await repositoryFixture(t, { id: 'fake', respond: async messages => {
         if (turn === calls.length) { assert.match(messages.filter(message => message.role === 'tool').at(-1).text, /safe source/); return { text: 'Repository explored.', calls: [] }; }
@@ -332,23 +333,23 @@ test('content search handles CRLF, larger UTF-8 source files, literals and match
  await fs.mkdir(path.join(f.repo,'search-pages'));
  await fs.writeFile(path.join(f.repo,'search-pages','large.ts'),'x'.repeat(70000)+'\r\nconst needle = "[a.*]";\r\n');
  const base={repository:'back',path:'search-pages',offset:0,query:'[a.*]',mode:'content'};
- let result=await f.call('repository_search',base);assert.equal(result.matches.length,1);assert.equal(result.matches[0].line,2);assert.match(result.matches[0].text,/\[a\.\*\]/);assert.equal(result.nextFileOffset,null);
+ let result=await f.search(base);assert.equal(result.matches.length,1);assert.equal(result.matches[0].line,2);assert.match(result.matches[0].text,/\[a\.\*\]/);assert.equal(result.nextFileOffset,null);
  await fs.writeFile(path.join(f.repo,'search-pages','large.ts'),Array.from({length:205},(_,i)=>`needle ${i+1}`).join('\n'));
  const lines=[];let offset=0;
- do{result=await f.call('repository_search',{...base,query:'needle',offset});lines.push(...result.matches.map(match=>match.line));offset=result.nextOffset;}while(offset!==null);
+ do{result=await f.search({...base,query:'needle',offset});lines.push(...result.matches.map(match=>match.line));offset=result.nextOffset;}while(offset!==null);
  assert.deepEqual(lines,Array.from({length:205},(_,i)=>i+1));assert.equal(result.nextOffset,null);
  await fs.writeFile(path.join(f.repo,'search-pages','binary.bin'),Buffer.from([110,101,101,100,108,101,0,0]));
  await fs.writeFile(path.join(f.repo,'search-pages','too-large.txt'),'needle'.repeat(400000));
- result=await f.call('repository_search',{...base,query:'needle'});assert.ok(result.matches.every(match=>match.path.endsWith('large.ts')));assert.ok(result.skippedFiles>=1);
- await assert.rejects(()=>f.call('repository_search',{...base,fileOffset:-1}),/offset/);
+ result=await f.search({...base,query:'needle'});assert.ok(result.matches.every(match=>match.path.endsWith('large.ts')));assert.ok(result.skippedFiles>=1);
+ await assert.rejects(()=>f.search({...base,fileOffset:-1}),/offset/);
 });
 
 test('content search continues beyond scan limits without skipping later files',async t=>{
  const f=await repositoryFixture(t);const directory=path.join(f.repo,'many-files');await fs.mkdir(directory);
  await Promise.all(Array.from({length:1005},(_,i)=>fs.writeFile(path.join(directory,String(i).padStart(4,'0')+'.txt'),i===1004?'later needle':'ordinary source')));
  const args={repository:'back',path:'many-files',offset:0,query:'needle',mode:'content'};
- const first=await f.call('repository_search',args);assert.equal(first.matches.length,0);assert.equal(first.scanLimited,true);assert.equal(first.nextFileOffset,1000);
- const second=await f.call('repository_search',{...args,fileOffset:first.nextFileOffset});assert.equal(second.matches.length,1);assert.match(second.matches[0].path,/1004\.txt$/);assert.equal(second.nextFileOffset,null);assert.equal(second.scanLimited,false);
+ const first=await f.search(args);assert.equal(first.matches.length,0);assert.equal(first.scanLimited,true);assert.equal(first.nextFileOffset,1000);
+ const second=await f.search({...args,fileOffset:first.nextFileOffset});assert.equal(second.matches.length,1);assert.match(second.matches[0].path,/1004\.txt$/);assert.equal(second.nextFileOffset,null);assert.equal(second.scanLimited,false);
 });
 
 test('bundled rg searches literal flags and Unicode paths, ignores user config and keeps output bounded',async t=>{
@@ -358,9 +359,9 @@ test('bundled rg searches literal flags and Unicode paths, ignores user config a
  await fs.writeFile(path.join(directory,'late-binary.bin'),'needle\n'+String.fromCharCode(0)+'binary');
  const configuration=path.join(f.root,'rg-config');await fs.writeFile(configuration,'--glob=!**\n');const previous=process.env.RIPGREP_CONFIG_PATH;process.env.RIPGREP_CONFIG_PATH=configuration;
  registerCleanup(t,()=>{if(previous===undefined)delete process.env.RIPGREP_CONFIG_PATH;else process.env.RIPGREP_CONFIG_PATH=previous;});
- const args={repository:'back',path:'space ü',offset:0,query:'--option',mode:'content'};const literal=await f.call('repository_search',args);
+ const args={repository:'back',path:'space ü',offset:0,query:'--option',mode:'content'};const literal=await f.search(args);
  assert.equal(literal.executor,'ripgrep');assert.equal(literal.matches.length,1);assert.match(literal.matches[0].path,/-flags\.txt$/);
- const result=await f.call('repository_search',{...args,query:'needle'});assert.equal(result.matches.length,1);assert.match(result.matches[0].path,/long\.txt$/);assert.ok(result.matches[0].text.length<=320);assert.ok(JSON.stringify(result).length<2000);
+ const result=await f.search({...args,query:'needle'});assert.equal(result.matches.length,1);assert.match(result.matches[0].path,/long\.txt$/);assert.ok(result.matches[0].text.length<=320);assert.ok(JSON.stringify(result).length<2000);
 });
 
 test('structured model failures persist provider identity and never restart a run during connection recovery', async t => {
@@ -377,4 +378,21 @@ test('structured model failures persist provider identity and never restart a ru
 test('file occurrence search returns digest and UTF-8 ranges without full content and rejects unregistered or escaped paths',async t=>{
  const f=await repositoryFixture(t);await fs.writeFile(path.join(f.repo,'src','ranges.txt'),'\ufeffПривет 😀\r\nneedle here\r\n');const args={repository:'back',path:'src/ranges.txt',query:'needle',offset:0};const found=await f.call('file_find',args);assert.match(found.digest,/^[a-f0-9]{64}$/);assert.equal(found.matches[0].startByte,Buffer.byteLength('\ufeffПривет 😀\r\n'));assert.equal(found.matches[0].endByte-found.matches[0].startByte,6);assert.ok(!('content' in found));assert.equal(found.query,'needle');
  for(const value of [{...args,repository:'elsewhere'},{...args,path:'../outside.md'},{...args,path:'escape.md'},{...args,path:'.git/config'}])await assert.rejects(()=>f.call('file_find',value));
+});
+test('search is batch-only, keeps query IDs/order and validates every repository target',async t=>{
+ const f=await repositoryFixture(t);const base={repository:'back',path:'.',offset:0,mode:'content'};
+ const result=await f.call('repository_search',{queries:[{id:'source',...base,query:'safe source'},{id:'missing',...base,query:'not present'},{id:'filename',...base,query:'token',mode:'paths'}]});
+ assert.deepEqual(result.results.map(r=>r.id),['source','missing','filename']);assert.equal(result.results[0].matches.length,1);assert.equal(result.results[1].matches.length,0);assert.equal(result.results[2].matches[0].path,'repositories/back/src/tokenizer.ts');
+ await assert.rejects(()=>f.call('repository_search',base),/parameters/);
+ await assert.rejects(()=>f.call('repository_search',{queries:[]}),/array/);
+ await assert.rejects(()=>f.call('repository_search',{queries:Array.from({length:9},(_,i)=>({id:String(i),...base,query:'marker'}))}),/array/);
+ await assert.rejects(()=>f.call('repository_search',{queries:[{id:'same',...base,query:'marker'},{id:'same',...base,query:'safe'}]}),/unique/);
+ await assert.rejects(()=>f.call('repository_search',{queries:[{id:'safe',...base,query:'marker'},{id:'escape',...base,path:'../',query:'marker'}]}),/traversal/);
+ await assert.rejects(()=>f.call('repository_search',{queries:[{id:'safe',...base,query:'marker'},{id:'missing',...base,repository:'unregistered',query:'marker'}]}),/not connected/);
+});
+test('batch search bounds output and preserves pagination for every query',async t=>{
+ const f=await repositoryFixture(t);await fs.writeFile(path.join(f.repo,'many.txt'),('needle '+ 'x'.repeat(250)+'\n').repeat(150));
+ const query={repository:'back',path:'.',offset:0,mode:'content',query:'needle'};
+ const result=await f.call('repository_search',{queries:Array.from({length:8},(_,i)=>({id:String(i),...query}))});assert.ok(JSON.stringify(result).length<90000);
+ for(const row of result.results){assert.ok(row.outputLimited);assert.ok(row.matches.length>0&&row.matches.length<100);assert.equal(row.nextOffset,row.matches.length);const next=await f.call('repository_search',{queries:[{id:row.id,...query,offset:row.nextOffset}]});assert.equal(next.results[0].matches[0].line,row.matches.at(-1).line+1);}
 });

@@ -8,13 +8,18 @@ import { TaskCheckpoint, TaskResult } from '../../../common/task-memory';
 
 export interface ModelCall { id: string; tool: string; args: Record<string, unknown>; }
 export interface ModelReply { outcome: 'message' | 'actions'; text: string; calls: ModelCall[]; continuation?: unknown[]; }
-export interface ModelTurnPolicy { allowMessage: boolean; }
+export interface ModelTurnPolicy { allowMessage: boolean; maxToolCalls?: number; responseStyle?: 'concise' | 'detailed'; }
+/** Only user-facing text snapshots; no reasoning or partial tool arguments. */
+export interface ModelResponseObserver { onText(text: string): void; }
 export class ModelProtocolError extends Error { constructor(message: string) { super(message); this.name = 'ModelProtocolError'; } }
-export interface ModelProvider { readonly id: string; readonly name?: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy): Promise<ModelReply>; }
+export interface ModelProvider { readonly id: string; readonly name?: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy, observer?: ModelResponseObserver): Promise<ModelReply>; }
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown>; }
-export interface ToolContext { environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: 'chat' | 'repository-analysis'; repository?: string; }
+export interface ToolContext { timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: 'chat' | 'repository-analysis'; repository?: string; }
 export interface ProjectContextSource { overview(projectPath: string, signal: AbortSignal): Promise<string>; }
 export interface ToolExecutor {
+    readonly progress?: import('./tool-progress').ToolProgressReporter;
+    /** Installed implementation capability, never supplied by model arguments. */
+    readonly concurrency?: 'parallel-read';
     readonly policyConstraints?: readonly import('./policy-constraints').ToolPolicyConstraint[];
     readonly middleware?: readonly ToolMiddlewareBinding[];
     readonly access?: ToolAccess;
@@ -47,6 +52,7 @@ export interface HarnessStore {
     pendingRuns(): Run[];
     run(id: string): Run;
     putRun(run: Run): void;
+    actionRecords(runId: string): Action[];
     actions(runId: string): Action[];
     action(id: string): Action;
     putAction(action: Action): void;
@@ -57,6 +63,7 @@ export interface HarnessStore {
     putInteraction(request: InteractionRequest): void;
     event(taskId: string, runId: string | undefined, type: string, data?: Record<string, unknown>): void;
     events(taskId: string): TaskEvent[];
+    timings?(taskId: string): import('../../../common/task-service').TaskTimingSummary[];
     recover(): void;
 }
 
@@ -68,13 +75,11 @@ export interface ToolHandler {
     bind(configuration: Record<string, unknown>): ToolExecutor;
 }
 export interface HandlerRegistration { handler: ToolHandler; module: string; version: string; }
+export interface ProjectToolLoader { load(project: string): Promise<ToolRegistration[]>; revision?(project: string): Promise<string | undefined>; }
 export class ToolRegistry {
     lifecycle?: import('./task-lifecycle').TaskLifecycle;
     environments?: import('../../environments/execution-environment').EnvironmentResolver;
     executions?: import('./tool-executions').ToolExecutionLifecycle;
-    private readonly relocationListeners = new Set<(project: string, references: ReadonlyMap<string, readonly string[]>) => void>();
-    onToolRelocation(listener: (project: string, references: ReadonlyMap<string, readonly string[]>) => void): () => void { this.relocationListeners.add(listener); return () => this.relocationListeners.delete(listener); }
-    relocateToolReferences(project: string, references: ReadonlyMap<string, readonly string[]>): void { for (const listener of this.relocationListeners) listener(project, references); }
     readonly families: ToolFamily[] = [];
     registerFamily(family: ToolFamily): void { if (this.families.some(item=>item.id===family.id) || !/^[a-z][a-z0-9_]{0,31}$/.test(family.id) || !Array.isArray(family.methods) || !family.methods.length || family.methods.length>40 || new Set(family.methods.map(method=>method.id)).size!==family.methods.length || family.methods.some(method=>!this.registrations.has(method.source)||!/^[a-z][a-z0-9_]{0,31}$/.test(method.id)||!method.name)) throw new Error("Invalid tool family registration."); this.families.push(family); }
     private readonly executors = new Map<string, ToolExecutor>();
@@ -82,7 +87,8 @@ export class ToolRegistry {
     private readonly modules = new Set<string>();
     private readonly handlers = new Map<string, HandlerRegistration>();
     private readonly projects = new Map<string, ToolRegistration[]>();
-    private projectLoader?: (project: string) => Promise<ToolRegistration[]>;
+    private projectLoader?: ProjectToolLoader;
+    private readonly projectRevisions = new Map<string, string>();
     private readonly loading = new Map<string, Promise<void>>();
     constructor(private readonly moduleId = 'builtin', private readonly moduleVersion = '1.0.0', readonly middleware = new ToolMiddlewareRegistry()) { }
     register(executor: ToolExecutor): void {
@@ -113,21 +119,30 @@ export class ToolRegistry {
         this.families.push(...scoped.families);
         this.modules.add(module.id);
     }
-    setProjectLoader(loader: (project: string) => Promise<ToolRegistration[]>): void { if (this.projectLoader) throw new Error('Project tool loader already installed.'); this.projectLoader = loader; }
+    setProjectLoader(loader: ProjectToolLoader): void { if (this.projectLoader) throw new Error('Project tool loader already installed.'); this.projectLoader = loader; }
     async refreshProject(project: string): Promise<void> {
         if (!this.projectLoader) return;
         const pending = this.loading.get(project); if (pending) return pending;
         const load = (async () => {
-            const entries = await this.projectLoader!(project); const names = new Set<string>();
-            for (const entry of entries) {
-                const name = entry.executor.definition.name;
-                const builtin = this.registrations.get(name);
-                if (!/^[a-z][a-z0-9_]{0,63}$/.test(name) || names.has(name) || (builtin && (!entry.manifestId || entry.module !== builtin.module))) throw new Error('Project tool registration conflicts with another tool.');
-                names.add(name);
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const before = await this.projectLoader!.revision?.(project);
+                if (before !== undefined && before === this.projectRevisions.get(project) && this.projects.has(project)) return;
+                const entries = await this.projectLoader!.load(project); const names = new Set<string>();
+                const after = await this.projectLoader!.revision?.(project);
+                if (before !== after) continue;
+                for (const entry of entries) {
+                    const name = entry.executor.definition.name;
+                    const builtin = this.registrations.get(name);
+                    if (!/^[a-z][a-z0-9_]{0,63}$/.test(name) || names.has(name) || (builtin && (!entry.manifestId || entry.module !== builtin.module))) throw new Error('Project tool registration conflicts with another tool.');
+                    names.add(name);
+                }
+                this.projects.set(project, entries);
+                if (after !== undefined) this.projectRevisions.set(project, after);
+                return;
             }
-            this.projects.set(project, entries);
+            throw new Error('Tool catalog changed repeatedly while loading. Retry with a stable catalog.');
         })(); this.loading.set(project, load);
-        try { await load; } catch (error) { this.projects.delete(project); throw error; } finally { this.loading.delete(project); }
+        try { await load; } catch (error) { this.projects.delete(project); this.projectRevisions.delete(project); throw error; } finally { this.loading.delete(project); }
     }
     catalog(project?: string): ToolRegistration[] { return project && this.projectLoader ? this.projects.get(project) || [] : [...this.registrations.values()]; }
     registration(name: string, project?: string, method?: string): ToolRegistration {

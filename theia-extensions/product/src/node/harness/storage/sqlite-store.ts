@@ -99,7 +99,12 @@ export class SqliteStore implements HarnessStore {
     run(id: string): Run { return this.get('runs', id); }
     putRun(run: Run): void { this.db.prepare('INSERT INTO runs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,body=excluded.body').run(run.id, run.taskId, run.state, JSON.stringify(run)); }
     private hydrateAction(action: Action & { resultRef?: string }): Action { if (action.result !== undefined) throw new Error('Unsupported task action format. Only referenced tool results are supported.'); return action.resultRef ? { ...action, result: this.result(action.taskId, action.resultRef).text } : action; }
-    actions(runId: string): Action[] { return this.list<Action>('actions', 'run_id', runId).map(action => this.hydrateAction(action)); }
+    actionRecords(runId: string): Action[] {
+        const records = this.list<Action>('actions', 'run_id', runId);
+        if (records.some(action => action.result !== undefined)) throw new Error('Unsupported task action format. Only referenced tool results are supported.');
+        return records;
+    }
+    actions(runId: string): Action[] { return this.actionRecords(runId).map(action => this.hydrateAction(action)); }
     action(id: string): Action { return this.hydrateAction(this.get('actions', id)); }
     putAction(action: Action): void {
         const { result, ...rest } = action; const stored = result !== undefined ? { ...rest, resultRef: this.storeResult(action.taskId, result) } : rest;
@@ -112,6 +117,9 @@ export class SqliteStore implements HarnessStore {
     putApproval(approval: Approval): void { this.db.prepare('INSERT INTO approvals VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(approval.id, approval.actionId, JSON.stringify(approval)); }
     event(taskId: string, runId: string | undefined, type: string, data: Record<string, unknown> = {}): void {
         this.db.prepare('INSERT INTO events(task_id,run_id,type,data,created_at) VALUES(?,?,?,?,?)').run(taskId, runId || null, type, JSON.stringify(data), Date.now());
+    }
+    timings(taskId: string): import('../../../common/task-service').TaskTimingSummary[] {
+        return this.db.prepare("SELECT json_extract(data,'$.stage') AS stage, count(*) AS count, sum(json_extract(data,'$.durationMs')) AS totalMs, max(json_extract(data,'$.durationMs')) AS maxMs FROM events WHERE task_id=? AND type='performance.span' GROUP BY json_extract(data,'$.stage') ORDER BY totalMs DESC").all(taskId).map(row => ({ stage: String(row.stage), count: Number(row.count), totalMs: Number(row.totalMs), maxMs: Number(row.maxMs) }));
     }
     events(taskId: string): TaskEvent[] {
         return this.db.prepare('SELECT * FROM (SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100) ORDER BY id').all(taskId).map(row => ({ id: row.id as number, taskId, runId: row.run_id as string | undefined, type: row.type as string, data: JSON.parse(row.data as string), createdAt: row.created_at as number }));

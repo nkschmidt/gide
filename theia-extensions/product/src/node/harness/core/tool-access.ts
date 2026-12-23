@@ -3,8 +3,6 @@ import { AccessCategory, AccessDecision } from '../../../common/tool-policy';
 import { Action } from '../../../common/task-service';
 import { OperationAnalysis, ToolEffect } from './command-analysis';
 export interface ToolAccess {
-    /** Explicitly removed capabilities; only these obsolete policy keys may be discarded. */
-    retiredCategories?: readonly string[];
     categories: AccessCategory[];
     classify(args: Record<string, unknown>, prepared: Record<string, unknown>): string;
     analyze?(args: Record<string, unknown>, prepared: Record<string, unknown>): OperationAnalysis;

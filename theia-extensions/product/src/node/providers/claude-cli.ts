@@ -91,7 +91,7 @@ export class ClaudeCliProvider implements ModelProvider {
     async respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy: ModelTurnPolicy = { allowMessage: true }): Promise<ModelReply> {
         const schema = { type: 'object', additionalProperties: false, properties: {
             outcome: { type: 'string', enum: policy.allowMessage ? ['message', 'actions'] : ['actions'] }, text: { type: 'string' },
-            calls: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false, properties: { tool: tools.length ? { type: 'string', enum: tools.map(tool => tool.name) } : { type: 'string' }, arguments: { type: 'string' } }, required: ['tool', 'arguments'] } }
+            calls: { type: 'array', maxItems: policy.maxToolCalls ?? 8, items: { type: 'object', additionalProperties: false, properties: { tool: tools.length ? { type: 'string', enum: tools.map(tool => tool.name) } : { type: 'string' }, arguments: { type: 'string' } }, required: ['tool', 'arguments'] } }
         }, required: ['outcome', 'text', 'calls'] };
         const history = messages.map(message => ({ role: message.role, text: message.text, ...(message.callId ? { callId: message.callId } : {}), ...(message.role === 'assistant' && message.continuation ? { calls: message.continuation.filter(item => (item as { type?: string }).type === 'function_call').map(item => { const call = item as { name: string; call_id: string; arguments: string }; return { tool: call.name, id: call.call_id, arguments: call.arguments }; }) } : {}) }));
         const input = JSON.stringify({ instructions, tools, messages: history });

@@ -81,27 +81,7 @@ test('one command runs in multiple registered repositories, but review binds eac
  await fs.unlink(path.join(f.project,'repositories/front'));await fs.symlink(f.base,path.join(f.project,'repositories/front'),'dir');await assert.rejects(()=>plan('front'),/link does not match/);
 });
 
-test('installed method relocation removes retired entries and keeps surviving policies and workflow scope',async t=>{
- const {scopeAccess}=require('../lib/node/harness/core/tool-access');const {WorkflowToolScope}=require('../lib/node/harness/core/workflow-tool-scope');const f=await fixture(t);
- for(const name of ['fixture_list','fixture_search','fixture_read'])f.registry.register({definition:{name,description:'Fixture capability.',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},access:scopeAccess({read:'allow'},undefined,['read']),prepare:async()=>({scope:'read'}),execute:async()=> 'ok'});
- const repositories={id:'repositories',name:'Repositories',description:'Repository tools.',methods:[{id:'list',source:'fixture_list',name:'List'},{id:'search',source:'fixture_search',name:'Search'}]};
- const files={id:'files',name:'Files',description:'File tools.',methods:[{id:'read',source:'fixture_read',name:'Read'}]};f.registry.registerFamily(repositories);f.registry.registerFamily(files);
- await f.tools.list(f.project);let saved=await f.tools.get(f.project,'builtin.repositories');await f.tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'list--read':'deny'}},saved.revision);
- saved=await f.tools.get(f.project,'builtin.files');await f.tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'read--read':'ask'}},saved.revision);
- repositories.methods=repositories.methods.filter(method=>method.id!=='search');files.methods.push({id:'search',source:'fixture_search',name:'Search'});
- const catalog=await f.tools.list(f.project);assert.deepEqual(catalog.errors,[]);assert.deepEqual(catalog.unavailable,[]);
- const repo=await f.tools.get(f.project,'builtin.repositories'),file=await f.tools.get(f.project,'builtin.files');
- assert.deepEqual(repo.methods.map(method=>method.id),['list']);assert.equal(repo.tool.policy['search--read'],undefined);assert.equal(repo.tool.policy['list--read'],'deny');assert.equal(file.tool.policy['read--read'],'ask');assert.equal(file.tool.policy['search--read'],'allow');
- const metadata=JSON.parse(await fs.readFile(path.join(f.tools.repository.root,'tools','.catalog.json'),'utf8'));assert.ok(!metadata['builtin.repositories'].includes('search--read'));
- await f.registry.refreshProject(f.project);const scope=new WorkflowToolScope(f.registry),context={projectPath:f.project};const task={workflow:{index:0,steps:[{tools:['builtin.files#search']}]}};
- assert.doesNotThrow(()=>scope.assert('files',task,context,'search'));assert.throws(()=>scope.assert('repositories',task,context,'search'),/not enabled/);
-});
-
-test('method relocation transfers policies and rewrites saved workflow selections and task snapshots, then removes the retired family',async t=>{
- const f=await fixture(t);const management={id:'tools',name:'Tools',description:'Manage tools.',methods:[{id:'list',source:'tools_list',name:'List'}]},executions={id:'executions',name:'Executions',description:'Manage executions.',methods:[{id:'get',source:'jobs_get',name:'Get'},{id:'cancel',source:'jobs_cancel',name:'Cancel'}]};f.registry.registerFamily(management);f.registry.registerFamily(executions);await f.tools.list(f.project);
- let saved=await f.tools.get(f.project,'builtin.executions');await f.tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'get--executions-read':'deny'}},saved.revision);await fs.mkdir(path.join(f.project,'workflows'));await fs.writeFile(path.join(f.project,'workflows','custom.json'),JSON.stringify({revision:1,steps:[{tools:['builtin.executions','builtin.executions#get']}]}));
- const r=runtimeFixture(t,f,async()=>({text:'done',calls:[]}));const task=r.store.task(r.task.id);task.workflow={steps:[{tools:['builtin.executions#get']}],index:0};r.store.putTask(task);
- f.registry.families.splice(f.registry.families.indexOf(executions),1);management.methods.push({id:'get_execution',source:'jobs_get',name:'Inspect execution'},{id:'cancel_execution',source:'jobs_cancel',name:'Cancel execution'});
- const catalog=await f.tools.list(f.project);assert.deepEqual(catalog.errors,[]);assert.deepEqual(catalog.unavailable,[]);saved=await f.tools.get(f.project,'builtin.tools');assert.equal(saved.tool.policy['get_execution--executions-read'],'deny');await assert.rejects(()=>fs.access(path.join(f.tools.repository.root,'tools','builtin.executions.json')));
- const document=JSON.parse(await fs.readFile(path.join(f.project,'workflows','custom.json'),'utf8'));assert.deepEqual(document.steps[0].tools,['builtin.tools#get_execution','builtin.tools#cancel_execution']);assert.deepEqual(r.store.task(r.task.id).workflow.steps[0].tools,['builtin.tools#get_execution']);assert.ok(!JSON.parse(await fs.readFile(path.join(f.tools.repository.root,'tools','.catalog.json'),'utf8'))['builtin.executions']);
+test('removing an installed family leaves old selections unavailable without rewriting tasks or policies',async t=>{
+ const {WorkflowToolScope}=require('../lib/node/harness/core/workflow-tool-scope');const f=await fixture(t);const family={id:'execution_fixture',name:'Fixture',description:'Fixture family.',methods:[{id:'get',source:'jobs_get',name:'Get'}]};f.registry.registerFamily(family);await f.tools.list(f.project);const task={workflow:{index:0,steps:[{tools:['builtin.execution_fixture#get']}]}};
+ f.registry.families.splice(f.registry.families.indexOf(family),1);await f.registry.refreshProject(f.project);assert.throws(()=>new WorkflowToolScope(f.registry).assert('execution_fixture',task,{projectPath:f.project},'get'),/not enabled/);assert.deepEqual(task.workflow.steps[0].tools,['builtin.execution_fixture#get']);await assert.rejects(()=>f.tools.get(f.project,'builtin.execution_fixture'),/not installed/);
 });

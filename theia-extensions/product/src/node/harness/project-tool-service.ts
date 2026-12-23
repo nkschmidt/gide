@@ -1,3 +1,4 @@
+import { ToolDefinitionSource, ToolAccessSettingsStore } from './core/tool-definitions';
 import { EnvironmentResolver } from '../environments/execution-environment';
 import { governedDataDirectory } from '../data-directory';
 import { MethodsImplementation } from './implementations/methods';
@@ -21,21 +22,21 @@ export class ProjectTools implements ProjectToolService {
     readonly implementations = new ImplementationRegistry();
     readonly executions: ToolExecutionService;
     readonly executors: ExecutorRegistry;
-    constructor(private readonly registry: ToolRegistry, private readonly policies: ToolPolicies, file = governedDataDirectory('runtime', 'executions.sqlite'), executors?: ExecutorRegistry, private readonly environments?: EnvironmentResolver) {
+    constructor(private readonly registry: ToolRegistry, private readonly policies: ToolPolicies, file = governedDataDirectory('runtime', 'executions.sqlite'), executors?: ExecutorRegistry, private readonly environments?: EnvironmentResolver, catalog?: { definitions?: ToolDefinitionSource; accessSettings?: ToolAccessSettingsStore }) {
         this.executors = executors || new ExecutorRegistry();
         if (!executors) { this.executors.register(new LocalProcessExecutor(join(dirname(file), 'tool-home'))); this.executors.register(new TypeScriptHandlerExecutor(join(dirname(file), 'ts-handler-home'))); }
-        this.repository = new ProjectToolRepository(this.implementations, registry, join(dirname(file), 'tool-catalog')); this.executions = new ToolExecutionService(this.repository, this.executors, new ExecutionStore(file), environments);
+        this.repository = new ProjectToolRepository(this.implementations, registry, join(dirname(file), 'tool-catalog'), catalog?.definitions, catalog?.accessSettings); this.executions = new ToolExecutionService(this.repository, this.executors, new ExecutionStore(file), environments);
         registry.environments = environments;
         registry.executions = this.executions.lifecycle;
         this.implementations.register(new HandlerImplementation(registry));
         for (const adapter of this.executors.catalog()) this.implementations.register(new ProcessImplementation(adapter, this.executions));
         this.implementations.register(new MethodsImplementation(this.implementations, registry));
         policies.useRepository(this.repository);
-        registry.setProjectLoader(project => this.registrations(project));
+        registry.setProjectLoader({ load: project => this.registrations(project), revision: project => this.repository.revision(project) });
     }
     onStart(): void { this.executions.onStart(); }
     onStop(): Promise<void> { return this.executions.onStop(); }
-    close(): void { this.repository.close(); this.executions.store.close(); }
+    close(): void { this.executions.store.close(); }
     private async registrations(project: string): Promise<ToolRegistration[]> {
         const result = await this.repository.list(project);
         if (result.errors.length) throw new SafeToolError(result.errors.join(' '));

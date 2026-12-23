@@ -965,3 +965,11 @@ ul.theia-aboutExtensions {
 
 .chat-composer .chat-dictation-live { box-sizing:border-box; width:100%; min-height:62px; max-height:200px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:#e4e4ea; font:inherit; line-height:1.65; }
 .chat-dictation-tentative { color:var(--theia-descriptionForeground,#a3a3b0); }
+
+.chat-timings { position: relative; font-size: 12px; }
+.chat-timings > summary { cursor: pointer; color: var(--theia-textLink-foreground); padding: 6px 8px; white-space: nowrap; }
+.chat-timings-content { position: absolute; right: 0; top: 100%; z-index: 20; width: min(520px, 75vw); max-height: 65vh; overflow: auto; padding: 16px; box-sizing: border-box; background: var(--theia-editorWidget-background); border: 1px solid var(--theia-widget-border); border-radius: 6px; box-shadow: 0 4px 16px #0005; }
+.chat-timings-content p { color: var(--theia-descriptionForeground); line-height: 1.5; }
+.chat-timings-content table { width: 100%; border-collapse: collapse; }
+.chat-timings-content th, .chat-timings-content td { padding: 6px; text-align: right; border-bottom: 1px solid var(--theia-widget-border); }
+.chat-timings-content th:first-child, .chat-timings-content td:first-child { text-align: left; overflow-wrap: anywhere; }

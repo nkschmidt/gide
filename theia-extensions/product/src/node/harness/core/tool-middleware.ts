@@ -39,8 +39,9 @@ export class ToolMiddlewarePipeline {
     policyRevision(executor: ToolExecutor, revision: string): string { const entries = this.registry.resolve(executor); return entries.length ? createHash('sha256').update(JSON.stringify({ revision, middleware: entries.map(({ middleware, configuration }) => ({ id: middleware.id, version: middleware.version, configuration })) })).digest('hex') : revision; }
     requiresApproval(executor: ToolExecutor): boolean { return !!executor.requiresApproval || this.registry.resolve(executor).some(item => item.middleware.requiresApproval); }
     async prepare(executor: ToolExecutor, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
-        const entries = this.registry.resolve(executor); const prepared = await executor.prepare(args, context);
-        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await middleware.prepared?.(args, prepared, context, configuration); }
+        const entries = this.registry.resolve(executor); const measured = <T>(stage: string, operation: () => Promise<T>) => context.timing ? context.timing.measure(stage, operation) : operation();
+        const prepared = await measured('tool.prepare_handler', () => executor.prepare(args, context));
+        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await measured(`middleware.${middleware.id}.prepare`, async () => middleware.prepared?.(args, prepared, context, configuration)); }
         context.signal.throwIfAborted(); return prepared;
     }
     review(executor: ToolExecutor, prepared: Record<string, unknown>, policy: PolicyVerdict): void { for (const { middleware, configuration } of this.registry.resolve(executor)) middleware.review?.(prepared, policy, configuration); }
@@ -48,16 +49,16 @@ export class ToolMiddlewarePipeline {
         const entries = this.registry.resolve(executor); const protectedOutput = entries.some(item => item.middleware.protectsOutput);
         // Protected tools return output to the pipeline. Their direct observer writes are withheld.
         const guarded = protectedOutput && context.execution ? { ...context, execution: { id: context.execution.id, signal: context.execution.signal, output: (_chunk: Buffer) => undefined, update: (_value: object) => undefined } } : context;
-        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await middleware.beforeExecute?.(guarded, configuration); }
+        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await (context.timing ? context.timing.measure(`middleware.${middleware.id}.before`, async () => middleware.beforeExecute?.(guarded, configuration)) : middleware.beforeExecute?.(guarded, configuration)); }
         let executionMetadata: ToolMiddlewareResult['execution'];
-        let result;
+        let result: Awaited<ReturnType<ToolExecutor['execute']>>;
         try { result = await (entries.some(item => item.middleware.reviewsOutputLocally) ? withLocalOutputReview(() => executor.execute(args, prepared, guarded)) : executor.execute(args, prepared, guarded)); }
         catch (error) { context.signal.throwIfAborted(); if (protectedOutput) throw new SafeToolError('Tool execution stopped or changed after review. Output withheld. Check repository state before retrying; completed effects were not rolled back.'); throw error; }
         if (protectedOutput && typeof result !== 'string') throw new SafeToolError('Protected execution did not return reviewable output. Output withheld.');
         if (typeof result === 'string') for (const { middleware, configuration } of [...entries].reverse()) {
             context.signal.throwIfAborted();
             try {
-                const next: string | ToolMiddlewareResult | undefined = await middleware.result?.(result as string, guarded, configuration);
+                const next: string | ToolMiddlewareResult | undefined = await (context.timing ? context.timing.measure(`middleware.${middleware.id}.result`, async () => middleware.result?.(result as string, guarded, configuration)) : middleware.result?.(result as string, guarded, configuration));
                 if (typeof next === 'string') result = next;
                 else if (next !== undefined) {
                     if (!next || typeof next.value !== 'string') throw new Error('Invalid middleware result.');

@@ -13,7 +13,6 @@ export interface ExecutionAdapter {
     validateProject(tool: ProjectTool, context: ToolContext): Promise<void>;
     readonly inputSchema?: Record<string, unknown>;
     inputSchemaFor?(tool: ProjectTool): Record<string, unknown>;
-    importInstallationConsent?(previous: ProjectTool, next: ProjectTool, context: ToolContext): Promise<void>;
     approveInstallation?(tool: ProjectTool, context: ToolContext): Promise<void>;
     prepare(tool: ProjectTool, context: ToolContext, inputs?: Record<string, unknown>): Promise<{ binding: Record<string, unknown>; review: ExecutionReview }>;
     execute(plan: ToolPlan, context: ToolContext, observer: ExecutionObserver): Promise<ExecutionResult>;
