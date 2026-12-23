@@ -1,3 +1,5 @@
+import { summarizeReads } from '../../../common/task-timeline';
+import { ToolResultSemantics } from '../core/tool-results';
 import { ToolProgressReporter } from '../core/tool-progress';
 import { scopeAccess } from '../core/tool-access';
 import { constants } from 'fs';
@@ -6,7 +8,8 @@ import { isAbsolute, relative, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import { OutputFilter, ToolContext, ToolExecutor } from '../core/contracts';
 
-export class SafeToolError extends Error { constructor(message: string) { super(message); this.name = 'SafeToolError'; } }
+import { SafeToolError } from '../core/tool-errors';
+export { SafeToolError } from '../core/tool-errors';
 export class OutputSizeLimit implements OutputFilter {
     filter(text: string): string {
         if (text.length > 100000) throw new SafeToolError('Content exceeds the 100,000-character limit. Narrow the request.');
@@ -17,6 +20,7 @@ export { DefaultPolicy } from '../core/tool-access';
 export const within = (root: string, file: string) => { const path = relative(root, file); return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path); };
 export const internalPath = (path: string): boolean => path.split(/[\\/]/).some(part => part === '.git');
 export class ReadFilesExecutor implements ToolExecutor {
+    readonly results:ToolResultSemantics={project:action=>({omitResult:true,readFiles:summarizeReads(action)}),failed:action=>summarizeReads(action).some(file=>file.status==='failed')};
     readonly concurrency = 'parallel-read' as const;
     readonly progress: ToolProgressReporter = { observe: (_args, _prepared, result) => {
         const files = (JSON.parse(result).files as { path: string; content?: string; digest?: string; error?: string }[]).filter(file => !file.error && typeof file.content === 'string').sort((a,b) => a.path.localeCompare(b.path));
@@ -73,8 +77,7 @@ export class ReadFilesExecutor implements ToolExecutor {
     }
     async execute(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<string> {
         const paths = this.paths(args);
-        // Preserve outstanding approvals written by the previous one-file implementation.
-        const expected = Array.isArray(prepared.files) ? prepared.files as Record<string, unknown>[] : paths.length === 1 && prepared.path ? [{ inputPath: paths[0], ...prepared }] : [];
+        const expected = Array.isArray(prepared.files) ? prepared.files as Record<string, unknown>[] : [];
         if (paths.length !== expected.length || paths.some((path, index) => path !== expected[index].inputPath)) throw new SafeToolError('The requested file list changed. Request the batch again.');
         const files: { path: string; content?: string; error?: string }[] = [];
         for (let index = 0; index < paths.length; index++) {

@@ -1,3 +1,11 @@
+import { ChangeSetArtifacts } from './modules/changeset-artifacts';
+import { RepositoryResearch, registerResearchBehavior } from './modules/repository-research';
+import { developmentInstructions } from './modules/development-guidance';
+import { registerSchedulePlanning } from './scheduling/planning';
+import { ScheduledTasks } from './scheduling/service';
+import { SqliteSchedules } from './scheduling/sqlite-schedules';
+import { CalendarTriggers, SystemClock } from './scheduling/triggers';
+import { registerScheduleTools } from './scheduling/tools';
 import { TaskLifecycle } from './core/task-lifecycle';
 import { ContextMaintenance } from './modules/context-maintenance';
 import { TaskContextMemory } from './modules/task-context-memory';
@@ -15,7 +23,7 @@ import { createWorkflowObservers } from './modules/repository-workflow-observer'
 import { projectIdentity } from './storage/project-layout';
 import { governedDataDirectory } from '../data-directory';
 import { registerDockerTools } from './modules/docker-tools';
-import { BuiltinFamilies } from './core/tool-families';
+import { BuiltinFamilies } from './modules/builtin-families';
 import { toolOperation } from '../../common/task-service';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { join } from 'path';
@@ -55,14 +63,19 @@ export class TaskServiceImpl implements TaskService {
     @inject(ToolPolicies) protected readonly policies: ToolPolicies;
     private store?: SqliteStore;
     private runtime?: TaskRuntime;
+    schedules!: ScheduledTasks;
+    private research!:RepositoryResearch;
+    private scheduleStore?:SqliteSchedules;
+    private scheduleTimer?:ReturnType<typeof setInterval>;
     private readonly memory = new ProjectMemory();
-    onStart(): void { this.engine(); }
+    scheduleService():ScheduledTasks{this.engine();return this.schedules;}
+    onStart(): void { this.engine(); if(this.scheduleTimer)return;this.scheduleTimer=setInterval(()=>{try{this.store!.recover();void this.schedules.dispatcher.tick().catch(()=>{});}catch{/* Retry recovery on the next timer tick. */}},1000);this.scheduleTimer.unref(); }
     private engine(): TaskRuntime {
         if (!this.runtime) {
             this.store = new SqliteStore(governedDataDirectory('runtime', 'tasks.sqlite'));
-            const tools = this.tools; tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers());
+            const tools = this.tools; tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(), new ChangeSetArtifacts());
             const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources); const maintenance = new ContextMaintenance(this.store,sources,taskMemory); tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
-            if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, tools.environments!.repository) });
+            if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, {list:project=>tools.environments!.profiles(project)}) });
             tools.registerModule({ id: 'builtin.files', version: '1.0.0', register: registry => registry.register(new ReadFilesExecutor()) });
             tools.registerModule({ id: 'builtin.questions', version: '1.0.0', register: registry => registry.register(new AskUserTool()) });
             tools.registerModule({ id: 'builtin.task-memory', version: '1.0.0', register: registry => registerTaskMemoryTools(registry, this.store!) });
@@ -74,8 +87,13 @@ export class TaskServiceImpl implements TaskService {
             tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand(workflows)); } });
             tools.registerModule({ id: 'builtin.changes', version: '1.0.0', register: registry => registerWriteTools(registry, workflows) });
             tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal) => this.contextIndex(project, signal), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
+            registerSchedulePlanning(tools.intents);
+            tools.registerModule({id:'builtin.schedules',version:'1.0.0',register:registry=>registerScheduleTools(registry,()=>this.schedules)});
             for (const family of BuiltinFamilies) if (family.methods.every(method => tools.catalog().some(item => item.executor.definition.name === method.source))) tools.registerFamily(family);
             this.runtime = new TaskRuntime(this.store, this.models, tools, this.policies, new OutputSizeLimit(), this.memory, workflows);
+            this.research=new RepositoryResearch(this.runtime,this.store,this.models);
+            this.scheduleStore=new SqliteSchedules(governedDataDirectory('runtime','tasks.sqlite'));
+            this.schedules=new ScheduledTasks(this.scheduleStore,this.store,this.runtime,{resolve:async project=>{const root=await realpath(project);await access(join(root,'project.theia-workspace'));return root;},prepare:async project=>{const root=await this.project(project);if(!await this.modelSelections.get(root))throw new Error('Choose a model connection for the scheduled task project.');return root;},workflow:async(project,id)=>{await this.workflows.get(project,id);}},new CalendarTriggers(),new SystemClock());
         }
         return this.runtime;
     }
@@ -84,20 +102,21 @@ export class TaskServiceImpl implements TaskService {
         const root = await realpath(path); await access(join(root, 'project.theia-workspace')); await changesetDirectory(root); this.engine(); await this.policies.initialize(root); await this.modelSelections.get(root); return root;
     }
     async list(projectPath: string): Promise<Task[]> { return this.engine().list(await this.project(projectPath)); }
-    async create(projectPath: string): Promise<Task> { return this.engine().create(await this.project(projectPath)); }
+    async create(projectPath: string, intent?:import('../../common/task-service').TaskIntent): Promise<Task> { return this.engine().create(await this.project(projectPath),intent); }
     async followUpOptions(taskId: string): Promise<import('../../common/workflow-service').WorkflowSummary[]> { return this.engine().followUpOptions(taskId); }
     async complete(taskId: string): Promise<void> { this.engine().complete(taskId); }
     async startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task> { return this.engine().startFollowUp(taskId, workflowId, requestId); }
     async setWorkflow(taskId: string, choice: string): Promise<void> { await this.engine().setWorkflow(taskId, choice); }
-    async snapshot(taskId: string): Promise<TaskSnapshot> { return this.engine().snapshot(taskId); }
+    async executionHistory(taskId:string,before?:number){return this.engine().executionHistory(taskId,before);}
+    async snapshot(taskId: string, executionId?: string): Promise<TaskSnapshot> { return this.engine().snapshot(taskId,executionId); }
     async saveDraft(taskId: string, text: string): Promise<void> { this.engine().saveDraft(taskId, text); }
     async send(taskId: string, text: string, requestId: string): Promise<void> { this.engine().send(taskId, text, requestId); }
     async resume(taskId: string): Promise<void> { this.engine().resume(taskId); }
     async cancel(taskId: string): Promise<void> { this.engine().cancel(taskId); }
     async respondInteraction(interactionId: string, response: InteractionResponse): Promise<void> { await this.engine().respondInteraction(interactionId, response); }
-    async readFiles(taskId: string, paths: string[]): Promise<void> { this.engine().readFiles(taskId, paths); }
+    async readFiles(taskId: string, paths: string[]): Promise<void> { this.engine().invoke(taskId, 'files_read', {paths}); }
     private async contextIndex(project: string, signal: AbortSignal): Promise<ProjectContextIndex> {
-        const index = await this.memory.index(project, signal); const tasks = this.engine().researchJobs(project);
+        const index = await this.memory.index(project, signal); this.engine(); const tasks = this.research.jobs(project);
         const { repositoryRevision } = await projectIdentity(project);
         for (const repo of index.repositories) {
             const analysis = tasks.find(task => task.kind === 'repository-analysis' && task.repository === repo.id && task.repositoryRevision === repositoryRevision);
@@ -118,7 +137,7 @@ export class TaskServiceImpl implements TaskService {
     async analyzeProject(projectPath: string): Promise<void> {
         const root = await this.project(projectPath);
         const { repositoryRevision } = await projectIdentity(root);
-        for (const job of this.engine().researchJobs(root)) {
+        for (const job of this.research.jobs(root)) {
             if (job.repositoryRevision !== repositoryRevision && ['running', 'awaiting_approval', 'waiting_input', 'waiting_review'].includes(job.state)) {
                 this.engine().cancel(job.id);
             }
@@ -130,7 +149,7 @@ export class TaskServiceImpl implements TaskService {
     async analyzeRepository(projectPath: string, repository: string): Promise<Task> {
         const root = await this.project(projectPath);
         await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, { projectPath: root, signal: AbortSignal.timeout(10000) });
-        return this.engine().analyzeRepository(root, repository, (await projectIdentity(root)).repositoryRevision);
+        return this.research.start(root, repository, (await projectIdentity(root)).repositoryRevision);
     }
-    onStop(): void { this.runtime?.shutdown(); /* Crash recovery handles any unfinished run on next startup. */ }
+    onStop(): void { if(this.scheduleTimer)clearInterval(this.scheduleTimer);this.schedules?.dispatcher.stop(); this.runtime?.shutdown(); /* Crash recovery handles any unfinished run on next startup. */ }
 }

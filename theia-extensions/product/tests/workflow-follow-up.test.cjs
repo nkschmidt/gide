@@ -1,3 +1,4 @@
+const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
@@ -37,7 +38,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
         return structuredClone(docs[id]);
     } };
     const registry = new ToolRegistry();
-    const engine = new WorkflowEngine(store, definitions, registry);
+    const engine = workflowEngine(store, definitions, registry);
     engine.register(registry);
     registry.register(new AskUserTool());
     registerTaskMemoryTools(registry, store);
@@ -56,7 +57,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
     source.workflow = {
         ...engine.snapshot(docs.development), phase: 'completed', index: 1,
         branches: { back: { base: 'main', branch: 'feature/docker', head: 'base-commit' } },
-        results: [{ stepId: 'review', revision: 2, summary: 'Docker was updated and verified.', approvedAt: 1,
+        results: [{ stepId: 'review', revision: 2, inputs: {}, summary: 'Docker was updated and verified.', approvedAt: 1,
             ready: [], done: [], artifacts: [{ path: 'changesets/docker.md', digest: 'approved-plan' }] }]
     };
     store.putTask(source);
@@ -133,7 +134,7 @@ test('workflow completion leaves the task writable; repeated workflows isolate a
     const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review', ['development']) };
     for (const doc of Object.values(docs)) doc.steps[0].approval = true;
     const definitions = { get: async (_project, id) => structuredClone(docs[id]), list: async () => Object.values(docs) };
-    const tools = new ToolRegistry(); const engine = new WorkflowEngine(store, definitions, tools); engine.register(tools); tools.register(new AskUserTool()); registerTaskMemoryTools(tools, store);
+    const tools = new ToolRegistry(); const engine = workflowEngine(store, definitions, tools); engine.register(tools); tools.register(new AskUserTool()); registerTaskMemoryTools(tools, store);
     let calls = 0; let discussionCalls = 0; const passes = new Map();
     const provider = scriptedProvider({ id: 'chain-fixture', respond: async (_messages, _tools, instructions) => {
         calls++;
@@ -187,7 +188,7 @@ test('a chat continuation proposal uses the same selection protocol and does not
     const store = new SqliteStore(path.join(root, 'tasks.sqlite')); let runtime;
     registerCleanup(t,async () => { runtime?.shutdown(); await new Promise(resolve => setTimeout(resolve, 30)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
     const docs = { development: document('development', 'Development', ['code-review']), 'code-review': document('code-review', 'Code Review') };
-    const tools = new ToolRegistry(); const engine = new WorkflowEngine(store, { get: async (_project, id) => structuredClone(docs[id]) }, tools); engine.register(tools); tools.register(new AskUserTool());
+    const tools = new ToolRegistry(); const engine = workflowEngine(store, { get: async (_project, id) => structuredClone(docs[id]) }, tools); engine.register(tools); tools.register(new AskUserTool());
     let count = 0;
     runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'route-fixture', respond: async (_messages, _tools, instructions) => ({ text: '', calls: [{ id: `route-${++count}`, tool: instructions.includes('WORKFLOW COMPLETED:') ? 'workflow_route' : 'ask_user', args: instructions.includes('WORKFLOW COMPLETED:') ? { id: 'code-review', reason: 'Review the implemented change.' } : { question: 'Which scenario should be reviewed?', options: [] } }] }) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const task = runtime.create(root); task.workflow = { ...engine.snapshot(docs.development), phase: 'completed', index: 1 }; task.workflowMode = 'selected'; store.putTask(task);

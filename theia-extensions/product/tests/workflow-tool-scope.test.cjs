@@ -1,3 +1,4 @@
+const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
@@ -8,7 +9,7 @@ async function until(fn){for(let n=0;n<300;n++){if(fn())return;await new Promise
 async function fixture(t,steps,respond,count=3,ask=false){
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'governed-step-tools-')));await fs.writeFile(path.join(root,'project.theia-workspace'),'{}');const store=new SqliteStore(path.join(root,'tasks.sqlite'));const registry=new ToolRegistry();registry.register(new AskUserTool());const executed=[];
  for(let n=0;n<count;n++)registry.register({access:scopeAccess({read:ask?'ask':'allow'}),definition:{name:`tool_${n}`,description:'Fixture capability.',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},prepare:async()=>({scope:'read'}),execute:async()=>{executed.push(n);return 'result '+n;}});
- const definitions={get:async()=>({id:'custom',name:'Fixture',revision:1,steps}),list:async()=>[]};const engine=new WorkflowEngine(store,definitions,registry);engine.register(registry);const runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fixture',respond:async(...args)=>!store.task(task.id).workflow.ready ? call('workflow_ready',{criteria:[]}) : respond(...args)})]),registry,new DefaultPolicy(),new OutputSizeLimit(),undefined,engine);const task=runtime.create(root);await engine.select(task.id,'custom');registerCleanup(t,()=>{runtime.shutdown();store.close();return fs.rm(root,{recursive:true,force:true});});return{root,store,registry,runtime,engine,task,executed};
+ const definitions={get:async()=>({id:'custom',name:'Fixture',revision:1,steps}),list:async()=>[]};const engine=workflowEngine(store,definitions,registry);engine.register(registry);const runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fixture',respond:async(...args)=>!store.task(task.id).workflow.ready ? call('workflow_ready',{criteria:[]}) : respond(...args)})]),registry,new DefaultPolicy(),new OutputSizeLimit(),undefined,engine);const task=runtime.create(root);await engine.select(task.id,'custom');registerCleanup(t,()=>{runtime.shutdown();store.close();return fs.rm(root,{recursive:true,force:true});});return{root,store,registry,runtime,engine,task,executed};
 }
 test('a thousand registered tools yield only the selected schemas plus support; guessed excluded calls never execute',async t=>{
  let turn=0;let denied;const f=await fixture(t,[step('research',['tool_1'])],async(messages,tools)=>{

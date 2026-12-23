@@ -1,3 +1,4 @@
+const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { test } = require('node:test');
@@ -118,7 +119,7 @@ test('memory tools provide paged exact data, search, and neighborhoods inside th
  await assert.rejects(() => invoke('task_memory_read_step', { id: 'missing', offset: 0, limit: 100 }), /not found/);
  await assert.rejects(() => invoke('task_memory_read_step', { id: 'study', offset: 0, limit: 100 }, { ...context, taskId: foreign.id }), /not found/);
  const { WorkflowEngine } = require('../lib/node/harness/core/workflow-engine');
- const instructions = await new WorkflowEngine(f.store, {}, tools).instructions(f.task);
+ const instructions = await workflowEngine(f.store, {}, tools).instructions(f.task);
  assert.ok(instructions.includes('"step":"study"'));
  assert.ok(!instructions.includes(previousReport.summary));
 

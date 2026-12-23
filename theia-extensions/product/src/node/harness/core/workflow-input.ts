@@ -1,7 +1,7 @@
-import { Task, toolOperation } from '../../../common/task-service';
+import { Task } from '../../../common/task-service';
 import { WorkflowRun } from '../../../common/workflow-run';
 import { HarnessStore } from './contracts';
-import { SafeToolError } from '../modules/file-tools';
+import { SafeToolError } from './tool-errors';
 
 export function workflowInput(store: HarnessStore, task: Task): { task: Task; workflow: WorkflowRun } {
     task = store.task(task.id);
@@ -16,14 +16,7 @@ export function workflowInputOverview(store: HarnessStore, task: Task): object {
     const reports = workflow?.results || [];
     const original = store.messageRecords(source.id).find(message => message.role === 'user' && !message.providerOnly);
     const artifacts = [...new Set(reports.flatMap(report => report.artifacts.map(artifact => artifact.path)))];
-    const delivery = store.runs(source.id).filter(run => run.workflowRunId === workflow!.instanceId).flatMap(run => store.actions(run.id)).filter(action =>
-        action.state === 'succeeded' && ['git_commit_changeset', 'git_pull_request', 'github_pull_request'].includes(toolOperation(action)))
-        .slice(-20).flatMap(action => {
-            try {
-                const result = JSON.parse(action.result || '');
-                return [{ repository: action.args.repository, operation: toolOperation(action), status: result.status, commit: result.commit, url: result.url }];
-            } catch { return []; }
-        });
+    const delivery = store.runs(source.id).filter(run=>run.workflowRunId===workflow.instanceId).flatMap(run=>store.actionRecords(run.id)).filter(action=>action.state==='succeeded'&&action.handoff).slice(-20).map(action=>action.handoff);
 
     return {
         taskId: source.id, sourceWorkflowRunId: workflow!.instanceId,

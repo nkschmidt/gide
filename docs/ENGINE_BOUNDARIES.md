@@ -1,0 +1,49 @@
+# Kernel extension boundaries
+
+The engine controls execution, durable state, workflow transitions and authorization. Installed features describe their capabilities through contracts. `TaskServiceImpl` composes those features; the kernel does not select implementations by tool name or import application modules.
+
+## Dependency direction
+
+```text
+Application composition
+  ├─ Built-in catalog and development guidance
+  ├─ Repository research, context maintenance and ChangeSet artifacts
+  ├─ Model, environment and local-review adapters
+  └─ Tool implementations and middleware
+                 │ implement / register
+                 ▼
+Kernel contracts and registries
+  ├─ TaskRuntime → tasks, runs, actions, interactions and context
+  ├─ WorkflowEngine → transitions, evidence and immutable artifact revisions
+  ├─ Policy + constraints + execution preauthorization
+  ├─ ToolMiddlewarePipeline + ToolExecutionLifecycle + ToolScheduler
+  └─ HarnessStore / ModelProviderSource / ToolEnvironments
+                 │ implemented by
+                 ▼
+SQLite, model transports, environment storage and native processes
+```
+
+Files in `harness/core` import only core files, common contracts and platform/library dependencies. Concrete modules live outside that directory. Architecture tests enforce this boundary, including dynamic imports.
+
+## Extension contracts
+
+- **TaskBehavior** defines visibility, automatic naming, workflow eligibility and evidence requirements for a registered task kind. Repository analysis registers a system behavior; `RepositoryResearch` owns repository selection and resumption. Non-workflow result hooks cannot replace active workflow transitions. Unknown persisted task kinds fail rather than falling back to chat behavior.
+- **TaskIntentDefinition** owns validated entry-point context, instructions and resource-change constraints. Installed implementations report canonical resource IDs, change types and revisions in `OperationAnalysis`. Editing checks successful reads from the current execution and rechecks constraints during approval.
+- **ToolResultSemantics** owns compact action presentation, partial failures and bounded handoff receipts. Handler bindings retain these semantics. The runtime persists presentation on action state changes; historical display does not need to infer behavior from a tool name. Canonical full results stay in referenced result storage.
+- **workflowAvailability** declares eligibility during workflow selection and between workflows. Names and prefixes never grant availability. Step selections, individual method permissions and current workflow checks still apply.
+- **TaskLifecycleParticipant.applies** selects the contexts in which an obligation participates. Observation, post-action handling, instructions, references, progress and completion all use the same applicability rule. Context maintenance owns its research exclusion.
+- **WorkflowArtifactSource** reads immutable artifact revisions and scoped targets. `ChangeSetArtifacts` implements the project Markdown policy; the state machine does not instantiate a filesystem document store.
+- **ToolEnvironments** exposes profile metadata, snapshots and scoped invocation. The kernel does not access the concrete secret repository. Asynchronous execution context is shared across handlers, native processes, middleware and output recording. `OutputProtection` receives a redactor through composition rather than constructing a local model inside the kernel.
+- **ModelGuidance** supplies installed feature instructions. Development instructions and the built-in family catalog belong to application modules. A bare engine remains usable with another catalog and task domain.
+
+## Execution invariants
+
+Standalone user invocations and model tool calls enter the same preparation, workflow scope, intent constraints, policies, approvals, middleware, execution tracking and result path. Parallel execution requires declared shared-read support and verified read-only semantics; mutations, interactions and workflow controls remain barriers. Output review occurs before publishing protected results.
+
+Task identity and execution context remain separate. A schedule edit opens a conversation on the existing identity; it does not create another sidebar task. Reopening an editing conversation repairs its schedule reservation if interruption occurred between the two store writes. Prior execution transcripts remain isolated and readable.
+
+Workflow results carry explicit dependency-revision maps, including an empty map for a root result. Missing maps do not count as current results. Obsolete single-file preparation and result shapes are not interpreted. No migration or compatibility loader is added.
+
+## Verification
+
+`tests/engine-boundaries.test.cjs` checks dependency direction and exercises synthetic task kinds and tools whose names are unknown to the engine. Existing suites cover workflow rework and continuation, source evidence, repository boundaries, provider recovery, middleware, environments, approval invalidation, scheduled execution, persistence, batching and cancellation.

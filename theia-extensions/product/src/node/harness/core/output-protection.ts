@@ -1,4 +1,4 @@
-import { LocalScriptReviewer, ScriptReviewer } from '../modules/local-script-review';
+export interface OutputRedactor { redact(text:string,signal:AbortSignal):Promise<string>; }
 /** Known values are replaced locally before any inference. No persistent secret cache. */
 export class KnownSecretMasker {
     private readonly variants: string[];
@@ -8,6 +8,6 @@ export class KnownSecretMasker {
 export interface OutputProtection { clean(text: string, masker: KnownSecretMasker, signal: AbortSignal): Promise<string>; }
 /** Output-only middleware, separate from environment resolution and script risk assessment. */
 export class LocalOutputProtection implements OutputProtection {
-    constructor(private readonly reviewer: Pick<ScriptReviewer,'redact'> = new LocalScriptReviewer()) { }
+    constructor(private readonly reviewer: OutputRedactor) { }
     async clean(text: string, masker: KnownSecretMasker, signal: AbortSignal): Promise<string> { signal.throwIfAborted(); const clean=await this.reviewer.redact(masker.mask(text),signal);signal.throwIfAborted();return masker.mask(clean); }
 }

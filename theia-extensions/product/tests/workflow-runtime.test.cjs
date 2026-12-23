@@ -1,3 +1,4 @@
+const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 const { scriptedProvider } = require('./scripted-provider.cjs');
@@ -33,7 +34,7 @@ async function fixture(t, steps, respond, observers = []) {
     const database = path.join(root, 'tasks.sqlite'); const store = new SqliteStore(database);
     const definition = { schemaVersion: 5, id: 'custom', name: 'Custom process', description: '', revision: 1, updatedAt: 1, steps };
     const definitions = { get: async (_project, id) => { if (id !== 'custom') throw new Error('Unknown workflow'); return structuredClone(definition); }, list: async () => [{ id: 'custom', name: 'Custom process', description: '', stepCount: steps.length, updatedAt: 1 }] };
-    const tools = new ToolRegistry(); tools.register(new AskUserTool()); const engine = new WorkflowEngine(store, definitions, tools, observers); engine.register(tools); tools.register(new ReadFilesExecutor()); registerGitTools(tools, engine); registerWriteTools(tools, engine);
+    const tools = new ToolRegistry(); tools.register(new AskUserTool()); const engine = workflowEngine(store, definitions, tools, observers); engine.register(tools); tools.register(new ReadFilesExecutor()); registerGitTools(tools, engine); registerWriteTools(tools, engine);
     for (const item of steps) { if (item.tools === undefined) item.tools = tools.catalog().filter(entry => !entry.executor.workflowOperations?.length || entry.executor.workflowOperations.every(operation => item.operations?.includes(operation))).map(entry => entry.executor.definition.name); delete item.operations; }
     const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Need clarification.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const task = runtime.create(project); const context = { projectPath: project, taskId: task.id, signal: new AbortController().signal, purpose: 'chat' };
@@ -69,7 +70,7 @@ test('clarification pauses the same step, approval survives recovery, and workfl
 
     assert.ok(f.runtime.snapshot(f.task.id).actions.some(action => action.tool === 'ask_user' && action.args.question === 'Which account type?' && action.state === 'succeeded'), 'question cards remain visible after the answer');
     await assert.rejects(() => f.runtime.approveStep(f.task.id, pending.revision - 1), /changed/);
-    const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = new WorkflowEngine(reopened, f.definitions, tools); engine.register(tools);
+    const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = workflowEngine(reopened, f.definitions, tools); engine.register(tools);
     let resumed = 0;
     const runtime = new TaskRuntime(reopened, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: async () => ++resumed === 1 ? call('workflow_ready', { criteria: [] }) : call('workflow_report', report('Finished.')) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     await runtime.approveStep(f.task.id, pending.revision); await until(() => reopened.task(f.task.id).state === 'waiting_workflow');
@@ -80,7 +81,7 @@ test('clarification pauses the same step, approval survives recovery, and workfl
     assert.throws(() => runtime.send(f.task.id, 'Reopen it', 'too-late'), /task is closed/i);
     assert.throws(() => runtime.resume(f.task.id), /task is closed/i);
     assert.throws(() => runtime.saveDraft(f.task.id, 'late draft'), /task is closed/i);
-    assert.throws(() => runtime.readFiles(f.task.id, ['app.ts']), /task is closed/i);
+    assert.throws(() => runtime.invoke(f.task.id, 'files_read', {paths:['app.ts']}), /task is closed/i);
     await assert.rejects(() => runtime.setWorkflow(f.task.id, 'chat'), /task is closed/i);
     assert.ok(runtime.snapshot(f.task.id).messages.some(message => message.text === 'Finished.'));
     assert.equal(reopened.events(f.task.id).filter(event => event.type === 'task.closed').length, 1);
@@ -146,7 +147,7 @@ test('workflow recommendation survives recovery and the user can choose a differ
     await until(() => f.store.task(f.task.id).state === 'waiting_input');
     const request = f.runtime.snapshot(f.task.id).interactions[0];
     f.runtime.shutdown();
-    const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = new WorkflowEngine(reopened, f.definitions, tools); engine.register(tools);
+    const reopened = new SqliteStore(f.database); const tools = new ToolRegistry(); const engine = workflowEngine(reopened, f.definitions, tools); engine.register(tools);
     let resumed = 0;
     const runtime = new TaskRuntime(reopened, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: async () => { resumed++; return { text: 'We can discuss it.', calls: [] }; } })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     await runtime.respondInteraction(request.id, { optionId: 'chat' });
@@ -201,7 +202,7 @@ test('Study completion continues into a saved ChangeSet and review under an expl
             case 2: return { ...call('workflow_report', report('Study complete.')), text: 'Study complete. Next: prepare the ChangeSet.' };
             case 3: return call('workflow_ready', { criteria: [] });
             case 4: return call('changeset_write', { name: 'next-step.md', body: '# Proposed change\n\nUpdate only the approved literal.', scope: [{ repository: 'back', paths: ['app.ts'] }], expectedDigest: null });
-            case 5: document = await f.engine.documents.read(f.project, 'next-step.md'); return call('workflow_report', report('ChangeSet ready for review.', [], [document.path]));
+            case 5: document = await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).read(f.project, 'next-step.md'); return call('workflow_report', report('ChangeSet ready for review.', [], [document.path]));
             default: assert.fail('Workflow must pause for review');
         }
     });
@@ -246,11 +247,11 @@ test('changed review documents invalidate approvals; changed plans invalidate mu
     const f = await fixture(t, editSteps()); await f.engine.select(f.task.id, 'custom'); f.engine.start(f.task.id); f.engine.ready({ criteria: [] }, f.context);
     const doc = await f.execute('changeset_write', { name: 'feature.md', body: '# First plan', scope: [{ repository: 'back', paths: ['app.ts'] }], expectedDigest: null });
     await f.engine.report(report('Approve this revision.', [], [doc.path]), f.context); const revision = f.store.task(f.task.id).workflow.pending.revision;
-    const changed = await f.engine.documents.write(f.project, 'feature.md', '# Changed plan', [{ repository: 'back', paths: ['app.ts'] }], doc.digest);
+    const changed = await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).write(f.project, 'feature.md', '# Changed plan', [{ repository: 'back', paths: ['app.ts'] }], doc.digest);
     await assert.rejects(() => f.engine.approve(f.task.id, revision), /changed after review/);
     f.engine.feedback(f.task.id); f.engine.ready({criteria:[]},f.context); await f.engine.report(report('Approve the changed plan.', [], [doc.path]), f.context);
     await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); f.engine.ready({ criteria: [] }, f.context);
-    await f.engine.documents.write(f.project, 'feature.md', '# Changed again', [{ repository: 'back', paths: ['app.ts'] }], changed.digest);
+    await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).write(f.project, 'feature.md', '# Changed again', [{ repository: 'back', paths: ['app.ts'] }], changed.digest);
     await assert.rejects(() => f.engine.authorize(f.context, 'branch-create', 'back'), /approved ChangeSet changed/);
     f.engine.revise({ stepId: 'plan', reason: 'The plan changed.' }, f.context); assert.equal(f.store.task(f.task.id).workflow.results.length, 0);
 });
@@ -266,7 +267,7 @@ test('path escapes, metadata, linked and hard-linked files, unapproved files and
     await fs.writeFile(path.join(f.project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedRepositories: [] }));
     await assert.rejects(() => tool.execute(args, prepared, f.context), /not connected/);
     assert.equal(await fs.readFile(outside, 'utf8'), 'Outside');
-    for (const name of ['../private.md', '/tmp/out.md', 'feature/plan.md']) await assert.rejects(() => f.engine.documents.read(f.project, name), /filename/);
+    for (const name of ['../private.md', '/tmp/out.md', 'feature/plan.md']) await assert.rejects(() => (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).read(f.project, name), /filename/);
 });
 
 test('new unrelated changes and external changes to task-owned files stop later writes', async t => {
@@ -386,7 +387,7 @@ test('review discussion cannot execute a selected mutating tool or turn prose in
 test('review safeguards survive reload and reject source changes at approval and later completion',async t=>{
  let identity='original';const observer={id:'fixture',name:'Fixture source',description:'Pin source.',capture:async()=>({fingerprint:identity,summary:'Changed files: app.ts',data:{files:['app.ts']}})};
  const f=await fixture(t,[{...step('review',[],true),reviewEvidence:['fixture']},step('verify')],undefined,[observer]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);await f.engine.report(report('Implementation ready.'),f.context);const revision=f.store.task(f.task.id).workflow.pending.revision;
- const reopened=new SqliteStore(f.database);const engine=new WorkflowEngine(reopened,f.definitions,f.tools,[observer]);identity='changed';await assert.rejects(()=>engine.approve(f.task.id,revision),/source state changed/);assert.equal(reopened.task(f.task.id).workflow.index,0);
+ const reopened=new SqliteStore(f.database);const engine=workflowEngine(reopened,f.definitions,f.tools,[observer]);identity='changed';await assert.rejects(()=>engine.approve(f.task.id,revision),/source state changed/);assert.equal(reopened.task(f.task.id).workflow.index,0);
  identity='original';await engine.approve(f.task.id,revision);assert.equal(reopened.task(f.task.id).workflow.index,1);engine.ready({criteria:[]},f.context);identity='changed';await assert.rejects(()=>engine.report(report('All verified.'),f.context),/Reviewed evidence/);assert.equal(reopened.task(f.task.id).closedAt,undefined);reopened.close();
 });
 

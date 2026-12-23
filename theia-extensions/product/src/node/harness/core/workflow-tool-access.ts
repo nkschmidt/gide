@@ -1,7 +1,7 @@
 import { InteractionRequest, InteractionResponse, StepToolAccess, ToolInteraction } from '../../../common/interaction';
 import { splitMethodRef } from '../../../common/tool-methods';
 import { HarnessStore, ToolContext, ToolRegistration, ToolRegistry } from './contracts';
-import { SafeToolError } from '../modules/file-tools';
+import { SafeToolError } from './tool-errors';
 
 /** User-reviewed additions to the current step; never edits project definitions or tool policies. */
 export class WorkflowToolAccess {

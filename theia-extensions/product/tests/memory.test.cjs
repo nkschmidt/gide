@@ -1,3 +1,5 @@
+const {RepositoryResearch,registerResearchBehavior}=require('../lib/node/harness/modules/repository-research');
+const {developmentInstructions}=require('../lib/node/harness/modules/development-guidance');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ProgressRunPolicy } = require('../lib/node/harness/core/run-progress');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
@@ -38,13 +40,15 @@ async function fixture(t, respond, budget) {
     execFileSync('git', ['init', '-q', repo]); await fs.writeFile(path.join(repo, 'main.ts'), code); await fs.writeFile(path.join(repo, 'README.md'), 'Synthetic invoice backend.');
     await fs.symlink(repo, path.join(project, 'repositories', 'back'));
     await fs.writeFile(path.join(project, 'project.theia-workspace'), JSON.stringify({ folders: [{ path: '.' }], governedProject: { name: 'Invoice project', description: 'Synthetic test project' }, governedRepositories: [{ id: 'back', path: repo }] }));
-    const store = new SqliteStore(path.join(root, 'runtime', 'tasks.sqlite')); const memory = new ProjectMemory(); const tools = new ToolRegistry(); tools.register(new ReadFilesExecutor()); registerRepositoryTools(tools);
-    let runtime;
-    registerMemoryTools(tools, { memory, store, index: (project, signal) => memory.index(project, signal), analyze: async (project, repository) => runtime.analyzeRepository(project, repository) });
-    runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Done.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), memory, undefined, undefined, budget);
+    const store = new SqliteStore(path.join(root, 'runtime', 'tasks.sqlite')); const memory = new ProjectMemory(); const tools = new ToolRegistry();registerResearchBehavior(tools);tools.guidance=developmentInstructions; tools.register(new ReadFilesExecutor()); registerRepositoryTools(tools);
+    let runtime,research;
+    registerMemoryTools(tools, { memory, store, index: (project, signal) => memory.index(project, signal), analyze: async (project, repository) => research.start(project, repository) });
+    const models=new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Done.', calls: [] })) })]);
+    runtime = new TaskRuntime(store, models, tools, new DefaultPolicy(), new OutputSizeLimit(), memory, undefined, undefined, budget);
+    research=new RepositoryResearch(runtime,store,models);
     const context = { projectPath: project, signal: new AbortController().signal };
     registerCleanup(t,async () => { runtime.shutdown(); await new Promise(resolve => setTimeout(resolve, 50)); store.close(); await fs.rm(root, { recursive: true, force: true }); });
-    return { root, project, repo, memory, store, runtime, tools, context };
+    return { root, project, repo, memory, store, runtime, research, models, tools, context };
 }
 async function observed(f) {
     const prepared = await f.tools.get('files_read').prepare({ paths: [sourcePath] }, f.context);
@@ -69,10 +73,10 @@ test('research reads evidence, publishes bounded memory, and new tasks retrieve 
         return { text: 'I will follow the existing transaction boundary.', calls: [] };
     });
     await fs.mkdir(path.join(f.project, 'context')); await fs.writeFile(path.join(f.project, 'context', 'project.md'), 'Shared invoice product. Legacy manual overview must be ignored.');
-    const research = f.runtime.analyzeRepository(f.project, 'back');
+    const research = f.research.start(f.project, 'back');
     assert.deepEqual(f.runtime.list(f.project), [], 'system research is not a user chat');
-    assert.equal(f.runtime.researchJobs(f.project)[0].id, research.id);
-    assert.equal(f.runtime.analyzeRepository(f.project, 'back').id, research.id, 'duplicate requests reuse the active research task');
+    assert.equal(f.research.jobs(f.project)[0].id, research.id);
+    assert.equal(f.research.start(f.project, 'back').id, research.id, 'duplicate requests reuse the active research task');
     await until(() => ['completed', 'failed'].includes(f.runtime.snapshot(research.id).task.state));
     assert.equal(f.runtime.snapshot(research.id).task.state, 'completed', JSON.stringify(f.runtime.snapshot(research.id).actions.map(action => action.error)));
     assert.deepEqual(f.runtime.list(f.project), [], 'completed research remains hidden');
@@ -97,7 +101,7 @@ test('stored system jobs stay separate from ordinary chats after recovery withou
     f.store.event(system.id, undefined, 'research.test-history');
     const recovered = new TaskRuntime(f.store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: async () => ({ text: '', calls: [] }) })]), f.tools, new DefaultPolicy(), new OutputSizeLimit(), f.memory);
     assert.deepEqual(recovered.list(f.project).map(task => task.id), [chat.id]);
-    assert.equal(recovered.researchJobs(f.project)[0].id, system.id);
+    assert.equal(new RepositoryResearch(recovered,f.store,f.models).jobs(f.project)[0].id, system.id);
     assert.ok(recovered.snapshot(system.id).events.some(event => event.type === 'research.test-history'));
     system.state = 'cancelled'; f.store.putTask(system);
     assert.deepEqual(recovered.list(f.project).map(task => task.id), [chat.id]);
@@ -140,7 +144,7 @@ test('ordinary tasks cannot publish memory and research without publication cann
     const f = await fixture(t);
     const publish = f.tools.get('context_publish'); assert.equal(publish.available(f.context), false);
     await assert.rejects(() => publish.prepare(publication(), f.context), /dedicated research/);
-    const research = f.runtime.analyzeRepository(f.project, 'back');
+    const research = f.research.start(f.project, 'back');
     await until(() => f.runtime.snapshot(research.id).task.state === 'failed');
     assert.match(f.runtime.snapshot(research.id).runs.at(-1).error, /without saving/);
     assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined);
@@ -200,7 +204,7 @@ test('an explicitly requested refresh saves the final map automatically, preserv
         return finishCall(generation);
     });
     generation = (await f.memory.publish(f.project, publication(), await observed(f), f.context.signal)).generation;
-    const job = f.runtime.analyzeRepository(f.project, 'back');
+    const job = f.research.start(f.project, 'back');
     assert.deepEqual(f.runtime.list(f.project), []);
     await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(f.runtime.snapshot(job.id).approvals.length, 0);
@@ -246,12 +250,12 @@ test('stalled research pauses with a clear progress reason and explicitly resume
         return finishCall();
     }, new ProgressRunPolicy(2));
     const revision = (await require('../lib/node/harness/storage/project-layout').projectIdentity(f.project)).repositoryRevision;
-    const job = f.runtime.analyzeRepository(f.project, 'back', revision);
+    const job = f.research.start(f.project, 'back', revision);
     await until(() => f.store.task(job.id).state === 'interrupted');
     const first = f.store.runs(job.id)[0];
     assert.equal(turns, 4); assert.equal(first.steps, 4); assert.match(first.error, /2 consecutive model turns without new progress/); assert.doesNotMatch(first.error, /internal error/);
     assert.ok(f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
-    const continued = f.runtime.analyzeRepository(f.project, 'back', revision); assert.equal(continued.id, job.id);
+    const continued = f.research.start(f.project, 'back', revision); assert.equal(continued.id, job.id);
     await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(turns, 6); assert.equal(f.store.runs(job.id).length, 2);
     assert.equal(f.store.runs(job.id).flatMap(run => f.store.actions(run.id)).filter(action => action.tool === 'files_read').length, 1);
@@ -260,12 +264,12 @@ test('stalled research pauses with a clear progress reason and explicitly resume
 
 test('research continuation never reuses a different provider or a changed repository registration', async t => {
     const f = await fixture(t, async () => call('repositories_list', {}), new ProgressRunPolicy(1));
-    const original = f.runtime.analyzeRepository(f.project, 'back', 'one'); await until(() => f.store.task(original.id).state === 'interrupted');
-    f.runtime.models.register(scriptedProvider({ id: 'alternate', respond: async () => ({ text: 'Not completed.', calls: [] }) })); f.runtime.models.selectProject(f.project, 'alternate');
-    const other = f.runtime.analyzeRepository(f.project, 'back', 'one'); assert.notEqual(other.id, original.id); assert.equal(other.providerId, 'alternate');
+    const original = f.research.start(f.project, 'back', 'one'); await until(() => f.store.task(original.id).state === 'interrupted');
+    f.models.register(scriptedProvider({ id: 'alternate', respond: async () => ({ text: 'Not completed.', calls: [] }) })); f.models.selectProject(f.project, 'alternate');
+    const other = f.research.start(f.project, 'back', 'one'); assert.notEqual(other.id, original.id); assert.equal(other.providerId, 'alternate');
     await until(() => f.store.task(other.id).state === 'failed');
-    f.runtime.models.selectProject(f.project, 'fake');
-    const changed = f.runtime.analyzeRepository(f.project, 'back', 'two'); assert.notEqual(changed.id, original.id);
+    f.models.selectProject(f.project, 'fake');
+    const changed = f.research.start(f.project, 'back', 'two'); assert.notEqual(changed.id, original.id);
     assert.equal(f.store.task(original.id).state, 'interrupted');
 });
 
@@ -280,7 +284,7 @@ test('autonomous analysis passes 24 turns and publishes without manual continuat
         return finishCall();
     });
     f.tools.register({ definition: { name: 'progress_probe', description: 'Read the next synthetic observation.', parameters: { type: 'object', properties: { page: { type: 'integer' } }, required: ['page'], additionalProperties: false } }, access: { categories: [{ id: 'read', label: 'Read', defaultDecision: 'allow' }], classify: () => 'read' }, prepare: async () => ({}), execute: async args => JSON.stringify({ observation: args.page }) });
-    const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => f.store.task(job.id).state === 'completed');
+    const job = f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(turns, 33); assert.equal(f.store.runs(job.id).length, 1);
     assert.ok(!f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
     assert.ok((await f.memory.index(f.project, f.context.signal)).repositories[0].context);
@@ -288,7 +292,7 @@ test('autonomous analysis passes 24 turns and publishes without manual continuat
 
 test('repeated identical research outputs stop a stalled loop with a specific explanation', async t => {
     let turns = 0; const f = await fixture(t, async () => { turns++; return call('repositories_list', {}); });
-    const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => f.store.task(job.id).state === 'interrupted');
+    const job = f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'interrupted');
     assert.equal(turns, 9); const run = f.store.runs(job.id)[0];
     assert.match(run.error, /8 consecutive model turns without new progress/);
     assert.doesNotMatch(run.error, /internal error/);
@@ -311,7 +315,7 @@ test('large research stages forty service cards and source files, publishes atom
         return finishCall();
     });
     for (let n = 0; n < count; n++) await fs.writeFile(path.join(f.repo, `service-${n}.ts`), `export const service${n} = ${n};\n`);
-    const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => ['completed', 'failed', 'interrupted'].includes(f.store.task(job.id).state));
+    const job = f.research.start(f.project, 'back'); await until(() => ['completed', 'failed', 'interrupted'].includes(f.store.task(job.id).state));
     assert.equal(f.store.task(job.id).state, 'completed', JSON.stringify(f.runtime.snapshot(job.id).actions.map(action => action.error)));
     const index = await f.memory.index(f.project, f.context.signal); assert.equal(index.repositories[0].context.topics.length, 40); assert.equal(index.repositories[0].context.coverage.covered, 40);
     const selected = await f.memory.get(f.project, 'back', [cards[39].id], f.context.signal); assert.equal(selected.topics.length, 1); assert.equal(selected.sources.length, 1);
@@ -341,7 +345,7 @@ test('final publication rejects uncovered inventory areas and proceeds only afte
         if (turn === 6) { const state = JSON.parse(messages.filter(message => message.role === 'tool').at(-1).text); assert.equal(state.pending, 1); assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined); return call('files_read', { paths: ['repositories/back/README.md'] }); }
         return call('context_stage', { repository: 'back', topics: [{ id: 'operations/documentation', areas: ['operations/documentation'], title: 'Documentation', summary: 'Repository introduction.', whenToUse: 'When locating the repository introduction.', facts: [{ text: 'The repository includes an introductory README.', evidence: ['README.md'] }], examples: [], unknowns: [] }] });
     });
-    const job = f.runtime.analyzeRepository(f.project, 'back'); await until(() => ['completed', 'interrupted'].includes(f.store.task(job.id).state)); assert.equal(f.store.task(job.id).state, 'completed');
+    const job = f.research.start(f.project, 'back'); await until(() => ['completed', 'interrupted'].includes(f.store.task(job.id).state)); assert.equal(f.store.task(job.id).state, 'completed');
     const attempts = f.runtime.snapshot(job.id).actions.filter(action => action.tool === 'context_publish'); assert.equal(attempts.length, 2); assert.equal(attempts[0].state, 'failed'); assert.equal(attempts[1].state, 'succeeded');
     assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context.coverage.pending, 0);
 });
@@ -380,6 +384,6 @@ test('resync revalidates saved topics before new cards and explicitly retires ob
   return finishCall(generation);
  });
  generation=(await f.memory.publish(f.project,publication(),await observed(f),f.context.signal)).generation;
- const job=f.runtime.analyzeRepository(f.project,'back');await until(()=>f.store.task(job.id).state==='completed');
+ const job=f.research.start(f.project,'back');await until(()=>f.store.task(job.id).state==='completed');
  assert.match(rejected,/First revalidate saved topics/);const index=await f.memory.index(f.project,f.context.signal);assert.deepEqual(index.repositories[0].context.topics.map(t=>t.id).sort(),['architecture','services/invoices']);assert.notEqual(index.repositories[0].context.generation,generation);
 });

@@ -16,7 +16,7 @@ export interface ExecutionReview { fields: { label: string; value: string }[]; w
 export interface ToolPlan extends SavedTool { environment?: import('./environment-service').EnvironmentSnapshot;
     project: string; inputs?: Record<string, unknown>; binding: Record<string, unknown>; review: ExecutionReview;
 }
-export interface ToolJob { environment?: import('./environment-service').EnvironmentSnapshot;
+export interface ToolJob { ownerId?:string; taskExecutionId?:string; environment?: import('./environment-service').EnvironmentSnapshot;
     id: string; project: string; taskId?: string; inputs?: Record<string, unknown>; tool?: ProjectTool; method?: string;
     state: 'running' | 'cancelling' | 'passed' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted';
     startedAt: number; finishedAt?: number; exitCode?: number | null; signal?: string | null;

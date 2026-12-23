@@ -23,7 +23,7 @@ export class HandlerImplementation implements ToolImplementation {
         const { registration, executor: source } = this.resolve(saved.tool.implementation.configuration);
         const executor: ToolExecutor = {
             definition: { ...source.definition, name: saved.tool.toolName, description: saved.tool.description },
-            progress: source.progress, concurrency: source.concurrency, policyConstraints: source.policyConstraints, middleware: source.middleware, workflowOperations: source.workflowOperations, workflowSupport: saved.origin === 'builtin' && source.workflowSupport, turnControl: source.turnControl, requiresApproval: source.requiresApproval, interaction: source.interaction,
+            workflowAvailability:source.workflowAvailability, results:source.results, approvalScope:source.approvalScope,approvalDelegation:source.approvalDelegation, progress: source.progress, concurrency: source.concurrency, policyConstraints: source.policyConstraints, middleware: source.middleware, workflowOperations: source.workflowOperations, workflowSupport: saved.origin === 'builtin' && source.workflowSupport, turnControl: source.turnControl, requiresApproval: source.requiresApproval, interaction: source.interaction,
             available: source.available?.bind(source), prepare: source.prepare.bind(source), execute: source.execute.bind(source), respond: source.respond?.bind(source)
         };
         return { executor, access: this.registry.middleware.access(source), module: registration.module, version: registration.version, revision: saved.revision, manifestId: saved.tool.id, handlerId: registration.handler.id, handlerTool: source.definition.name };

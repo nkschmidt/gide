@@ -1,14 +1,11 @@
+import { methodsExecutor } from '../core/tool-methods';
 import { ProjectTool, SavedTool } from '../../../common/project-tool-service';
 import { ToolMethodSpec, methodTool } from '../../../common/tool-methods';
-import { ToolContext, ToolDefinition, ToolExecutor, ToolRegistration, ToolRegistry } from '../core/contracts';
+import { ToolContext, ToolRegistration, ToolRegistry } from '../core/contracts';
 import { ImplementationRegistry, ToolImplementation } from '../core/implementations';
 import { builtinTemplates } from '../core/tool-families';
 import { SafeToolError } from '../modules/file-tools';
 import { accessRequirements, analyzeToolAction } from '../core/tool-access';
-export function methodsExecutor(name: string, description: string, methods: Record<string, ToolRegistration>): ToolExecutor {
-    const definition: ToolDefinition = { name, description, parameters: { type: 'object', properties: { call: { anyOf: Object.entries(methods).map(([id, entry]) => ({ type: 'object', description:entry.executor.definition.description, properties: { method: { type: 'string', enum: [id] }, arguments: entry.executor.definition.parameters }, required: ['method','arguments'], additionalProperties: false })) } }, required: ['call'], additionalProperties: false } };
-    return { definition, methods, workflowOperations: [...new Set(Object.values(methods).flatMap(item => item.executor.workflowOperations || []))], prepare: async()=>{throw new SafeToolError('Choose a declared method.');}, execute: async()=>{throw new SafeToolError('Choose a declared method.');} };
-}
 export class MethodsImplementation implements ToolImplementation {
     readonly id = 'methods';
     constructor(private readonly implementations: ImplementationRegistry, private readonly registry: ToolRegistry) { }

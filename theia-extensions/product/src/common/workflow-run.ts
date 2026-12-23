@@ -4,7 +4,7 @@ export type WorkflowOperation = typeof WorkflowOperations[number];
 export interface CriterionResult { index: number; status: 'met' | 'unmet' | 'not_applicable'; explanation: string; references: string[]; }
 export interface WorkflowArtifact { path: string; digest: string; }
 export interface WorkflowObservation { fingerprint: string; data?: Record<string, unknown>; summary?: string; }
-export interface WorkflowStepResult { stepId: string; revision: number; summary: string; ready: CriterionResult[]; done: CriterionResult[]; artifacts: WorkflowArtifact[]; approvedAt?: number; inputs?: Record<string, number>; observations?: Record<string, WorkflowObservation>; }
+export interface WorkflowStepResult { stepId: string; revision: number; summary: string; ready: CriterionResult[]; done: CriterionResult[]; artifacts: WorkflowArtifact[]; approvedAt?: number; inputs: Record<string, number>; observations?: Record<string, WorkflowObservation>; }
 export interface WorkflowRun {
     instanceId: string; startedAt: number; completedAt?: number; nextWorkflows: string[]; input?: { workflowRunId: string; requestId: string };
     id: string; name: string; definitionRevision: number; steps: WorkflowStep[]; index: number;

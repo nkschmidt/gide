@@ -23,6 +23,7 @@ A task can move from **Development → Code Review → another configured workfl
 | Capability | How it works |
 | --- | --- |
 | **Work across repositories** | Connect several Git repositories to one project while keeping project memory and task artifacts separate from source checkouts. |
+| **Schedule recurring work** | Keep one scheduled task with isolated execution histories. Use one-time, interval, calendar or completion-based schedules while working in any project. Workflow reviews and tool approvals remain in effect. |
 | **Follow an editable process** | Development and Code Review templates become independent project workflows. Configure step dependencies, review gates, available tools, rework targets, and workflow continuations. |
 | **Keep useful project memory** | Analyze architecture, functional modules, services, and conventions into searchable topics. The model retrieves relevant topics when needed; the kernel tracks source changes and memory freshness. |
 | **Use governed tools** | Installed code owns immutable built-in definitions; custom tools are installed IDE-wide. Both expose named methods. Projects inherit policies and can override Allow / Ask / Deny decisions. Workflow steps expose only their selected methods to the model. |
@@ -50,6 +51,10 @@ Download the package for your OS and CPU from [GitHub Releases](https://github.c
 Unsigned packages can trigger OS trust prompts. Review the release source and checksums before granting permission. On macOS, explicit approval may be required in **System Settings → Privacy & Security**. Windows may show a SmartScreen warning. These packages do not contain a publisher certificate.
 
 Release assets include `SHA256SUMS`. Verify a downloaded file against its listed digest; for example, use `shasum -a 256` on macOS, `sha256sum` on Linux, or `Get-FileHash -Algorithm SHA256` in PowerShell.
+
+### Upgrading from 0.3.0
+
+Version 0.4.0 uses a new task database format and does not migrate older history. Close every IDE instance, back up the task database and its SQLite companion files, and start with a fresh task database. See the [release notes](packaging/release/NOTES.md#upgrading-from-030) for exact paths. Keep the backup if you need the earlier history.
 
 ### First launch
 
@@ -197,7 +202,7 @@ Shared execution interfaces provide observable status, cancellation, bounded res
 
 Project context organizes architectural and functional knowledge into discoverable topics backed by repository evidence. Task memory uses the existing durable history, compact summaries, and references to prior steps and tool results. The model can load the relevant evidence instead of receiving every historical message and file on each turn.
 
-Source-observation and freshness rules belong to the kernel. A workflow cannot silently disable them by removing a memory-update step; current source evidence remains the authority when repository state changes or work is reverted.
+The kernel enforces registered source-observation and freshness obligations independently of workflow steps. A workflow cannot silently disable them by removing a memory-update step; current source evidence remains the authority when repository state changes or work is reverted.
 
 ### Project boundaries and local processes
 
@@ -236,6 +241,8 @@ applications/
 - User projects, credentials, databases, downloaded models, toolchains, and generated installers are excluded from source control and release source archives.
 
 ## Documentation
+
+- [Kernel extension boundaries](docs/ENGINE_BOUNDARIES.md)
 
 - [Task and workflow lifecycle](docs/WORKFLOW-LIFECYCLE.md)
 - [Project context and freshness](docs/PROJECT_CONTEXT.md)

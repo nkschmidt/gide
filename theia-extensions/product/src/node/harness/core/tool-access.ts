@@ -14,7 +14,8 @@ export function analyzeToolAction(access: ToolAccess, args: Record<string, unkno
     const analysis = access.analyze?.(args, prepared) || { category, effects: ['unknown'] as const };
     const effects = ['read', 'write', 'delete', 'network', 'publish', 'execute', 'unknown'];
     if (analysis.category !== category || !access.categories.some(item => item.id === category) || !Array.isArray(analysis.effects) || !analysis.effects.length || analysis.effects.some(effect => !effects.includes(effect))) throw new Error('Tool implementation returned inconsistent operation semantics.');
-    return { category, effects: [...new Set(analysis.effects)].sort(), ...(analysis.unrecognizedFlags?.length ? { unrecognizedFlags: [...new Set(analysis.unrecognizedFlags)].sort() } : {}) };
+    if (analysis.resources?.some(resource => !resource.type || !resource.id || !['read','create','update','delete'].includes(resource.change) || resource.revision !== undefined && typeof resource.revision !== 'string')) throw new Error('Invalid installed resource operation metadata.');
+    return { ...(analysis.resources ? { resources: analysis.resources } : {}), category, effects: [...new Set(analysis.effects)].sort(), ...(analysis.unrecognizedFlags?.length ? { unrecognizedFlags: [...new Set(analysis.unrecognizedFlags)].sort() } : {}) };
 }
 /** Independent policy constraints compose; Allow never overrides another constraint's Ask/Deny. */
 export function accessRequirements(access: ToolAccess, args: Record<string, unknown>, prepared: Record<string, unknown>): string[] {

@@ -1,3 +1,5 @@
+import { ScheduleService, TaskSchedule } from '../common/schedule-service';
+import { ProjectButton } from './project-button';
 import { TaskTimings } from './task-timings';
 import { SpeechSetup } from './speech/speech-setup';
 import { DictationSession } from './speech/dictation-session';
@@ -18,7 +20,7 @@ import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
 import { Message } from '@theia/core/lib/browser/widgets/widget';
 import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { CommandService } from '@theia/core/lib/common/command';
-import { Action, ReadFileSummary, Task, TaskService, TaskSnapshot } from '../common/task-service';
+import { Action, ReadFileSummary, Task, TaskService, TaskSnapshot, TaskExecutionSummary } from '../common/task-service';
 import { InteractionRequest } from '../common/interaction';
 import { buildTaskTimeline, readPaths, summarizeReads } from '../common/task-timeline';
 import { OpenerService, open } from '@theia/core/lib/browser';
@@ -41,8 +43,8 @@ function publicationResult(action: Action): { status: 'published' | 'created' | 
     return undefined;
 }
 
-function Icon({ name }: { name: 'plus' | 'send' | 'stop' | 'history' | 'chat' | 'search' | 'microphone' }): React.ReactElement {
-    const paths = { microphone: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8', plus: 'M12 5v14M5 12h14', send: 'M12 19V5m-6 6 6-6 6 6', stop: 'M7 7h10v10H7z', history: 'M4 5h16v14H4zM9 5v14', chat: 'M20 11a8 8 0 0 1-8 8H5l-3 3V11a9 9 0 0 1 18 0Z', search: 'm20 20-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z' };
+function Icon({ name }: { name: 'plus' | 'send' | 'stop' | 'history' | 'chat' | 'search' | 'microphone' | 'clock' }): React.ReactElement {
+    const paths = { clock:'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M12 7v5l3 2', microphone: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8', plus: 'M12 5v14M5 12h14', send: 'M12 19V5m-6 6 6-6 6 6', stop: 'M7 7h10v10H7z', history: 'M4 5h16v14H4zM9 5v14', chat: 'M20 11a8 8 0 0 1-8 8H5l-3 3V11a9 9 0 0 1 18 0Z', search: 'm20 20-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z' };
     return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} fill={name === 'stop' ? 'currentColor' : 'none'} /></svg>;
 }
 
@@ -66,6 +68,13 @@ export class ProjectChatWidget extends ReactWidget {
     private readonly pendingPublicationLinks = new Set<string>();
     @inject(ProjectService) protected readonly projects: ProjectService;
     @inject(OpenerService) protected readonly opener: OpenerService;
+    @inject(ScheduleService) protected readonly scheduleService:ScheduleService;
+    private scheduled:TaskSchedule[]=[];
+    private selectedExecutionId?:string;
+    private olderExecutions:TaskExecutionSummary[]=[];
+    private executionCursor?:number;
+    private executionHistoryLoaded=false;
+    private backgroundAttention:{projectPath:string;title:string;scheduleId:string;state:string}[]=[];
     protected conversations: Task[] = [];
     protected snapshot?: TaskSnapshot;
     protected activeId?: string;
@@ -207,9 +216,11 @@ export class ProjectChatWidget extends ReactWidget {
     protected async initializeTasks(): Promise<void> {
         try {
             this.conversations = await this.tasks.list(this.projectPath);
+            this.scheduled=await this.scheduleService.list(this.projectPath);
+            this.backgroundAttention=(await this.scheduleService.attention()).filter(item=>item.projectPath!==this.projectPath);
             try { this.activeId = localStorage.getItem(`${this.storageKey}:selected`) || undefined; } catch { /* Selection is optional. */ }
             if (!this.conversations.some(task => task.id === this.activeId)) {
-                this.activeId = this.conversations[0]?.id;
+                this.activeId = this.conversations.find(task=>!task.scheduleId)?.id || this.conversations[0]?.id;
             }
             if (!this.conversations.length) this.activeId = (await this.tasks.create(this.projectPath)).id;
             await this.refresh();
@@ -221,10 +232,12 @@ export class ProjectChatWidget extends ReactWidget {
         this.refreshing = true;
         try {
             this.conversations = await this.tasks.list(this.projectPath);
+            this.scheduled=await this.scheduleService.list(this.projectPath);
+            this.backgroundAttention=(await this.scheduleService.attention()).filter(item=>item.projectPath!==this.projectPath);
             for (const task of this.conversations) if (isTaskClosed(task)) this.drafts.delete(task.id);
             const id = this.activeId;
             if (id) {
-                const snapshot = await this.tasks.snapshot(id);
+                const snapshot = await this.tasks.snapshot(id,this.selectedExecutionId);
                 if (id === this.activeId) {
                     this.conversations = this.conversations.map(task => task.id === id ? snapshot.task : task);
                     for (const action of snapshot.actions) {
@@ -239,6 +252,7 @@ export class ProjectChatWidget extends ReactWidget {
                     const transcript = this.node.querySelector('.chat-transcript');
                     const following = !transcript || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
                     if (this.snapshot?.messages.length !== snapshot.messages.length || this.snapshot?.actions.length !== snapshot.actions.length || this.snapshot?.interactions.length !== snapshot.interactions.length || following && this.snapshot?.response?.text !== snapshot.response?.text) this.scrollToLatest = true;
+                    if(this.snapshot?.task.executionId && this.snapshot.task.executionId!==snapshot.task.executionId){this.drafts.delete(id);this.dictation.cancel();}
                     this.snapshot = snapshot;
                     if (!isTaskClosed(snapshot.task) && snapshot.task.workflow?.phase === 'completed') {
                         try {
@@ -282,6 +296,7 @@ export class ProjectChatWidget extends ReactWidget {
     }
     protected selectTask(id: string): void {
         if (id !== this.activeId) this.dictation.cancel();
+        this.selectedExecutionId=undefined;this.olderExecutions=[];this.executionCursor=undefined;this.executionHistoryLoaded=false;
         this.activeId = id; this.followUpOptions = []; this.followUpError = ''; this.snapshot = undefined; this.scrollToLatest = true;
         this.rememberActiveTask();
         void this.refresh().catch(error => { this.storageWarning = this.errorText(error); this.update(); }); this.update();
@@ -331,16 +346,50 @@ export class ProjectChatWidget extends ReactWidget {
             this.selectTask(task.id);
         });
     }
+    private renderScheduledControls(task:Task,snapshot?:TaskSnapshot):React.ReactNode {
+        const schedule=this.scheduled.find(item=>item.taskId===task.id);
+        if(!schedule)return null;
+        const next=schedule.enabled&&schedule.nextAt?`Next run · ${new Date(schedule.nextAt).toLocaleString('en',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZoneName:'short'})}`:schedule.enabled?'Waiting for completion':'Schedule paused';
+        const executions=[...this.olderExecutions,...snapshot?.executions||[]].filter((entry,index,all)=>all.findIndex(item=>item.id===entry.id)===index).sort((a,b)=>b.number-a.number);
+        return <section className="scheduled-controls" aria-label="Scheduled task controls">
+            <div className="scheduled-controls-heading">
+                <div className="scheduled-controls-summary"><strong>{schedule.title}</strong><small>{next}</small></div>
+                <div className="scheduled-controls-actions" role="toolbar" aria-label="Schedule actions">
+                    <ProjectButton variant="secondary" disabled={this.busy} onClick={()=>this.newScheduledChat(schedule.id)}><span className="codicon codicon-edit" aria-hidden="true"/>Edit</ProjectButton>
+                    <ProjectButton variant="secondary" disabled={this.busy} onClick={()=>void this.perform(async()=>{await this.scheduleService.pause(this.projectPath,schedule.id,schedule.revision,schedule.enabled);})}><span className={`codicon codicon-${schedule.enabled?'debug-pause':'play'}`} aria-hidden="true"/>{schedule.enabled?'Pause':'Resume'}</ProjectButton>
+                    <ProjectButton variant="primary" disabled={this.busy||!!schedule.activeExecutionId} onClick={()=>void this.perform(()=>this.scheduleService.runNow(this.projectPath,schedule.id))}><span className="codicon codicon-play" aria-hidden="true"/>Run now</ProjectButton>
+                    <ProjectButton variant="danger" className="scheduled-remove" aria-label="Remove scheduled task" title="Remove scheduled task" disabled={this.busy||!!schedule.activeExecutionId} onClick={()=>void this.perform(async()=>{await this.scheduleService.remove(this.projectPath,schedule.id,schedule.revision);this.activeId=undefined;this.snapshot=undefined;})}><span className="codicon codicon-trash" aria-hidden="true"/></ProjectButton>
+                </div>
+            </div>
+            <div className="scheduled-execution-row"><label className="scheduled-execution-picker"><span>Execution</span><select className="project-select" value={this.selectedExecutionId||''} onChange={event=>{this.selectedExecutionId=event.target.value||undefined;this.snapshot=undefined;void this.refresh();}}><option value="">Current execution</option>{executions.map(execution=><option value={execution.id} key={execution.id}>#{execution.number} · {new Date(execution.createdAt).toLocaleString('en',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})} · {stateLabel(execution.state)}</option>)}</select></label>
+                {(this.executionCursor||!this.executionHistoryLoaded&&snapshot?.executions?.length===50&&snapshot.executions[0].number>1)&&<ProjectButton variant="secondary" disabled={this.busy} onClick={()=>void this.perform(async()=>{const page=await this.tasks.executionHistory(task.id,this.executionCursor||snapshot?.executions?.[0].number);this.olderExecutions.push(...page.items);this.executionCursor=page.nextBefore;this.executionHistoryLoaded=true;})}>Load older executions</ProjectButton>}
+            </div>
+            {!this.selectedExecutionId && task.intent?.id==='schedule-planning' && task.intent.data?.scheduleId===schedule.id && !isTaskClosed(task) && <div className="scheduled-editing-status"><small>Editing schedule. Scheduled runs wait until editing is finished.</small><ProjectButton variant="secondary" disabled={this.busy || !['idle','completed'].includes(task.state)} onClick={()=>void this.perform(()=>this.tasks.complete(task.id))}>Finish editing</ProjectButton></div>}
+            {schedule.error&&<p role="alert" className="chat-runtime-error">{schedule.error}</p>}
+        </section>;
+    }
+    private newScheduledChat(scheduleId?:string):void{
+        if(!this.contextReady)return;
+        void this.perform(async()=>{await this.flushDrafts();if(scheduleId){const snapshot=await this.scheduleService.edit(this.projectPath,scheduleId,`edit:${Date.now()}:${Math.random().toString(36).slice(2)}`);this.selectedExecutionId=undefined;this.selectTask(snapshot.task.id);}else{const task=await this.tasks.create(this.projectPath,{id:'schedule-planning',data:{}});this.conversations.unshift(task);this.selectTask(task.id);}});
+    }
     protected renderHistory(): React.ReactNode {
-        const conversations = this.conversations.filter(chat => chat.title.toLowerCase().includes(this.query.toLowerCase()));
-        const today = new Date().toDateString();
-        return <aside className="chat-history" aria-label="Project tasks" style={{ width: this.historyWidth }}>
-            <div className="chat-history-heading"><strong>Tasks</strong><button className="chat-icon-button" title="New task" aria-label="New task" disabled={this.busy || this.loading} onClick={() => this.newChat()}><Icon name="plus" /></button></div>
-            <div className="chat-search"><Icon name="search" /><input aria-label="Search tasks" placeholder="Search tasks" value={this.query} onChange={event => { this.query = event.currentTarget.value; this.update(); }} /></div>
-            <div className="chat-history-list">{conversations.length ? ['Today', 'Earlier'].map(group => {
-                const entries = conversations.filter(chat => (new Date(chat.updatedAt).toDateString() === today ? 'Today' : 'Earlier') === group);
-                return entries.length > 0 && <section key={group}><h3>{group}</h3>{entries.map(chat => <button key={chat.id} className={`chat-history-item${this.activeId === chat.id ? ' active' : ''}`} onClick={() => this.selectTask(chat.id)}><Icon name="chat" /><div><strong>{chat.title}</strong><small>{stateLabel(isTaskClosed(chat) ? 'completed' : chat.state === 'idle' && chat.workflow?.phase === 'active' ? 'paused' : chat.state)}</small></div></button>)}</section>;
-            }) : <div className="chat-history-empty"><Icon name="chat" /><strong>{this.query ? 'No matches' : 'No tasks yet'}</strong><p>{this.query ? 'Try another search.' : 'Your project tasks will appear here.'}</p></div>}</div>
+        const matches=(title:string)=>title.toLowerCase().includes(this.query.toLowerCase());
+        const drafts=this.conversations.filter(task=>!task.scheduleId&&task.intent?.id==='schedule-planning'&&!isTaskClosed(task)&&matches(task.title));
+        const conversations=this.conversations.filter(task=>!task.scheduleId&&!drafts.some(draft=>draft.id===task.id)&&matches(task.title));
+        const scheduled=this.scheduled.filter(item=>matches(item.title));
+        const today=new Date().toDateString();
+        const card=(task:Task,title=task.title,detail=stateLabel(isTaskClosed(task)?'completed':task.state==='idle'&&task.workflow?.phase==='active'?'paused':task.state))=><button key={task.id} className={`chat-history-item${this.activeId===task.id?' active':''}`} onClick={()=>this.selectTask(task.id)}><Icon name="chat"/><div><strong>{title}</strong><small>{detail}</small></div></button>;
+        return <aside className="chat-history" aria-label="Project tasks" style={{width:this.historyWidth}}>
+            <div className="chat-history-heading"><strong>Tasks</strong><button className="chat-icon-button" title="New task" aria-label="New task" disabled={this.busy||this.loading} onClick={()=>this.newChat()}><Icon name="plus"/></button></div>
+            <div className="chat-search"><Icon name="search"/><input aria-label="Search tasks" placeholder="Search tasks" value={this.query} onChange={event=>{this.query=event.currentTarget.value;this.update();}}/></div>
+            <div className="chat-history-list">
+                <section><div className="chat-history-section-heading"><h3>Scheduled</h3><button className="chat-icon-button" title="New scheduled task" aria-label="New scheduled task" disabled={this.busy||!this.contextReady} onClick={()=>this.newScheduledChat()}><Icon name="plus"/></button></div>
+                    {drafts.map(task=>card(task,task.title,'Planning'))}
+                    {scheduled.map(schedule=>{const task=this.conversations.find(item=>item.id===schedule.taskId);if(!task)return null;const next=schedule.enabled?(schedule.nextAt?`Next: ${new Date(schedule.nextAt).toLocaleString('en',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}`:'Waiting for completion'):'Paused';return card(task,schedule.title,`${schedule.activeExecutionId?'Execution open · ':''}${next}`);})}
+                </section>
+                {['Today','Earlier'].map(group=>{const entries=conversations.filter(chat=>(new Date(chat.updatedAt).toDateString()===today?'Today':'Earlier')===group);return entries.length>0&&<section key={group}><h3>{group}</h3>{entries.map(chat=>card(chat))}</section>;})}
+                {!conversations.length&&!drafts.length&&!scheduled.length&&<div className="chat-history-empty"><Icon name="chat"/><strong>{this.query?'No matches':'No tasks yet'}</strong><p>{this.query?'Try another search.':'Create a task or plan a scheduled task.'}</p></div>}
+            </div>
             <footer className="chat-history-footer">Saved on this computer · this project only</footer>
         </aside>;
     }
@@ -348,7 +397,7 @@ export class ProjectChatWidget extends ReactWidget {
         const active = this.activeChat(); const snapshot = this.snapshot?.task.id === this.activeId ? this.snapshot : undefined;
         const messages = snapshot?.messages || []; const actions = snapshot?.actions || [];
         const running = !!active && ['running', 'awaiting_approval'].includes(active.state);
-        const readOnly = !!active && isTaskClosed(active);
+        const readOnly = !!active && (isTaskClosed(active)||!!this.selectedExecutionId);
         const showChat = this.contextReady || running || readOnly;
         const pausedWorkflow = active?.state === 'idle' && active.workflow?.phase === 'active';
         const draft = active ? this.drafts.get(active.id) ?? active.draft : '';
@@ -361,11 +410,14 @@ export class ProjectChatWidget extends ReactWidget {
             <main className="chat-main">
                 <header className="chat-main-header"><div className="chat-header-left"><div><strong>{(showChat && active?.title) || 'Project workbench'}</strong><span>{this.projectName} · {snapshot?.providerName || 'Model'}</span></div></div><div className="chat-header-actions">{snapshot?.timings?.length ? <TaskTimings timings={snapshot.timings} /> : null}<button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-settings')}>Settings</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-repositories')}>Repositories</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-context')}>Project context</button><button className="chat-context-button" onClick={() => void this.commands.executeCommand('governed-ide:open-workflow')}>Workflow</button>{showChat && <button className="chat-icon-button" aria-label={this.historyVisible ? 'Hide tasks' : 'Show tasks'} title="Toggle tasks" onClick={() => { this.historyVisible = !this.historyVisible; this.update(); }}><Icon name="history" /></button>}</div></header>
                 {showChat ? <>
+                {this.backgroundAttention.length>0&&<div className="scheduled-background-notice" role="status">Scheduled tasks need attention in other projects: {this.backgroundAttention.map(item=><button key={item.scheduleId} className="project-back-link" onClick={()=>void this.workspace.openWorkspace(new URI(`${item.projectPath}/project.theia-workspace`).withScheme('file'),{preserveWindow:true})}>{item.title} · {item.state}</button>)}</div>}
+                {active?.scheduleId&&this.renderScheduledControls(active,snapshot)}
                 <div className="chat-transcript" ref={element => { if (element && this.scrollToLatest) { element.scrollTop = element.scrollHeight; this.scrollToLatest = false; } }}>
+                    {active?.intent?.id==='schedule-planning'&&!messages.length&&<div className="chat-message-column"><div className="chat-planning-intro"><strong>{active.intent.data?.scheduleId?'Update the schedule':'Plan a scheduled task'}</strong><p>{active.intent.data?.scheduleId?'Describe the changes. The assistant will read the current schedule and clarify anything missing.':'Describe what should run and when. The assistant will clarify the schedule, workflow, delivery and permissions before saving.'}</p></div></div>}
                     {messages.length || actions.length ? <div className="chat-message-column">{buildTaskTimeline(messages, actions.filter(action => !['workflow_ready', 'workflow_report', 'workflow_revise', 'workflow_route'].includes(toolOperation(action))), snapshot?.interactions).filter(entry => entry.kind !== 'interaction' || entry.request.id !== review?.id).map(entry => entry.kind === 'interaction' ? this.renderQuestion(entry.request) : entry.kind === 'reads' ? this.renderReadGroup(entry.id, entry.actions, snapshot!) : entry.kind === 'action' ? this.renderAction(entry.action, snapshot!) : <article className={entry.message.role === 'user' ? 'chat-user-message' : 'chat-assistant-message'} key={entry.message.id}><div className="chat-message-author">{entry.message.role === 'user' ? 'You' : 'Assistant'}</div>{entry.message.role === 'user' ? <p>{entry.message.text}</p> : <>{entry.message.localOnly ? <CompactChatReport text={entry.message.text} onLink={href => void this.openChatLink(href)} /> : <ChatMarkdown text={entry.message.text} onLink={href => void this.openChatLink(href)} />}</>}<time dateTime={new Date(entry.message.createdAt).toISOString()}>{new Date(entry.message.createdAt).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', hour12: false })}</time></article>)}{review && this.renderWorkflowReview(review)}{snapshot?.response?.text && <article className="chat-assistant-message chat-response-preview" aria-busy={snapshot.response.state !== 'interrupted'} aria-live="polite"><div className="chat-message-author">Assistant <span>{snapshot.response.state === 'interrupted' ? '· Response interrupted' : '· Writing…'}</span></div><ChatMarkdown text={snapshot.response.text} onLink={href => void this.openChatLink(href)} /></article>}</div>
                         : null}
                 </div>
-                {readOnly && <div className="chat-composer-area">
+                {readOnly && !active?.scheduleId && <div className="chat-composer-area">
                     {this.renderWorkflow(active!)}
                     <div className="chat-completed-actions">
                         <button className="theia-button" disabled={this.busy || !this.contextReady} onClick={() => this.newChat()}>New task</button>
@@ -382,7 +434,7 @@ export class ProjectChatWidget extends ReactWidget {
                     {this.followUpError && <div className="chat-runtime-error" role="alert">{this.followUpError}</div>}
                     {latestRun?.error && (latestRun.providerProblem || latestRun.kind === 'model' && latestRun.state === 'failed' && !latestRun.providerId ? <ModelConnectionRecovery key={latestRun.id} problem={latestRun.providerProblem || modelProblem(snapshot?.providerId || '', 'unknown')} service={this.modelConnections} openExternal={url => this.windows.openNewWindow(url, { external: true })} /> : <div className="chat-runtime-error" role="alert">{latestRun.error}</div>)}
                     {active && (pausedWorkflow || ['failed', 'cancelled', 'interrupted'].includes(active.state)) && <div className="chat-run-controls"><span>{pausedWorkflow ? 'Workflow paused before the step result.' : `${stateLabel(active.state)}. Nothing will restart automatically.`}</span>{snapshot?.messages.some(message => message.role === 'user') && <button disabled={this.busy} onClick={() => void this.perform(() => this.tasks.resume(active.id))}>Continue</button>}</div>}
-                    <form className="chat-composer" onSubmit={event => { event.preventDefault(); this.send(); }}>{this.dictation.active ? <div className="chat-dictation-live" ref={node => { if (node) node.scrollTop = node.scrollHeight; }} role="textbox" aria-label="Message" aria-readonly="true"><span>{this.dictation.stableText}</span>{this.dictation.stableText && this.dictation.tentativeText && !/\s$/.test(this.dictation.stableText) ? ' ' : ''}<span className="chat-dictation-tentative">{this.dictation.tentativeText}</span>{!this.dictation.stableText && !this.dictation.tentativeText && <span className="chat-dictation-tentative">Listening…</span>}</div> : <textarea readOnly={this.dictation.active} aria-label="Message" placeholder={toolAccess ? 'Review the requested step tools above…' : workflowSelection ? 'Choose how to proceed above…' : question ? (question.question?.options.length ? 'Choose an option above, or type your answer…' : 'Type your answer…') : active?.workflow?.phase === 'review' ? 'Ask about the result or describe changes…' : 'Describe a task or answer the current questions…'} rows={3} maxLength={32000} disabled={this.loading || !active || !!workflowSelection || !!toolAccess} value={draft} onChange={event => this.setDraft(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); this.send(); } }} />}<div className="chat-composer-toolbar"><span className={`chat-dictation-hint${this.dictation.state === 'recording' ? ' is-listening' : ''}`} role="status">{this.dictation.state === 'preparing' ? 'Preparing microphone and Parakeet…' : this.dictation.state === 'recording' ? 'Listening · stop to edit or send' : this.dictation.state === 'finishing' ? 'Finishing dictation…' : this.dictation.hint}</span><button type="button" className="dictation-button" aria-label={this.dictation.active ? 'Stop dictation' : 'Start dictation'} title={this.dictation.active ? 'Stop dictation' : this.speechSetup.status?.state === 'ready' ? 'Dictate with local Parakeet' : 'Parakeet setup is not ready. Open Settings → Voice.'} aria-pressed={this.dictation.active} disabled={this.dictation.state === 'finishing' || !this.dictation.active && (this.busy || this.loading || !!workflowSelection || !!toolAccess || this.speechSetup.status?.state !== 'ready')} onClick={() => this.toggleDictation()}><Icon name={this.dictation.active ? 'stop' : 'microphone'} /></button><button type={running ? 'button' : 'submit'} aria-label={running ? 'Stop' : 'Send message'} title={running ? 'Stop' : 'Send message'} disabled={this.busy || this.loading || !active || (!running && (this.dictation.active || !!workflowSelection || !!toolAccess || !draft.trim()))} onClick={running ? () => void this.perform(() => this.tasks.cancel(active!.id)) : undefined}><Icon name={running ? 'stop' : 'send'} /></button></div></form>{this.dictation.error && <div className="chat-dictation-error" role="alert">{this.dictation.error}<button type="button" onClick={() => void this.speechSetup.openSettings()}>Voice settings</button></div>}<div className={`chat-composer-hint${this.storageWarning ? ' chat-runtime-error' : ''}`} role={this.storageWarning ? 'alert' : undefined}>{this.storageWarning || (toolAccess ? 'Review the requested step tools above to continue.' : workflowSelection ? 'Select a workflow above to continue.' : 'Enter to send · Shift + Enter for a new line')}</div></div>}
+                    <form className="chat-composer" onSubmit={event => { event.preventDefault(); this.send(); }}>{this.dictation.active ? <div className="chat-dictation-live" ref={node => { if (node) node.scrollTop = node.scrollHeight; }} role="textbox" aria-label="Message" aria-readonly="true"><span>{this.dictation.stableText}</span>{this.dictation.stableText && this.dictation.tentativeText && !/\s$/.test(this.dictation.stableText) ? ' ' : ''}<span className="chat-dictation-tentative">{this.dictation.tentativeText}</span>{!this.dictation.stableText && !this.dictation.tentativeText && <span className="chat-dictation-tentative">Listening…</span>}</div> : <textarea readOnly={this.dictation.active} aria-label="Message" placeholder={toolAccess ? 'Review the requested step tools above…' : workflowSelection ? 'Choose how to proceed above…' : question ? (question.question?.options.length ? 'Choose an option above, or type your answer…' : 'Type your answer…') : active?.workflow?.phase === 'review' ? 'Ask about the result or describe changes…' : active?.intent?.id==='schedule-planning'?'Describe what to schedule or change…':'Describe a task or answer the current questions…'} rows={3} maxLength={32000} disabled={this.loading || !active || !!workflowSelection || !!toolAccess} value={draft} onChange={event => this.setDraft(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); this.send(); } }} />}<div className="chat-composer-toolbar"><span className={`chat-dictation-hint${this.dictation.state === 'recording' ? ' is-listening' : ''}`} role="status">{this.dictation.state === 'preparing' ? 'Preparing microphone and Parakeet…' : this.dictation.state === 'recording' ? 'Listening · stop to edit or send' : this.dictation.state === 'finishing' ? 'Finishing dictation…' : this.dictation.hint}</span><button type="button" className="dictation-button" aria-label={this.dictation.active ? 'Stop dictation' : 'Start dictation'} title={this.dictation.active ? 'Stop dictation' : this.speechSetup.status?.state === 'ready' ? 'Dictate with local Parakeet' : 'Parakeet setup is not ready. Open Settings → Voice.'} aria-pressed={this.dictation.active} disabled={this.dictation.state === 'finishing' || !this.dictation.active && (this.busy || this.loading || !!workflowSelection || !!toolAccess || this.speechSetup.status?.state !== 'ready')} onClick={() => this.toggleDictation()}><Icon name={this.dictation.active ? 'stop' : 'microphone'} /></button><button type={running ? 'button' : 'submit'} aria-label={running ? 'Stop' : 'Send message'} title={running ? 'Stop' : 'Send message'} disabled={this.busy || this.loading || !active || (!running && (this.dictation.active || !!workflowSelection || !!toolAccess || !draft.trim()))} onClick={running ? () => void this.perform(() => this.tasks.cancel(active!.id)) : undefined}><Icon name={running ? 'stop' : 'send'} /></button></div></form>{this.dictation.error && <div className="chat-dictation-error" role="alert">{this.dictation.error}<button type="button" onClick={() => void this.speechSetup.openSettings()}>Voice settings</button></div>}<div className={`chat-composer-hint${this.storageWarning ? ' chat-runtime-error' : ''}`} role={this.storageWarning ? 'alert' : undefined}>{this.storageWarning || (toolAccess ? 'Review the requested step tools above to continue.' : workflowSelection ? 'Select a workflow above to continue.' : 'Enter to send · Shift + Enter for a new line')}</div></div>}
                 </> : this.renderSetup()}
             </main>
             {showChat && this.historyVisible && <><div className="chat-history-resizer" role="separator" aria-label="Resize tasks panel" aria-orientation="vertical" aria-valuemin={190} aria-valuemax={520} aria-valuenow={this.historyWidth} tabIndex={0}

@@ -81,24 +81,24 @@ test('stop aborts the model; a late response cannot append messages; explicit re
 });
 
 test('pending approval survives restart and interrupted execution is never replayed', async t => {
-    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['repositories/sample/README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    const f = await fixture(t); f.runtime.invoke(f.task.id, 'files_read', {paths:['repositories/sample/README.md']}); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
     const other = new SqliteStore(f.database); const runtime = new TaskRuntime(other, new ModelProviderRegistry([scriptedProvider({ id: 'unused', respond: async () => assert.fail('Manual read must not call a model') })]), f.tools, new DefaultPolicy(), new OutputSizeLimit());
     assert.equal(runtime.snapshot(f.task.id).task.state, 'awaiting_approval');
     runtime.decide(runtime.snapshot(f.task.id).actions[0].id, true); await until(() => runtime.snapshot(f.task.id).task.state === 'completed');
     const run = other.runs(f.task.id)[0]; run.state = 'running'; other.putRun(run); const action = other.actions(run.id)[0]; action.state = 'running'; other.putAction(action);
-    other.recover(); assert.equal(other.run(run.id).state, 'interrupted'); assert.equal(other.action(action.id).state, 'interrupted');
+    runtime.shutdown(); other.recover(); assert.equal(other.run(run.id).state, 'interrupted'); assert.equal(other.action(action.id).state, 'interrupted');
     assert.equal(other.messages(f.task.id).length, 0, 'standalone read never creates a provider tool message'); runtime.shutdown(); other.close();
 });
 
 test('changed files invalidate approval; path escape, Git metadata and unknown tools are blocked', async t => {
-    const f = await fixture(t); f.runtime.readFiles(f.task.id, ['repositories/sample/README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    const f = await fixture(t); f.runtime.invoke(f.task.id, 'files_read', {paths:['repositories/sample/README.md']}); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
     const action = f.runtime.snapshot(f.task.id).actions[0]; await fs.writeFile(path.join(f.project, 'repositories/sample/README.md'), 'changed');
     await until(() => { try { f.runtime.decide(action.id, true); return true; } catch { return false; } });
     await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed'); assert.match(f.runtime.snapshot(f.task.id).actions[0].readFiles[0].error, /changed/);
     await new Promise(resolve => setTimeout(resolve, 20));
     await fs.mkdir(path.join(f.project, '.git')); await fs.writeFile(path.join(f.project, '.git', 'config'), 'metadata');
     for (const file of ['../outside.md', '.git/config']) {
-        f.runtime.readFiles(f.task.id, [file]); await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed'); await new Promise(resolve => setTimeout(resolve, 20));
+        f.runtime.invoke(f.task.id, 'files_read', {paths:[file]}); await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed'); await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.equal(f.runtime.snapshot(f.task.id).approvals.length, 1, 'blocked paths never reach approval'); assert.throws(() => f.tools.get('shell'), /not available/);
 });
@@ -122,7 +122,7 @@ test('credential-like text is unchanged in messages, model replies and approved 
     assert.equal(f.runtime.snapshot(f.task.id).messages.at(-1).text, '{"password":"synthetic-example-value"}');
     await new Promise(resolve => setTimeout(resolve, 20));
     await fs.writeFile(path.join(f.project, 'repositories/sample/.env'), 'PASSWORD=synthetic-example-value');
-    f.runtime.readFiles(f.task.id, ['repositories/sample/.env']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
+    f.runtime.invoke(f.task.id, 'files_read', {paths:['repositories/sample/.env']}); await until(() => f.runtime.snapshot(f.task.id).task.state === 'awaiting_approval');
     await until(() => { try { f.runtime.decide(f.runtime.snapshot(f.task.id).actions[0].id, true); return true; } catch { return false; } });
     await until(() => f.runtime.snapshot(f.task.id).task.state === 'completed');
     assert.equal(JSON.parse(f.store.action(f.runtime.snapshot(f.task.id).actions[0].id).result).files[0].content, 'PASSWORD=synthetic-example-value');
@@ -241,7 +241,7 @@ test('directory pages can be continued and missing files have an actionable erro
     const first = await f.call('repository_list', { repository: 'back', path: '.', offset: 0 }); assert.equal(first.entries.length, 200); assert.equal(first.nextOffset, 200);
     const second = await f.call('repository_list', { repository: 'back', path: '.', offset: first.nextOffset }); assert.ok(second.entries.length > 0); assert.equal(second.nextOffset, null);
     assert.equal(new Set([...first.entries, ...second.entries].map(entry => entry.name)).size, first.entries.length + second.entries.length);
-    f.runtime.readFiles(f.task.id, ['repositories/back/README.md']); await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed');
+    f.runtime.invoke(f.task.id, 'files_read', {paths:['repositories/back/README.md']}); await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed');
     assert.match(f.runtime.snapshot(f.task.id).actions[0].error, /not found.*List the repository/);
 });
 
@@ -286,7 +286,7 @@ test('batch reads return individual results and hide all file contents from UI s
 
 test('a mixed repository/project batch reads only repository entries without approving project access', async t => {
     const f = await repositoryFixture(t);
-    f.runtime.readFiles(f.task.id, ['repositories/back/guide.md', 'project.yaml']);
+    f.runtime.invoke(f.task.id, 'files_read', {paths:['repositories/back/guide.md', 'project.yaml']});
     await until(() => f.runtime.snapshot(f.task.id).task.state === 'failed');
     const snapshot = f.runtime.snapshot(f.task.id);
     assert.equal(snapshot.approvals.length, 0);

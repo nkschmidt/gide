@@ -1,16 +1,24 @@
-## GIDE 0.3.0 — faster, observable task execution
+## GIDE 0.4.0 — scheduled tasks and extensible execution
 
-- **Streaming chat:** ChatGPT text appears while the response is generated. Providers share a kernel observer interface; Claude CLI currently returns completed text.
-- **Parallel tools:** a model response can request multiple tools. Explicitly independent reads run concurrently, with separate policy checks, exact approvals, cancellation and ordered history. Mutations and interactive operations remain sequential barriers.
-- **Batched search:** Files.search accepts 1–8 queries in one array, reuses repository inventories and returns bounded results with query IDs and pagination. Context index/get calls can also run in parallel.
-- **Timing:** inspect model latency, time to first text, context preparation, policies and tool execution in the workbench.
-- **Progress protection:** useful work can continue beyond the former fixed turn limits. Repeated operations without new evidence pause with saved history and explicit continuation.
-- **Built-in definition ownership:** installed code supplies schemas, descriptions and bindings through kernel interfaces. Shared storage holds access settings separately, so different IDE versions cannot overwrite each other's built-in contracts. Changed contracts invalidate pending approvals.
-- **Smaller context:** compact tool projections retain batch member IDs and errors; unchanged tool registrations are reused while policies are checked fresh.
+- **Scheduled tasks:** describe a job in chat, clarify its timing and delivery, and approve the saved definition. Supported triggers include one-time, fixed intervals, calendar times with time zones, and delays after completion.
+- **One task, separate executions:** scheduled jobs keep one sidebar card and isolated execution histories. Jobs run while the IDE backend is running, independently of the project currently open. Missed and overlapping occurrences follow the saved dispatch rules.
+- **Edit existing work:** editing opens a conversation on the same scheduled task. The agent reads the saved definition and relevant history, then revises existing tools by canonical ID and exact revision. Editing constraints reject duplicate replacement installations. Pending edits reserve their execution and can be finished explicitly.
+- **Explicit unattended permissions:** Tools and MCP preauthorization are configured separately for each job and applied through the common execution policy. Ordinary Ask decisions may be covered; Deny, validation, local review, secret filtering, executable-code consent and workflow reviews remain enforced.
+- **Consistent scheduled-task controls:** shared buttons, a styled execution picker and responsive layout replace native controls. Completed scheduled executions keep their transcript without the unrelated New task action.
+- **Provider diagnostics:** invalid tool schemas are identified as tool-definition problems rather than suggesting an irrelevant account reconnect. Schedule schemas use provider-compatible unions.
+- **Kernel extension boundaries:** task behaviors, action result semantics, workflow availability, artifact readers, environment access and feature guidance are supplied through interfaces. Architecture tests reject concrete application imports inside the kernel. Obsolete single-file preparation and results without workflow dependency revisions are no longer interpreted.
 
-### Interface and data changes
+### Upgrading from 0.3.0
 
-Files.search now always takes a `queries` array, including for a single query. Custom workflow instructions and handlers using its old single-query shape must be updated. Built-in definitions are no longer loaded from stored JSON. There are no legacy imports, category aliases or relocation migrations. Existing project policy overrides remain authoritative; previously customized IDE defaults stored inside built-in manifests must be reapplied in Settings → Tools. New IDE defaults are stored as access settings only. Back up important project data before upgrading this preview.
+**This preview changes the task database format. Older task history is not automatically migrated.** A database in an unsupported format is rejected rather than silently converted or discarded.
+
+Before opening 0.4.0:
+
+1. Close every desktop and headless IDE instance.
+2. Back up `~/.governed-ide/runtime/tasks.sqlite`, including `tasks.sqlite-wal` and `tasks.sqlite-shm` if present. On Windows the default directory is `%USERPROFILE%\.governed-ide\runtime`. If `GOVERNED_IDE_DATA_DIR` is set, use its `runtime` directory instead.
+3. Move those task-database files into your backup directory, outside the active runtime directory. The IDE creates a fresh task database on its next launch.
+
+Keep the backup to access earlier history with the matching older application. The new task list starts empty. Do not remove repository directories, project files, tool definitions or the other runtime databases; this reset concerns the task database only. Back up the full application data directory before changing stored data if uncertain which files belong to it.
 
 ### Downloads
 

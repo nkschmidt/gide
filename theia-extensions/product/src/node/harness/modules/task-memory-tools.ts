@@ -17,7 +17,7 @@ export function registerTaskMemoryTools(registry: ToolRegistry, store: HarnessSt
     };
     const page = (id: string, body: string, offset: number, limit: number) => ({ id, offset, totalCharacters: body.length, text: body.slice(offset, offset + limit), nextOffset: offset + limit < body.length ? offset + limit : null });
     const add = (name: string, description: string, properties: Record<string, unknown>, execute: (args: Record<string, unknown>, context: ToolContext) => unknown) => registry.register({
-        workflowSupport: true, access: scopeAccess({ 'task-history': 'allow' }, undefined, ['read']), available: context => !!context.taskId,
+        workflowAvailability:['between'], workflowSupport: true, access: scopeAccess({ 'task-history': 'allow' }, undefined, ['read']), available: context => !!context.taskId,
         definition: { name, description, parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } },
         prepare: async (_args, context) => { task(context); return { scope: 'task-history' }; }, execute: async (args, _prepared, context) => JSON.stringify(execute(args, context))
     });

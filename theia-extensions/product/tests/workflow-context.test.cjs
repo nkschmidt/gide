@@ -8,9 +8,10 @@ const path = require('node:path');
 const { DevelopmentWorkflow } = require('../lib/node/harness/workflows/default-workflow');
 const { CodeReviewWorkflow } = require('../lib/node/harness/workflows/code-review-workflow');
 const { ContextBuilder } = require('../lib/node/harness/core/context');
+const {developmentInstructions}=require('../lib/node/harness/modules/development-guidance');
 const { ToolRegistry } = require('../lib/node/harness/core/contracts');
 const { WorkflowToolScope } = require('../lib/node/harness/core/workflow-tool-scope');
-const { BuiltinFamilies } = require('../lib/node/harness/core/tool-families');
+const {BuiltinFamilies}=require('../lib/node/harness/modules/builtin-families');
 const { ProjectTools } = require('../lib/node/harness/project-tool-service');
 const { ToolPolicies } = require('../lib/node/harness/storage/tool-policies');
 const { registerMemoryTools } = require('../lib/node/harness/modules/memory-tools');
@@ -50,7 +51,7 @@ test('all template steps expose searchable published context through effective g
 });
 
 test('model instructions require relevant context discovery and card loading, with bounded reuse and missing-context fallback', async () => {
-    const instructions = await new ContextBuilder({ overview: async () => 'Compact saved architecture overview.' }).instructions('/project', new AbortController().signal);
+    const instructions = await new ContextBuilder({ overview: async () => 'Compact saved architecture overview.' },undefined,developmentInstructions).instructions('/project', new AbortController().signal);
     assert.match(instructions, /Before planning, editing, verifying or reviewing repository code/);
     assert.match(instructions, /context\.index with repository and query/);
     assert.match(instructions, /context\.get \(one or two topics per call\)/);

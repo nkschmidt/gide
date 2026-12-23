@@ -2,11 +2,13 @@ import { ProjectButton } from './project-button';
 import * as React from '@theia/core/shared/react';
 import { ModelConnectionService, ModelConnectionStatus, ModelProblem } from '../common/model-connection';
 export function ModelConnectionRecovery({ problem, service, openExternal }: { problem: ModelProblem; service: ModelConnectionService; openExternal(url: string): Promise<unknown> | void }): React.ReactElement {
+    const toolSchemaFailure=problem.kind==='request'&&(!!problem.tool||problem.code==='invalid_function_parameters');
     const [status, setStatus] = React.useState<ModelConnectionStatus>();
     const [busy, setBusy] = React.useState(false); const [error, setError] = React.useState('');
     const [instructions, setInstructions] = React.useState<string[]>(); const [loginUrl, setLoginUrl] = React.useState('');
     const [recovering, setRecovering] = React.useState(false); const [reconnected, setReconnected] = React.useState(false);
     React.useEffect(() => {
+        if(toolSchemaFailure)return;
         let alive = true; let timer: ReturnType<typeof setTimeout>;
         const refresh = async () => {
             try {
@@ -19,7 +21,7 @@ export function ModelConnectionRecovery({ problem, service, openExternal }: { pr
             } catch { if (alive) { setRecovering(false); setError('Could not check the model connection. Check the application connection and try again.'); } }
         };
         void refresh(); return () => { alive = false; clearTimeout(timer); };
-    }, [service, problem.providerId, problem.kind, recovering]);
+    }, [service, problem.providerId, problem.kind, recovering,toolSchemaFailure]);
     const recover = async (action: string) => {
         setBusy(true); setError(''); setInstructions(undefined); setReconnected(false);
         try {
@@ -29,6 +31,7 @@ export function ModelConnectionRecovery({ problem, service, openExternal }: { pr
         } catch { setError('Could not start recovery. Check connection status and try again.'); }
         finally { setBusy(false); }
     };
+    if(toolSchemaFailure)return <section className="chat-connection-recovery" aria-label="Tool definition error"><strong>Tool definition needs attention{problem.tool?` · ${problem.tool}`:''}</strong><p role="alert">The IDE sent a tool definition that the model provider cannot accept. Reconnecting will not fix this.</p><p>Your task history is preserved. After updating the IDE, press Continue to retry.</p></section>;
     return <section className="chat-connection-recovery" aria-label="Model connection recovery">
         <strong>{status?.name || problem.providerId} · {reconnected ? 'Reconnected' : 'Connection needs attention'}</strong>
         <p role={reconnected ? 'status' : 'alert'}>{reconnected ? 'Connected. Press Continue when you are ready; the task has not restarted.' : problem.message}{!reconnected && problem.httpStatus ? ` (HTTP ${problem.httpStatus})` : ''}</p>

@@ -1,3 +1,4 @@
+import { ScheduleService, ScheduleServicePath } from '../common/schedule-service';
 import { SpeechService, SpeechServicePath } from '../common/speech-service';
 import { SpeechRecognition } from './speech/recognition-service';
 import { SpeechModels } from './speech/speech-models';
@@ -202,6 +203,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(WorkflowServicePath, () => ctx.container.get(WorkflowService))).inSingletonScope();
     bind(TaskServiceImpl).toSelf().inSingletonScope();
     bind(TaskService).toService(TaskServiceImpl);
+    bind(ScheduleService).toDynamicValue(ctx=>{const tasks=ctx.container.get(TaskServiceImpl);return tasks.scheduleService();}).inSingletonScope();
+    bind(ConnectionHandler).toDynamicValue(ctx=>new RpcConnectionHandler(ScheduleServicePath,()=>ctx.container.get(ScheduleService))).inSingletonScope();
     bind(BackendApplicationContribution).toService(TaskServiceImpl);
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(TaskServicePath, () => ctx.container.get(TaskService))).inSingletonScope();
     bind(SpeechModels).toDynamicValue(() => new SpeechModels(governedDataDirectory('runtime', 'speech'))).inSingletonScope();

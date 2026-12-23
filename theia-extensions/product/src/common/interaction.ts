@@ -5,7 +5,7 @@ import { ProjectTool } from './project-tool-service';
 export type InteractionResponse = QuestionAnswer | { approved: boolean } | { save: boolean; tool?: ProjectTool };
 export interface StepToolAccess { reason: string; stepTitle: string; tools: { id: string; label: string; description: string; revision: string }[]; }
 export type ToolInteraction = { kind: 'question'; question: UserQuestion } | { kind: 'workflow_selection'; question: UserQuestion; recommendedId: string } | { kind: 'workflow_tools'; toolAccess: StepToolAccess } | { kind: 'tool_proposal'; tool: ProjectTool; expectedRevision: string | null };
-export interface InteractionRequest {
+export interface InteractionRequest { executionId?: string;
     id: string; key: string; taskId: string; runId?: string; actionId?: string;
     kind: 'question' | 'workflow_selection' | 'workflow_tools' | 'workflow_approval' | 'action_approval' | 'tool_proposal';
     state: 'pending' | 'answered' | 'cancelled' | 'invalidated';

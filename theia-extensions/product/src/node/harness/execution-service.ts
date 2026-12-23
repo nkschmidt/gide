@@ -26,7 +26,7 @@ export class ToolExecutionService {
     }
     async start(plan: ToolPlan): Promise<ToolJob> { return (await this.launch(plan)).job; }
     async run(plan: ToolPlan, signal: AbortSignal, taskId?: string, executionId?: string): Promise<ToolJob> { signal.throwIfAborted(); return (await this.launch(plan, taskId, signal, executionId)).done; }
-    async jobs(project: string, taskId?: string): Promise<ToolJob[]> { return this.lifecycle.list(await this.repository.project(project), taskId); }
+    async jobs(project: string, taskId?: string, taskExecutionId?:string): Promise<ToolJob[]> { return this.lifecycle.list(await this.repository.project(project), taskId,taskExecutionId); }
     async job(project: string, id: string): Promise<ToolJob | undefined> { return this.lifecycle.get(await this.repository.project(project), id); }
     async cancel(project: string, id: string): Promise<void> { this.lifecycle.cancel(await this.repository.project(project), id); }
     private async launch(plan: ToolPlan, taskId?: string, signal = new AbortController().signal, executionId?: string): Promise<{ job: ToolJob; done: Promise<ToolJob> }> {

@@ -1,6 +1,6 @@
 import { WorkflowRun, WorkflowStepResult } from '../../../common/workflow-run';
 import { WorkflowStep } from '../../../common/workflow-service';
-import { SafeToolError } from '../modules/file-tools';
+import { SafeToolError } from './tool-errors';
 
 const transitions = {
     start: { draft: 'active' }, assess: { active: 'active' }, block: { active: 'blocked' },
@@ -32,8 +32,8 @@ export function resultInputs(workflow: WorkflowRun, index = workflow.index): Rec
     }));
 }
 export function resultIsCurrent(workflow: WorkflowRun, result: WorkflowStepResult): boolean {
-    const index = workflow.steps.findIndex(step => step.id === result.stepId); if (index < 0 || (workflow.steps[index].approval && !result.approvedAt)) return false;
-    return stepDependencies(workflow.steps, index).every(id => { const dependency = workflow.results.find(item => item.stepId === id); return !!dependency && (!result.inputs || result.inputs[id] === dependency.revision) && resultIsCurrent(workflow, dependency); });
+    const index = workflow.steps.findIndex(step => step.id === result.stepId); if (!result.inputs || typeof result.inputs!=='object' || Array.isArray(result.inputs) || index < 0 || (workflow.steps[index].approval && !result.approvedAt)) return false;
+    return stepDependencies(workflow.steps, index).every(id => { const dependency = workflow.results.find(item => item.stepId === id); return !!dependency && result.inputs[id] === dependency.revision && resultIsCurrent(workflow, dependency); });
 }
 export function nextUnresolvedStep(workflow: WorkflowRun): number {
     return workflow.steps.findIndex(step => !workflow.results.some(result => result.stepId === step.id && resultIsCurrent(workflow, result)));

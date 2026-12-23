@@ -1,3 +1,5 @@
+import { TaskBehaviors } from './task-behaviors';
+import { TaskIntents } from './task-intents';
 import { ToolMiddlewareBinding, ToolMiddlewareRegistry } from './tool-middleware';
 import { isRiskLevel } from '../../../common/tool-risk';
 import { ToolFamily } from './tool-families';
@@ -14,9 +16,12 @@ export interface ModelResponseObserver { onText(text: string): void; }
 export class ModelProtocolError extends Error { constructor(message: string) { super(message); this.name = 'ModelProtocolError'; } }
 export interface ModelProvider { readonly id: string; readonly name?: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy, observer?: ModelResponseObserver): Promise<ModelReply>; }
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown>; }
-export interface ToolContext { timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: 'chat' | 'repository-analysis'; repository?: string; }
+export interface ToolContext { approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals; taskExecutionId?:string; timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: string; repository?: string; }
 export interface ProjectContextSource { overview(projectPath: string, signal: AbortSignal): Promise<string>; }
 export interface ToolExecutor {
+    readonly results?: import('./tool-results').ToolResultSemantics;
+    readonly approvalScope?:import('../../../common/execution-approvals').ApprovalScope;
+    readonly approvalDelegation?:'allowed'|'forbidden';
     readonly progress?: import('./tool-progress').ToolProgressReporter;
     /** Installed implementation capability, never supplied by model arguments. */
     readonly concurrency?: 'parallel-read';
@@ -28,6 +33,7 @@ export interface ToolExecutor {
     readonly turnControl?: boolean;
     readonly requiresApproval?: boolean;
     readonly workflowSupport?: boolean;
+    readonly workflowAvailability?: readonly ('selection'|'between')[];
     readonly workflowOperations?: readonly import('../../../common/workflow-run').WorkflowOperation[];
     readonly interaction?: boolean;
     available?(context: ToolContext): boolean;
@@ -40,15 +46,20 @@ export interface OutputFilter { filter(text: string): string; }
 export interface HarnessStore {
     transaction<T>(operation: () => T): T;
     tasks(projectPath: string): Task[];
-    task(id: string): Task;
+    task(id: string, executionId?: string): Task;
+    executions(taskId: string, before?:number): import('../../../common/task-service').TaskExecution[];
+    executionForRequest(taskId:string,requestKey:string):import('../../../common/task-service').TaskExecution|undefined;
+    beginExecution(taskId: string, context: import('../../../common/task-service').ExecutionState, input: { ownerId?:string; requestKey: string; trigger: 'schedule' | 'manual'; scheduledFor?: number }): import('../../../common/task-service').TaskExecution;
+    lease(key: string, owner: string, now: number, expiresAt: number): boolean;
+    releaseLease(key: string, owner: string): void;
     putTask(task: Task): void;
-    messages(taskId: string): Message[];
-    messageRecords(taskId: string): Message[];
+    messages(taskId: string, executionId?: string): Message[];
+    messageRecords(taskId: string, executionId?: string): Message[];
     result(taskId: string, id: string): TaskResult;
-    checkpoint(taskId: string): TaskCheckpoint | undefined;
+    checkpoint(taskId: string, executionId?: string): TaskCheckpoint | undefined;
     putCheckpoint(checkpoint: TaskCheckpoint, expectedId?: string): void;
     putMessage(message: Message): void;
-    runs(taskId: string): Run[];
+    runs(taskId: string, executionId?: string): Run[];
     pendingRuns(): Run[];
     run(id: string): Run;
     putRun(run: Run): void;
@@ -59,11 +70,11 @@ export interface HarnessStore {
     approvals(actionId: string): Approval[];
     putApproval(approval: Approval): void;
     interaction(id: string): InteractionRequest;
-    interactions(taskId: string): InteractionRequest[];
+    interactions(taskId: string, executionId?: string): InteractionRequest[];
     putInteraction(request: InteractionRequest): void;
     event(taskId: string, runId: string | undefined, type: string, data?: Record<string, unknown>): void;
-    events(taskId: string): TaskEvent[];
-    timings?(taskId: string): import('../../../common/task-service').TaskTimingSummary[];
+    events(taskId: string, executionId?: string): TaskEvent[];
+    timings?(taskId: string, executionId?: string): import('../../../common/task-service').TaskTimingSummary[];
     recover(): void;
 }
 
@@ -77,8 +88,11 @@ export interface ToolHandler {
 export interface HandlerRegistration { handler: ToolHandler; module: string; version: string; }
 export interface ProjectToolLoader { load(project: string): Promise<ToolRegistration[]>; revision?(project: string): Promise<string | undefined>; }
 export class ToolRegistry {
+    readonly behaviors = new TaskBehaviors();
+    guidance?: import('./context').ModelGuidance;
+    readonly intents = new TaskIntents();
     lifecycle?: import('./task-lifecycle').TaskLifecycle;
-    environments?: import('../../environments/execution-environment').EnvironmentResolver;
+    environments?: import('./tool-environments').ToolEnvironments;
     executions?: import('./tool-executions').ToolExecutionLifecycle;
     readonly families: ToolFamily[] = [];
     registerFamily(family: ToolFamily): void { if (this.families.some(item=>item.id===family.id) || !/^[a-z][a-z0-9_]{0,31}$/.test(family.id) || !Array.isArray(family.methods) || !family.methods.length || family.methods.length>40 || new Set(family.methods.map(method=>method.id)).size!==family.methods.length || family.methods.some(method=>!this.registrations.has(method.source)||!/^[a-z][a-z0-9_]{0,31}$/.test(method.id)||!method.name)) throw new Error("Invalid tool family registration."); this.families.push(family); }
@@ -93,6 +107,7 @@ export class ToolRegistry {
     constructor(private readonly moduleId = 'builtin', private readonly moduleVersion = '1.0.0', readonly middleware = new ToolMiddlewareRegistry()) { }
     register(executor: ToolExecutor): void {
         if (!/^[a-z][a-z0-9_]{0,79}$/.test(executor.definition.name) || this.executors.has(executor.definition.name)) throw new Error('Invalid or duplicate tool registration.');
+        if(executor.approvalScope!==undefined&&!['tools','mcp'].includes(executor.approvalScope)||executor.approvalDelegation!==undefined&&!['allowed','forbidden'].includes(executor.approvalDelegation))throw new Error('Invalid installed approval metadata.');
         const access = this.middleware.access(executor);
         if (!access.categories.length || access.categories.length > 30 || new Set(access.categories.map(item => item.id)).size !== access.categories.length || access.categories.some(item => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(item.id) || !['allow', 'ask', 'deny'].includes(item.defaultDecision) || item.defaultMinimumRisk !== undefined && !isRiskLevel(item.defaultMinimumRisk))) throw new Error('Invalid tool access manifest.');
         this.executors.set(executor.definition.name, executor);
@@ -166,4 +181,16 @@ export class ToolRegistry {
     isTurnControl(name: string, project?: string): boolean { return !!this.catalog(project).find(item => item.executor.definition.name === name)?.executor.turnControl; }
     isInteractionTool(name: string, project?: string): boolean { return !!this.catalog(project).find(item => item.executor.definition.name === name)?.executor.interaction; }
     definitions(context?: ToolContext): ToolDefinition[] { return this.catalog(context?.projectPath).map(item => item.executor).filter(tool => !context || !tool.available || tool.available(context)).map(tool => tool.definition); }
+}
+
+/** A project-independent engine execution request; dispatchers own their trigger calculation. */
+export interface TaskStartRequest {
+    approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals;
+    taskId: string;
+    projectPath: string;
+    requestKey: string;
+    prompt: string;
+    workflowId: string | null;
+    trigger: 'schedule' | 'manual';
+    scheduledFor: number;
 }

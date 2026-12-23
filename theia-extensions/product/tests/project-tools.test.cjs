@@ -85,3 +85,24 @@ test('removing an installed family leaves old selections unavailable without rew
  const {WorkflowToolScope}=require('../lib/node/harness/core/workflow-tool-scope');const f=await fixture(t);const family={id:'execution_fixture',name:'Fixture',description:'Fixture family.',methods:[{id:'get',source:'jobs_get',name:'Get'}]};f.registry.registerFamily(family);await f.tools.list(f.project);const task={workflow:{index:0,steps:[{tools:['builtin.execution_fixture#get']}]}};
  f.registry.families.splice(f.registry.families.indexOf(family),1);await f.registry.refreshProject(f.project);assert.throws(()=>new WorkflowToolScope(f.registry).assert('execution_fixture',task,{projectPath:f.project},'get'),/not enabled/);assert.deepEqual(task.workflow.steps[0].tools,['builtin.execution_fixture#get']);await assert.rejects(()=>f.tools.get(f.project,'builtin.execution_fixture'),/not installed/);
 });
+
+test('tool inspection resolves callable references to canonical IDs and reports installed resource revisions',async t=>{
+ const f=await fixture(t);const saved=await f.save();assert.equal((await f.tools.get(f.project,saved.functionName)).tool.id,saved.tool.id);
+ const read=f.registry.handler('builtin/tools_get','1').handler.bind({});const c={projectPath:f.project,signal:new AbortController().signal};const prepared=await read.prepare({id:saved.functionName},c);
+ const {analyzeToolAction}=require('../lib/node/harness/core/tool-access');assert.deepEqual(analyzeToolAction(read.access,{id:saved.functionName},prepared).resources,[{type:'tool',id:saved.tool.id,change:'read',revision:saved.revision}]);
+ assert.equal(JSON.parse(await read.execute({id:saved.functionName},prepared,c)).tool.id,saved.tool.id);
+ const proposal=f.registry.handler('builtin/tools_propose','1').handler.bind({});const args={tool:JSON.stringify(saved.tool),expectedRevision:saved.revision};const update=await proposal.prepare(args,c);
+ assert.equal(analyzeToolAction(proposal.access,args,update).resources[0].change,'update');assert.equal(analyzeToolAction(proposal.access,{...args,expectedRevision:null},update).resources[0].change,'create');
+ await assert.rejects(()=>f.tools.get(f.project,'missing-reference'),/missing/);
+});
+
+test('runtime enforces revision-only intent constraints through handler bindings before offering installation',async t=>{
+ const f=await fixture(t);const saved=await f.save();let turn=0;
+ f.registry.intents.register({id:'revise-existing',title:'Revise',workflowMode:'chat',validate:()=>({}),instructions:()=>'',changes:()=>({existingOnly:['tool'],inspectBeforeChange:['tool']})});
+ const r=runtimeFixture(t,f,async()=>{turn++;const calls=turn===1?[{id:'copy',tool:'tools_propose',args:{tool:JSON.stringify({...saved.tool,id:'duplicate-copy',toolName:'duplicate_copy'}),expectedRevision:null}}]:turn===2?[{id:'inspect',tool:'tools_get',args:{id:saved.functionName}}]:[{id:'revise',tool:'tools_propose',args:{tool:JSON.stringify({...saved.tool,description:'Updated existing description'}),expectedRevision:saved.revision}}];return{text:'',calls};});
+ const task=r.store.task(r.task.id);task.intent={id:'revise-existing',data:{}};r.store.putTask(task);r.runtime.send(task.id,'Update existing tool','revision');
+ await until(()=>r.store.task(task.id).state==='waiting_input');const view=r.runtime.snapshot(task.id);
+ assert.equal(view.actions[0].state,'failed');assert.match(view.actions[0].error,/existing resources/);assert.equal(view.actions[1].state,'succeeded');assert.equal(view.actions[2].state,'waiting');
+ assert.equal(view.interactions.filter(i=>i.kind==='tool_proposal').length,1);assert.equal(view.interactions.find(i=>i.kind==='tool_proposal').tool.id,saved.tool.id);
+ assert.equal((await f.tools.list(f.project)).tools.some(t=>t.tool.id==='duplicate-copy'),false);
+});

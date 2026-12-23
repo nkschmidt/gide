@@ -9,6 +9,7 @@ import { scopeAccess } from '../core/tool-access';
 interface State {version:1;observed:Record<string,ContextSourceVersion>;checked:Record<string,string>;receipts:Record<string,{fingerprint:string;decision:string;reason:string;references:string[];at:number;scope?:string}>;}
 export class ContextMaintenance implements TaskLifecycleParticipant {
     readonly id='project-context';
+    applies(task:Task):boolean{return task.kind!=='repository-analysis';}
     constructor(private readonly store:HarnessStore,readonly sources:ContextSourceObserver,readonly overlays:TaskContextMemory){}
     progress(task:Task){const state=this.state(task);return state?{observed:state.observed,checked:state.checked}:undefined;}
     private state(task:Task){return task.maintenance?.[this.id] as State|undefined;}

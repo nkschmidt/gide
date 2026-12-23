@@ -1,3 +1,4 @@
+import { ToolResultSemantics } from '../core/tool-results';
 import { readFile, lstat } from 'fs/promises';
 import { resolve } from 'path';
 import { ToolContext, ToolRegistry } from '../core/contracts';
@@ -8,6 +9,10 @@ import { git, gitRoot, gitState, repositoryMutation } from './git-tools';
 import { fileState } from './repository-file-state';
 import { githubRequest, parseGitRemote, publicationPage, pushTaskBranch } from './git-forge';
 
+const deliveryResult:ToolResultSemantics={handoff:action=>{
+    const result=JSON.parse(action.result||'{}');
+    return {repository:action.args.repository,operation:action.handlerTool||action.tool,...Object.fromEntries(['status','commit','url'].filter(key=>typeof result[key]==='string').map(key=>[key,result[key].slice(0,2000)]))};
+}};
 const text = { type: 'string' };
 function input(value: unknown, max: number, multiline = false): string {
     if (typeof value !== 'string' || !value.trim() || value.length > max || /\0/.test(value) || (!multiline && /[\r\n]/.test(value))) {
@@ -64,7 +69,7 @@ export function registerGitDelivery(registry: ToolRegistry, workflow: WorkflowEn
     };
     const available = (context: ToolContext) => !!context.taskId && !!workflow.store.task(context.taskId).workflow && context.purpose !== 'repository-analysis';
 
-    registry.register({
+    registry.register({ results:deliveryResult,
         workflowOperations: ['repository-commit'],
         access: scopeAccess({ 'local-commit': 'allow' }, undefined, ['write']),
         available,
@@ -121,7 +126,7 @@ export function registerGitDelivery(registry: ToolRegistry, workflow: WorkflowEn
             commit: target.head, title, description
         } };
     };
-    for (const githubOnly of [false, true]) registry.register({
+    for (const githubOnly of [false, true]) registry.register({ results:deliveryResult,
         workflowOperations: ['repository-publish'],
         requiresApproval: true,
         access: scopeAccess({ 'remote-pull-request': 'ask' }, undefined, ['write', 'network', 'publish']),

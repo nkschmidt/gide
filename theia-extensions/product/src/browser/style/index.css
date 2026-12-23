@@ -618,7 +618,7 @@ ul.theia-aboutExtensions {
 .tool-origin { display: inline-block; margin-top: 20px; color: var(--theia-descriptionForeground); font-size: 12px; }
 .tool-muted { color: var(--theia-descriptionForeground); font-size: 12px; line-height: 1.7; }
 .tool-binding { overflow-wrap: anywhere; }
-.tool-editor select { padding: 9px 11px; background: var(--theia-dropdown-background); color: var(--theia-dropdown-foreground); border: 1px solid var(--theia-dropdown-border); border-radius: 5px; }
+.project-select, .tool-editor select { padding: 9px 11px; background: var(--theia-dropdown-background); color: var(--theia-dropdown-foreground); border: 1px solid var(--theia-dropdown-border); border-radius: 5px; }
 .tool-policy-rule { display: flex !important; flex-direction: row !important; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--theia-panel-border); }
 .tool-policy-rule select { min-width: 130px; }
 .tool-catalog-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 28px 0 18px; }
@@ -873,8 +873,9 @@ ul.theia-aboutExtensions {
 .context-policy-approval { border-top:1px solid var(--theia-panel-border); margin-top:14px; padding-top:14px; font-size:12px; }
 
 /* Shared project actions. Existing action classes are aliases of the same variants. */
+.project-button,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button,.theia-button,.context-primary,.context-secondary,.primary-setup,.project-finish,.folder-input button,.repository-source button,.connected-repository > button) {
-    box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center;
+    box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; gap:6px;
     min-height:32px; width:auto; padding:6px 12px; margin-left:0;
     border:1px solid var(--theia-panel-border); border-radius:5px;
     color:var(--theia-button-secondaryForeground,var(--theia-foreground));
@@ -882,20 +883,26 @@ ul.theia-aboutExtensions {
     font:500 12px/18px var(--theia-ui-font-family); text-align:center; text-decoration:none;
     white-space:normal; overflow-wrap:anywhere; max-width:100%; cursor:pointer; box-shadow:none; justify-self:start;
 }
+.project-button-primary,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button-primary,.context-primary,.primary-setup,.project-finish,.theia-button:not(.secondary)) {
     color:var(--theia-button-foreground); background:var(--theia-button-background);
     border-color:transparent;
 }
+.project-button:not(:disabled):hover,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button,.theia-button,.context-primary,.context-secondary,.primary-setup,.project-finish,.folder-input button,.repository-source button,.connected-repository > button):not(:disabled):hover {
     background:var(--theia-button-secondaryHoverBackground,#45494e);
 }
+.project-button-primary:not(:disabled):hover,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button-primary,.context-primary,.primary-setup,.project-finish,.theia-button:not(.secondary)):not(:disabled):hover {
     background:var(--theia-button-hoverBackground);
 }
+.project-button-danger,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button-danger,.connected-repository > button) { color:var(--theia-errorForeground); }
+.project-button:focus-visible,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button,.theia-button,.context-primary,.context-secondary,.primary-setup,.project-finish,.folder-input button,.repository-source button,.connected-repository > button):focus-visible {
     outline:2px solid var(--theia-focusBorder); outline-offset:2px;
 }
+.project-button:disabled,
 :is(.project-page,.project-setup-root,.chat-connection-recovery) :is(.project-button,.theia-button,.context-primary,.context-secondary,.primary-setup,.project-finish,.folder-input button,.repository-source button,.connected-repository > button):disabled { opacity:.45;cursor:default; }
 .project-page .repository-source button[aria-pressed=true] { border-color:var(--theia-focusBorder); background:var(--theia-list-activeSelectionBackground);color:var(--theia-list-activeSelectionForeground); }
 .settings-navigation { flex-wrap:wrap; }
@@ -973,3 +980,29 @@ ul.theia-aboutExtensions {
 .chat-timings-content table { width: 100%; border-collapse: collapse; }
 .chat-timings-content th, .chat-timings-content td { padding: 6px; text-align: right; border-bottom: 1px solid var(--theia-widget-border); }
 .chat-timings-content th:first-child, .chat-timings-content td:first-child { text-align: left; overflow-wrap: anywhere; }
+
+.scheduled-controls { box-sizing:border-box; width:100%; max-width:calc(var(--governed-content-width) + 2 * var(--governed-page-gutter)); margin:0 auto; padding:16px var(--governed-page-gutter); display:flex; flex-direction:column; gap:12px; flex-shrink:0; }
+.scheduled-controls small { display: block; color: var(--theia-descriptionForeground); margin-top: 4px; }
+.scheduled-background-notice { padding: 8px 20px; font-size: 12px; color: var(--theia-descriptionForeground); }
+
+
+.chat-history-section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-right:4px; }
+.chat-history-section-heading .chat-icon-button { width:24px; height:24px; padding:3px; }
+.chat-history-section-heading h3 { flex:1; }
+.chat-planning-intro { margin:24px 0; color:var(--theia-descriptionForeground); font-size:12px; line-height:1.6; }
+.chat-planning-intro strong { color:var(--theia-foreground); }
+
+.scheduled-controls-heading { display:flex; align-items:flex-start; flex-wrap:wrap; gap:12px 20px; }
+.scheduled-controls-summary { flex:1 1 220px; min-width:0; }
+.scheduled-controls-summary strong { display:block; font-size:12px; font-weight:600; overflow-wrap:anywhere; }
+.scheduled-controls-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; max-width:100%; }
+.scheduled-controls-actions .scheduled-remove { width:32px; min-width:32px; padding:6px; }
+.scheduled-execution-row { display:flex; align-items:center; flex-wrap:wrap; gap:10px; min-width:0; }
+.scheduled-execution-picker { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; color:var(--theia-descriptionForeground); font-size:11px; }
+.project-select { box-sizing:border-box; min-height:32px; min-width:0; max-width:100%; font:12px/18px var(--theia-ui-font-family); outline:none; }
+.project-select:focus-visible { outline:1px solid var(--theia-focusBorder); outline-offset:1px; }
+.scheduled-execution-picker .project-select { flex:1 1 auto; width:300px; padding:6px 10px; }
+@container (max-width:650px) { .scheduled-controls { padding:12px 18px; } }
+
+.scheduled-editing-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.scheduled-editing-status small { color: var(--theia-descriptionForeground); flex: 1 1 220px; }

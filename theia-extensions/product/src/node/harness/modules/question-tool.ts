@@ -8,6 +8,7 @@ export class AskUserTool implements ToolExecutor {
     readonly turnControl = true;
     readonly interaction = true;
     readonly workflowSupport = true;
+    readonly workflowAvailability=['selection','between'] as const;
     readonly definition = {
         name: 'ask_user',
         description: 'Ask the user one concrete question with 2–5 distinct answer options, or options: [] for an open question. Never invent choices for a question that needs free text. Pauses this task until the user selects an option or types their own answer. Use for ALL clarifications, scope decisions or resolvable blockers instead of asking in ordinary chat. Must be the ONLY tool call in the response. Never use this as a substitute for workflow step approval or action permission; those gates remain controlled by the engine.',

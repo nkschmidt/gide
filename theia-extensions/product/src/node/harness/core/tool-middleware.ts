@@ -1,8 +1,8 @@
-import { withLocalOutputReview } from '../../environments/execution-environment';
+import { withLocalOutputReview } from './execution-context';
 import { createHash } from 'crypto';
 import { ToolContext, ToolExecutor } from './contracts';
 import { ToolAccess, PolicyVerdict, defaultToolAccess } from './tool-access';
-import { SafeToolError } from '../modules/file-tools';
+import { SafeToolError } from './tool-errors';
 
 export interface ToolMiddlewareBinding { id: string; configuration: Record<string, unknown>; }
 export interface ToolMiddlewareResult { value: string; execution?: { state: 'passed' | 'failed' | 'cancelled' | 'timed_out'; exitCode?: number | null; signal?: string | null }; }

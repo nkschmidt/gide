@@ -1,13 +1,13 @@
 import { Task } from '../../../common/task-service';
 import { ToolContext, ToolRegistry, ToolRegistration } from './contracts';
-import { methodsExecutor } from '../implementations/methods';
-import { SafeToolError } from '../modules/file-tools';
+import { methodsExecutor } from './tool-methods';
+import { SafeToolError } from './tool-errors';
 export class WorkflowToolScope {
     constructor(private readonly registry: ToolRegistry) { }
     entries(task: Task, context: ToolContext): ToolRegistration[] {
         const between = task.workflow?.phase === 'completed';
-        const routing = task.workflowMode === 'auto' && !task.workflow && context.purpose !== 'repository-analysis';
-        const availableDuringRouting = (entry: ToolRegistration) => between ? ['workflow_route', 'ask_user'].includes(entry.handlerTool || entry.executor.definition.name) || (entry.handlerTool || entry.executor.definition.name).startsWith('task_memory_') : !routing || ['workflow_route', 'ask_user'].includes(entry.handlerTool || entry.executor.definition.name);
+        const routing = task.workflowMode === 'auto' && !task.workflow && this.registry.behaviors.forTask(task).workflows !== false;
+        const availableDuringRouting = (entry: ToolRegistration) => between ? !!entry.executor.workflowAvailability?.includes('between') : !routing || !!entry.executor.workflowAvailability?.includes('selection');
         const workflow=task.workflow;const selected=workflow?new Set([...(workflow.steps[workflow.index]?.tools||[]), ...(this.registry.lifecycle?.references(task)||[])]):undefined;const result:ToolRegistration[]=[];
         for(const entry of this.registry.catalog(context.projectPath)) {
             const id=entry.manifestId||entry.executor.definition.name;

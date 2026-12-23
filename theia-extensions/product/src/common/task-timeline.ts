@@ -3,18 +3,17 @@ import { Action, Message, ReadFileSummary } from './task-service';
 import { InteractionRequest } from './interaction';
 
 export function readPaths(action: Action): string[] {
-    return Array.isArray(action.args.paths) ? action.args.paths.filter((path): path is string => typeof path === 'string') : typeof action.args.path === 'string' ? [action.args.path] : [];
+    return Array.isArray(action.args.paths) ? action.args.paths.filter((path): path is string => typeof path === 'string') : [];
 }
 export function summarizeReads(action: Action): ReadFileSummary[] {
     if (action.readFiles) return action.readFiles;
     const status = action.state === 'succeeded' ? 'read' : action.state === 'running' ? 'reading' : action.state === 'failed' || action.state === 'interrupted' ? 'failed' : action.state === 'denied' ? 'denied' : action.state === 'cancelled' ? 'cancelled' : 'pending';
     try {
         if (action.result) {
-            const result = JSON.parse(action.result) as { files?: { path: string; error?: string }[]; path?: string };
+            const result = JSON.parse(action.result) as { files?: { path: string; error?: string }[] };
             if (Array.isArray(result.files)) return result.files.map(file => ({ path: file.path, status: file.error ? 'failed' : 'read', error: file.error }));
-            if (result.path) return [{ path: result.path, status: 'read' }];
         }
-    } catch { /* Historical records may contain an unstructured result. */ }
+    } catch { /* Failed reads may carry a plain diagnostic. */ }
     return readPaths(action).map(path => ({ path, status, error: action.error }));
 }
 export type TaskTimelineEntry = { kind: 'message'; message: Message } | { kind: 'action'; action: Action } | { kind: 'reads'; id: string; actions: Action[] } | { kind: 'interaction'; request: InteractionRequest };
