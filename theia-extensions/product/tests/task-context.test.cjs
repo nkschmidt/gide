@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'); const os = require('node:os'); const path = require('node:path');
 const { SqliteStore } = require('../lib/node/harness/storage/sqlite-store');
 const { TaskContextManager, ModelTaskSummarizer, BpeTokenCounter } = require('../lib/node/harness/core/task-context');
+const {JournalTaskReferences}=require('../lib/node/harness/core/task-references');
 const { historyBoundaries } = require('../lib/node/harness/core/task-memory-history');
 const { registerTaskMemoryTools } = require('../lib/node/harness/modules/task-memory-tools');
 const { ToolRegistry } = require('../lib/node/harness/core/contracts');
@@ -98,7 +99,7 @@ test('checkpoint boundaries and projections preserve complete tool-call/result p
  const manager = new TaskContextManager(f.store, { summarize: async () => { throw new Error('not needed'); } }, counter, budget);
  const projected = await manager.prepare(f.task, [], '', new AbortController().signal); const wire = modelInput(projected);
  assert.equal(wire.filter(item => item.type === 'function_call').length, 2); assert.equal(wire.filter(item => item.type === 'function_call_output').length, 2);
- const partial = JSON.parse(projected.find(message => message.id === 'o1').text); assert.equal(partial.truncated, true); assert.equal(f.store.result(f.task.id, partial.resultRef).text.length, 10000); assert.ok(partial.excerpt.length <= 1000);
+ const partial = JSON.parse(projected.find(message => message.id === 'o1').text); assert.equal(partial.truncated, true); assert.equal(f.store.result(f.task.id, new JournalTaskReferences(f.store.messageRecords(f.task.id)).resolve(partial.resultRef,'result')).text.length, 10000); assert.ok(partial.excerpt.length <= 1000);
 });
 
 test('memory tools provide paged exact data, search, and neighborhoods inside this task only', async t => {
@@ -106,7 +107,7 @@ test('memory tools provide paged exact data, search, and neighborhoods inside th
  const foreign = { ...f.task, id: 'foreign' }; f.store.putTask(foreign); f.store.putMessage({ id: 'foreign-message', taskId: foreign.id, role: 'user', text: 'private foreign data', createdAt: 1 });
  const tools = new ToolRegistry(); registerTaskMemoryTools(tools, f.store); const context = { taskId: f.task.id, projectPath: f.root, signal: new AbortController().signal };
  const invoke = async (name, args, ctx = context) => { const executor = tools.get(name); return JSON.parse(await executor.execute(args, await executor.prepare(args, ctx), ctx)); };
- const found = await invoke('task_memory_search', { query: 'dependency', offset: 0, limit: 10 }); assert.equal(found.matches[0].id, 'decision');
+ const found = await invoke('task_memory_search', { query: 'dependency', offset: 0, limit: 10 }); assert.equal(found.matches[0].id, '@m1');
  const ref = f.store.messageRecords(f.task.id).find(message => message.id === 'result').resultRef;
  const page = await invoke('task_memory_read_result', { id: ref, offset: 4, limit: 100 }); assert.equal(page.text, 'LOG '.repeat(25)); assert.equal(page.nextOffset, 104);
  const near = await invoke('task_memory_read_range', { anchor: 'decision', before: 0, after: 1 }); assert.equal(near.messages.length, 2);
@@ -181,7 +182,7 @@ test('summary adapter rejects paths, unknown indices and canonical IDs returned 
 });
 test('invalid summary is corrected from the same evidence without changing history or replaying tools',async t=>{
  const f=await fixture(t);history(f);let corrected=false;let rejected;let sourcesAtFailure;let attempts=0;const original=f.store.messages(f.task.id);
- const manager=new TaskContextManager(f.store,{summarize:async(previous,sources,_signal,_task,feedback)=>{attempts++;if(!corrected&&!feedback){sourcesAtFailure=sources;rejected=true;return{...summary(sources),progress:[{text:'Fact',refs:['missing-source']}]};}if(feedback){assert.deepEqual(sources,sourcesAtFailure);assert.equal(feedback.issues[0].path,'progress[0].refs[0]');assert.equal(feedback.issues[0].code,'source_reference');assert.equal(f.store.checkpoint(f.task.id),undefined);corrected=true;}return summary(sources);}},counter,budget);
+ const manager=new TaskContextManager(f.store,{summarize:async(previous,sources,_signal,_task,request)=>{const feedback=request.correction;attempts++;if(!corrected&&!feedback){sourcesAtFailure=sources;rejected=true;return{...summary(sources),progress:[{text:'Fact',refs:['missing-source']}]};}if(feedback){assert.deepEqual(sources,sourcesAtFailure);assert.equal(feedback.issues[0].path,'progress[0].refs[0]');assert.equal(feedback.issues[0].code,'source_reference');assert.equal(f.store.checkpoint(f.task.id),undefined);corrected=true;}return summary(sources);}},counter,budget);
  await manager.prepare(f.task,[],'',new AbortController().signal);assert.equal(rejected,true);assert.equal(corrected,true);assert.ok(attempts>=2);assert.ok(f.store.checkpoint(f.task.id));assert.deepEqual(f.store.messages(f.task.id),original);assert.equal(f.store.runs(f.task.id).length,0);const event=f.store.events(f.task.id).find(e=>e.type==='context.summary_rejected');assert.equal(event.data.retrying,true);assert.ok(!JSON.stringify(event).includes('missing-source'));
 });
 test('persistent invalid summaries stop after bounded repair and distinguish long prose from reference errors',async t=>{
@@ -194,4 +195,63 @@ test('cancellation during rejected-summary repair preserves the old checkpoint a
 });
 test('summary validation diagnostics exclude untrusted field names, prose and reference values',()=>{
  const {summaryIssues}=require('../lib/node/harness/core/summary-validation');const bad={...summary([{id:'known'}]),'PRIVATE-OUTPUT':[{text:'private',refs:['PRIVATE-REF']}]};assert.deepEqual(summaryIssues(bad,['requirements','decisions','progress','verification','openQuestions','nextSteps'],new Set(['known']),()=>0,100),[{path:'summary',code:'shape'}]);
+});
+
+test('long canonical citations do not consume the projected summary budget; recovery and retrieval preserve originals', async t => {
+ const f=await fixture(t);for(let n=0;n<70;n++)f.message(crypto.randomUUID(),n%2?'assistant':'user','Source evidence and requirements. '.repeat(35));
+ const original=f.store.messageRecords(f.task.id);let largest=0;
+ const summarizer={summarize:async(_previous,sources,_signal,_task,request)=>{
+  assert.equal(request.budget.maximumTokens,budget.summaryTokens);
+  const refs=sources.slice(0,6).map(source=>source.id);const fact=()=>({text:'Preserve verified requirements.',refs:[...refs]});
+  const result={goal:fact(),...Object.fromEntries(['requirements','decisions','progress','verification','openQuestions','nextSteps'].map(field=>[field,Array.from({length:4},fact)]))};
+  largest=Math.max(largest,counter.count(JSON.stringify(result)));return result;
+ }};
+ const manager=new TaskContextManager(f.store,summarizer,counter,budget);
+ const projected=await manager.prepare(f.task,[],'',new AbortController().signal);const head=f.store.checkpoint(f.task.id);assert.ok(head);assert.ok(largest>budget.summaryTokens);
+ const memory=projected.find(message=>message.id===head.id);const compact=JSON.parse(memory.text.slice(memory.text.indexOf('\n')+1));
+ assert.ok(counter.count(JSON.stringify(compact))<=budget.summaryTokens);assert.ok(compact.goal.refs.every(ref=>/^@m\d+$/.test(ref)));assert.ok(head.summary.goal.refs.every(ref=>original.some(message=>message.id===ref)));
+ assert.deepEqual(f.store.messageRecords(f.task.id),original);assert.equal(f.store.events(f.task.id).filter(event=>event.type==='context.summary_rejected').length,0);
+ const reopened=new SqliteStore(f.file);registerCleanup(t,()=>reopened.close());
+ const restored=new TaskContextManager(reopened,{summarize:async()=>assert.fail('Unchanged history must reuse its checkpoint')},counter,budget);
+ const again=await restored.prepare(reopened.task(f.task.id),[],'',new AbortController().signal);assert.equal(again.find(message=>message.id===head.id).text,memory.text);
+ const tools=new ToolRegistry();registerTaskMemoryTools(tools,reopened);const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal};const reader=tools.get('task_memory_read');
+ const args={id:compact.goal.refs[0],offset:0,limit:12000};const result=JSON.parse(await reader.execute(args,await reader.prepare(args,context),context));
+ assert.equal(result.text,original.find(message=>message.id===head.summary.goal.refs[0]).text);
+});
+
+test('compact result refs retrieve exact history and reject hidden, wrong-kind, foreign-task and foreign-project access',async t=>{
+ const f=await fixture(t);f.message('hidden','user','Never expose this.',{localOnly:true});f.message('visible','user','Visible evidence.');f.message('output','tool','full output '.repeat(2000),{callId:'read'});
+ const tools=new ToolRegistry();registerTaskMemoryTools(tools,f.store);const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal};
+ const invoke=async(name,args,ctx=context)=>{const reader=tools.get(name);return JSON.parse(await reader.execute(args,await reader.prepare(args,ctx),ctx));};
+ const page=await invoke('task_memory_read_result',{id:'@r3',offset:0,limit:12000});assert.equal(page.text,'full output '.repeat(1000));assert.equal(page.nextOffset,12000);
+ const found=await invoke('task_memory_search',{query:'full output',offset:0,limit:10});assert.equal(found.matches[0].resultRef,'@r3');
+ for(const id of ['@r1','@r2','@r999','@m3'])await assert.rejects(()=>invoke('task_memory_read_result',{id,offset:0,limit:100}),/not found/);
+ for(const id of ['@m1','hidden','@r3'])await assert.rejects(()=>invoke('task_memory_read',{id,offset:0,limit:100}),/not found/);
+ const other={...f.task,id:crypto.randomUUID()};f.store.putTask(other);await assert.rejects(()=>invoke('task_memory_read_result',{id:'@r3',offset:0,limit:100},{...context,taskId:other.id}),/not found/);
+ await assert.rejects(()=>invoke('task_memory_read_result',{id:'@r3',offset:0,limit:100},{...context,projectPath:'/another'}),/limited/);
+});
+
+test('summary repair receives the actual compact token count and configured budget',async t=>{
+ const f=await fixture(t);history(f);let repaired=false;
+ const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources,_signal,_task,request)=>{
+  if(request.correction){const issue=request.correction.issues.find(item=>item.code==='token_budget');assert.ok(issue.actualTokens>issue.maximumTokens);assert.equal(issue.maximumTokens,budget.summaryTokens);assert.equal(request.budget.targetTokens,500);repaired=true;return summary(sources);}
+  if(repaired)return summary(sources);
+  const fact=()=>({text:'Meaningful long evidence. '.repeat(19),refs:[sources[0].id]});return{goal:fact(),...Object.fromEntries(['requirements','decisions','progress','verification','openQuestions','nextSteps'].map(field=>[field,Array.from({length:4},fact)]))};
+ }},counter,budget);
+ await manager.prepare(f.task,[],'',new AbortController().signal);assert.ok(repaired);assert.ok(f.store.checkpoint(f.task.id));
+});
+
+test('summary provider gets the selected budget instead of a fixed limit',async()=>{
+ let wire;const provider={id:'fixture',respond:async(messages,_tools,instructions)=>{wire={packet:JSON.parse(messages[0].text),instructions};return{outcome:'actions',text:'',calls:[{id:'one',tool:'submit_task_summary',args:summary(JSON.parse(messages[0].text).sources)}]};}};
+ const constraints={budget:{maximumTokens:700,targetTokens:300}};
+ await new ModelTaskSummarizer(new ModelProviderRegistry([provider])).summarize(undefined,[{id:'source',role:'user',text:'Evidence.'}],new AbortController().signal,{providerId:'fixture'},constraints);
+ assert.deepEqual(wire.packet.budget,constraints.budget);assert.match(wire.instructions,/Aim for 300 tokens, maximum 700/);assert.doesNotMatch(wire.instructions,/no more than 5000/);
+});
+
+test('linked workflow message retrieval resolves late references with a bounded journal scan',async t=>{
+ const f=await fixture(t);for(let n=0;n<100;n++)f.message(crypto.randomUUID(),'user','Original message '+n);
+ const current=f.store.task(f.task.id);current.workflowHistory=[{instanceId:'source-run',phase:'completed',name:'Development',steps:[],results:[],branches:{},index:0}];current.workflow={instanceId:'review-run',phase:'active',name:'Review',steps:[],results:[],branches:{},index:0,input:{workflowRunId:'source-run'}};f.store.putTask(current);
+ let reads=0;const observed=new Proxy(f.store,{get(target,key){const value=target[key];return key==='messageRecords'?(...args)=>{reads++;return value.apply(target,args);}:typeof value==='function'?value.bind(target):value;}});
+ const tools=new ToolRegistry();registerTaskMemoryTools(tools,observed);const reader=tools.get('task_memory_read_source');const args={resource:'message',id:'@m100',offset:0,limit:1000};const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal};
+ const value=JSON.parse(await reader.execute(args,await reader.prepare(args,context),context));assert.equal(value.text,'Original message 99');assert.ok(reads<=2,'Resolving a late message must not reload the journal for every candidate');
 });

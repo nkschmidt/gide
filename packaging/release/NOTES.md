@@ -1,13 +1,14 @@
-## GIDE 0.4.4 — preserve analysis when connecting repositories
+## GIDE 0.4.5 — compact task-memory references
 
-- **Analyze only new repositories:** adding or removing another repository preserves the saved context of existing checkouts. Project analysis schedules only repositories without saved context.
-- **Independent research runs:** checkout identity is captured by the research service itself and shared by job lookup, continuation and publication. Unrelated connection changes do not cancel active work or invalidate its publication. Research waiting for a user response is reused instead of duplicated.
-- **Targeted invalidation:** replacing or disconnecting the analyzed checkout still invalidates its old run. Source freshness remains a separate check, so code changes stay visible without hiding unrelated repository context.
-- **Existing context remains available:** snapshots are checked against their registered canonical checkout, rather than a project-wide connection-list revision. Stored analysis is retained; no additional copy of the memory is introduced.
+- **Correct summary accounting:** the summary token budget measures the compact JSON actually sent to the model. Long internal source identifiers no longer cause an otherwise compact summary to exceed its budget.
+- **Shared history references:** model context and task-memory tools use the same execution-local message/result addresses. Full canonical references and original history remain in storage; appending messages and reopening the IDE preserve compact addresses.
+- **Exact history retrieval:** compact references retrieve the original messages and full tool results with existing task/project checks. Hidden records, unknown references and the wrong reference kind remain inaccessible. Summary generation never grants permissions or replays completed tools.
+- **Configured budgets and recovery:** summarizers receive their actual budget and numeric validation feedback. Genuine oversized content gets a bounded correction attempt while preserving the previous checkpoint. History lookups use one journal snapshot instead of repeatedly loading it during a scan.
+- **Verified against the reported task:** its saved summary projects to 2,150 tokens instead of 4,809, with all 119 source references resolving to the same originals. Regression coverage includes persistence, cancellation, concurrent checkpoints, retrieval boundaries and configured budgets.
 
-### Upgrading from 0.4.0–0.4.3
+### Upgrading from 0.4.0–0.4.4
 
-**No database reset or migration is required.** Install 0.4.4 over your current 0.4.x version and keep application data, chats, project context and schedules. Close the previous IDE instance before replacing the application. Previously saved context becomes available when its original checkout is still connected; adding another repository does not require analyzing the others again.
+**No database reset or migration is required.** Install 0.4.5 over your current 0.4.x version and keep application data, chats, project context and schedules. Close the previous IDE instance before replacing the application. For a task stopped on `summary (token_budget)`, reopen it and press Continue to retry with compact memory references. Reconnecting a provider or deleting history is unnecessary. Tasks never restart automatically after updating.
 
 ### Upgrading from 0.3.0
 

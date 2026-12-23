@@ -81,3 +81,17 @@ does not invalidate it. Research starts capture their own checkout identity;
 reuse, continuation, job visibility and publication validate that same identity.
 Only research for a disconnected or replaced checkout is cancelled. Project-wide
 connection-list revisions do not participate in memory validity.
+
+Task-memory references have a canonical storage form and a compact execution-local
+view. `TaskReferences` derives message/result addresses from the existing ordered
+journal; checkpoints retain canonical evidence IDs and full history remains in its
+original storage. Projection and history retrieval share the same resolver.
+Appending records preserves addresses, local-only records remain unreadable, and
+lookup still checks the task/project boundary. No reference grants tool permission.
+
+Summary budgets measure the compact summary JSON actually placed in model input,
+including citation framing. Overall context accounting still measures the complete
+wire projection and reserves output capacity. Summarizers receive the configured
+budget and numeric validation feedback; canonical identifier length is not charged
+as model-visible prose. Invalid content, cancellation or provider errors preserve
+the previous checkpoint, and a correction never replays completed tools.
