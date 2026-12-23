@@ -1,18 +1,19 @@
-## GIDE 0.4.0 — scheduled tasks and extensible execution
+## GIDE 0.4.1 — reliable task-history summaries
 
-- **Scheduled tasks:** describe a job in chat, clarify its timing and delivery, and approve the saved definition. Supported triggers include one-time, fixed intervals, calendar times with time zones, and delays after completion.
-- **One task, separate executions:** scheduled jobs keep one sidebar card and isolated execution histories. Jobs run while the IDE backend is running, independently of the project currently open. Missed and overlapping occurrences follow the saved dispatch rules.
-- **Edit existing work:** editing opens a conversation on the same scheduled task. The agent reads the saved definition and relevant history, then revises existing tools by canonical ID and exact revision. Editing constraints reject duplicate replacement installations. Pending edits reserve their execution and can be finished explicitly.
-- **Explicit unattended permissions:** Tools and MCP preauthorization are configured separately for each job and applied through the common execution policy. Ordinary Ask decisions may be covered; Deny, validation, local review, secret filtering, executable-code consent and workflow reviews remain enforced.
-- **Consistent scheduled-task controls:** shared buttons, a styled execution picker and responsive layout replace native controls. Completed scheduled executions keep their transcript without the unrelated New task action.
-- **Provider diagnostics:** invalid tool schemas are identified as tool-definition problems rather than suggesting an irrelevant account reconnect. Schedule schemas use provider-compatible unions.
-- **Kernel extension boundaries:** task behaviors, action result semantics, workflow availability, artifact readers, environment access and feature guidance are supplied through interfaces. Architecture tests reject concrete application imports inside the kernel. Obsolete single-file preparation and results without workflow dependency revisions are no longer interpreted.
+- **Validated source indices:** summary generation uses short request-local integer indices constrained to the available evidence. The kernel resolves them back to canonical message/result IDs before saving, reducing citation-copying mistakes without expanding tool schemas with repeated long IDs.
+- **Automatic correction:** an invalid summary gets one automatic regeneration from the same evidence with precise validation feedback. Completed tools are not replayed. Persistent invalid output preserves the previous checkpoint and full history; provider failures and cancellation are handled separately.
+- **Clear diagnostics:** invalid references, oversized prose and malformed sections are reported separately with field paths. Diagnostic events exclude rejected prose and reference values.
+- **Existing work continues:** the fix was verified against the previously failing repository analysis, which saved its next checkpoint and continued in the same task. The core repair path is provider-independent and covered by regression tests.
+
+### Upgrading from 0.4.0
+
+**No database reset or migration is required.** Install 0.4.1 over 0.4.0 and keep your existing application data, chats, project context and schedules. Stop the previous IDE instance before replacing the application. Reopen the project and use Continue or resume its analysis if a task is stopped; do not delete the task database for this patch.
 
 ### Upgrading from 0.3.0
 
-**This preview changes the task database format. Older task history is not automatically migrated.** A database in an unsupported format is rejected rather than silently converted or discarded.
+**Upgrades from 0.3.0 cross the database-format change introduced in 0.4.0. Older task history is not automatically migrated.** A database in an unsupported format is rejected rather than silently converted or discarded.
 
-Before opening 0.4.0:
+Before opening 0.4.x:
 
 1. Close every desktop and headless IDE instance.
 2. Back up `~/.governed-ide/runtime/tasks.sqlite`, including `tasks.sqlite-wal` and `tasks.sqlite-shm` if present. On Windows the default directory is `%USERPROFILE%\.governed-ide\runtime`. If `GOVERNED_IDE_DATA_DIR` is set, use its `runtime` directory instead.

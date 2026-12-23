@@ -44,6 +44,12 @@ Task identity and execution context remain separate. A schedule edit opens a con
 
 Workflow results carry explicit dependency-revision maps, including an empty map for a root result. Missing maps do not count as current results. Obsolete single-file preparation and result shapes are not interpreted. No migration or compatibility loader is added.
 
+## Task summary validation
+
+Task compaction supplies a non-executable output schema through `TaskSummarizer`. Request-local integer source indices constrain citations without repeating long IDs or expanding large enums across the schema. The adapter resolves indices to canonical message/result IDs before persistence; SQLite references keep their existing format.
+
+The context manager independently validates structure, prose limits, source ownership and token budget. A rejected candidate can be regenerated once from the same evidence with field-path/code feedback. Invalid candidates never replace the checkpoint, grant permission or replay tools. Repeated invalid output stops with specific diagnostics; provider errors and cancellation do not enter the repair loop. Diagnostic events contain field paths and codes, not rejected prose or reference values.
+
 ## Verification
 
 `tests/engine-boundaries.test.cjs` checks dependency direction and exercises synthetic task kinds and tools whose names are unknown to the engine. Existing suites cover workflow rework and continuation, source evidence, repository boundaries, provider recovery, middleware, environments, approval invalidation, scheduled execution, persistence, batching and cancellation.

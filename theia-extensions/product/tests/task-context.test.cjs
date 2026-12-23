@@ -135,7 +135,7 @@ test('memory tools provide paged exact data, search, and neighborhoods inside th
 
 test('summary adapter has only one non-executable output tool, and budget counts multilingual text with BPE', async () => {
  const sources = [{ id: 'm', role: 'user', text: 'Добавить поиск по товарам.' }]; let received;
- const summarizer = new ModelTaskSummarizer(new ModelProviderRegistry([{ id: 'fixture', respond: async (...args) => { received = args; return { outcome: 'actions', text: '', calls: [{ id: 'c', tool: 'submit_task_summary', args: summary(sources) }] }; } }]));
+ const summarizer = new ModelTaskSummarizer(new ModelProviderRegistry([{ id: 'fixture', respond: async (...args) => { received = args; return { outcome: 'actions', text: '', calls: [{ id: 'c', tool: 'submit_task_summary', args: summary(JSON.parse(args[0][0].text).sources) }] }; } }]));
  assert.deepEqual(await summarizer.summarize(undefined, sources, new AbortController().signal, { providerId: 'fixture' }), summary(sources)); assert.deepEqual(received[1].map(tool => tool.name), ['submit_task_summary']); assert.equal(received[4].allowMessage, false);
  const bpe = new BpeTokenCounter(); assert.ok(bpe.count('Добавить поиск по товарам.') > 0); assert.ok(bpe.count('<|endoftext|>') > 0);
 });
@@ -167,4 +167,31 @@ test('large batch results retain every member ID and later errors in compact tra
  const value={results:[{id:'first',matches:Array.from({length:100},()=>({path:'src/first.ts',line:1,text:'x'.repeat(200)}))},{id:'second',matches:Array.from({length:100},()=>({path:'src/second.ts',line:2,text:'y'.repeat(200)}))},{id:'failed',error:'Search timed out; narrow the query.'}]};
  const raw=JSON.stringify(value);const projected=JSON.parse(new BoundedTaskResultView().project(raw,'result:batch',6000));
  assert.equal(projected.resultRef,'result:batch');assert.equal(projected.truncated,true);assert.deepEqual(projected.excerpt.results.map(row=>row.id),['first','second','failed']);assert.match(projected.excerpt.results[2].error,/timed out/);assert.ok(projected.excerpt.results[0].truncated);assert.ok(JSON.stringify(projected).length<9000);assert.equal(value.results[0].matches.length,100);
+});
+
+test('request-local source indices preserve old and new canonical references and keep large schemas bounded',async()=>{
+ const sources=Array.from({length:1200},(_,i)=>({id:'message-'+i,role:'tool',text:'Evidence',resultRef:'result-'+i}));const prior={...summary([{id:'older-message'}]),decisions:[{text:'Previous decision',refs:['result-5']}]};let wire;
+ const provider={id:'fixture',respond:async(messages,tools)=>{const packet=JSON.parse(messages[0].text);wire={packet,tools};return{outcome:'actions',text:'',calls:[{id:'one',tool:'submit_task_summary',args:{...packet.previous,progress:[{text:'New result',refs:[packet.sources[5].id,packet.sources[5].resultRef]}]}}]};}};
+ const result=await new ModelTaskSummarizer(new ModelProviderRegistry([provider])).summarize(prior,sources,new AbortController().signal,{providerId:'fixture'});
+ assert.deepEqual(result.goal.refs,['older-message']);assert.deepEqual(result.decisions[0].refs,['result-5']);assert.deepEqual(result.progress[0].refs,['message-5','result-5']);assert.deepEqual(prior.goal.refs,['older-message']);
+ const refs=wire.tools[0].parameters.properties.goal.properties.refs.items;assert.equal(refs.type,'integer');assert.equal(refs.minimum,0);assert.equal(refs.maximum,2400);assert.ok(JSON.stringify(wire.tools).length<5000);assert.equal(wire.packet.previous.goal.refs[0],0);assert.equal(wire.packet.previous.decisions[0].refs[0],wire.packet.sources[5].resultRef);
+});
+test('summary adapter rejects paths, unknown indices and canonical IDs returned instead of provided source indices',async()=>{
+ for(const invalid of ['repositories/back/file.ts','message',3,-1,'0']){const provider={id:'fixture',respond:async()=>({outcome:'actions',text:'',calls:[{id:'one',tool:'submit_task_summary',args:summary([{id:invalid}])}]})};await assert.rejects(()=>new ModelTaskSummarizer(new ModelProviderRegistry([provider])).summarize(undefined,[{id:'message',role:'user',text:'Request'}],new AbortController().signal,{providerId:'fixture'}),/source references at goal.refs\[0\]/);}
+});
+test('invalid summary is corrected from the same evidence without changing history or replaying tools',async t=>{
+ const f=await fixture(t);history(f);let corrected=false;let rejected;let sourcesAtFailure;let attempts=0;const original=f.store.messages(f.task.id);
+ const manager=new TaskContextManager(f.store,{summarize:async(previous,sources,_signal,_task,feedback)=>{attempts++;if(!corrected&&!feedback){sourcesAtFailure=sources;rejected=true;return{...summary(sources),progress:[{text:'Fact',refs:['missing-source']}]};}if(feedback){assert.deepEqual(sources,sourcesAtFailure);assert.equal(feedback.issues[0].path,'progress[0].refs[0]');assert.equal(feedback.issues[0].code,'source_reference');assert.equal(f.store.checkpoint(f.task.id),undefined);corrected=true;}return summary(sources);}},counter,budget);
+ await manager.prepare(f.task,[],'',new AbortController().signal);assert.equal(rejected,true);assert.equal(corrected,true);assert.ok(attempts>=2);assert.ok(f.store.checkpoint(f.task.id));assert.deepEqual(f.store.messages(f.task.id),original);assert.equal(f.store.runs(f.task.id).length,0);const event=f.store.events(f.task.id).find(e=>e.type==='context.summary_rejected');assert.equal(event.data.retrying,true);assert.ok(!JSON.stringify(event).includes('missing-source'));
+});
+test('persistent invalid summaries stop after bounded repair and distinguish long prose from reference errors',async t=>{
+ const f=await fixture(t);history(f);let attempts=0;const original=f.store.messages(f.task.id);const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{attempts++;return{...summary(sources),goal:{text:'s'.repeat(501),refs:[sources[0].id]}};}},counter,budget);
+ await assert.rejects(()=>manager.prepare(f.task,[],'',new AbortController().signal),error=>{assert.match(error.message,/goal.text \(text_length\)/);assert.doesNotMatch(error.message,/source references/);return true;});assert.equal(attempts,2);assert.equal(f.store.checkpoint(f.task.id),undefined);assert.deepEqual(f.store.messages(f.task.id),original);
+});
+test('cancellation during rejected-summary repair preserves the old checkpoint and does not make another request',async t=>{
+ const f=await fixture(t);history(f);const abort=new AbortController();let attempts=0;const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{attempts++;abort.abort();return{...summary(sources),goal:{text:'Invalid',refs:['unknown']}};}},counter,budget);
+ await assert.rejects(()=>manager.prepare(f.task,[],'',abort.signal),/abort/i);assert.equal(attempts,1);assert.equal(f.store.checkpoint(f.task.id),undefined);
+});
+test('summary validation diagnostics exclude untrusted field names, prose and reference values',()=>{
+ const {summaryIssues}=require('../lib/node/harness/core/summary-validation');const bad={...summary([{id:'known'}]),'PRIVATE-OUTPUT':[{text:'private',refs:['PRIVATE-REF']}]};assert.deepEqual(summaryIssues(bad,['requirements','decisions','progress','verification','openQuestions','nextSteps'],new Set(['known']),()=>0,100),[{path:'summary',code:'shape'}]);
 });
