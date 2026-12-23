@@ -73,3 +73,11 @@ publication share that observation reader. UI `readFiles` and presentation
 projections never establish source verification or tool failure. The common
 file-read result contract is parsed independently of display summaries; actual
 file-read outcomes determine partial failure even when UI fields disagree.
+
+Repository analysis is scoped to the individual registered checkout. Saved memory
+is selected by repository ID and verified canonical checkout root, with source
+freshness checked separately. Adding, removing or reordering other registrations
+does not invalidate it. Research starts capture their own checkout identity;
+reuse, continuation, job visibility and publication validate that same identity.
+Only research for a disconnected or replaced checkout is cancelled. Project-wide
+connection-list revisions do not participate in memory validity.

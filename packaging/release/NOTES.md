@@ -1,22 +1,13 @@
-## GIDE 0.4.3 — reliable context evidence and Git authentication
+## GIDE 0.4.4 — preserve analysis when connecting repositories
 
-- **Correct batch-read evidence:** context reconciliation recognizes successful repository reads from their saved results and verified preparation metadata. A compact chat projection cannot hide valid source evidence. Maintenance guidance lists valid read references and their repository paths.
-- **Shared read-result contract:** evidence collection, architecture research, task context and project publication use the same observation reader. File-read failure checks use actual per-file outcomes independently of display fields. Regression tests cover real family calls, invalid evidence, renamed tools, current-source verification and contradictory display metadata.
+- **Analyze only new repositories:** adding or removing another repository preserves the saved context of existing checkouts. Project analysis schedules only repositories without saved context.
+- **Independent research runs:** checkout identity is captured by the research service itself and shared by job lookup, continuation and publication. Unrelated connection changes do not cancel active work or invalidate its publication. Research waiting for a user response is reused instead of duplicated.
+- **Targeted invalidation:** replacing or disconnecting the analyzed checkout still invalidates its old run. Source freshness remains a separate check, so code changes stay visible without hiding unrelated repository context.
+- **Existing context remains available:** snapshots are checked against their registered canonical checkout, rather than a project-wide connection-list revision. Stored analysis is retained; no additional copy of the memory is introduced.
 
-- **Host Git authentication:** network commands and branch publication share an authentication adapter using the computer's configured Git credential helpers and SSH agent. Repository-defined helpers cannot replace the trusted host configuration; credentials stay out of action reviews.
-- **Accurate Git approvals:** standard fetch/pull flags, including `--ff-only`, no longer require a separate unrecognized-flag approval. Existing network and publication policies remain in force.
-- **Process reporting:** Git executions preserve their actual exit state, and authentication failures return recovery guidance. Project environment variables cannot override the adapter's protected Git configuration.
+### Upgrading from 0.4.0–0.4.3
 
-- **Validated source indices:** summary generation uses short request-local integer indices constrained to the available evidence. The kernel resolves them back to canonical message/result IDs before saving, reducing citation-copying mistakes without expanding tool schemas with repeated long IDs.
-- **Automatic correction:** an invalid summary gets one automatic regeneration from the same evidence with precise validation feedback. Completed tools are not replayed. Persistent invalid output preserves the previous checkpoint and full history; provider failures and cancellation are handled separately.
-- **Clear diagnostics:** invalid references, oversized prose and malformed sections are reported separately with field paths. Diagnostic events exclude rejected prose and reference values.
-- **Existing work continues:** the fix was verified against the previously failing repository analysis, which saved its next checkpoint and continued in the same task. The core repair path is provider-independent and covered by regression tests.
-
-This release includes the summary and Git fixes prepared for the unpublished 0.4.1 and 0.4.2 releases.
-
-### Upgrading from 0.4.0
-
-**No database reset or migration is required.** Install 0.4.3 over 0.4.0 and keep your existing application data, chats, project context and schedules. Stop the previous IDE instance before replacing the application. Reopen the project and use Continue or resume its analysis if a task is stopped; do not delete the task database for this patch.
+**No database reset or migration is required.** Install 0.4.4 over your current 0.4.x version and keep application data, chats, project context and schedules. Close the previous IDE instance before replacing the application. Previously saved context becomes available when its original checkout is still connected; adding another repository does not require analyzing the others again.
 
 ### Upgrading from 0.3.0
 

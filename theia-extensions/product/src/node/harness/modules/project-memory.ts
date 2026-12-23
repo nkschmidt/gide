@@ -1,3 +1,4 @@
+import { repositoryIdentity } from './repository-identity';
 import { contextCoverage } from './research-draft';
 import { currentEnvironment } from '../../environments/execution-environment';
 import { constants } from 'fs';
@@ -16,7 +17,7 @@ import { projectIdentity } from '../storage/project-layout';
 const exec = promisify(execFile);
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 interface Manifest { version: 1; repositories: Record<string, string>; }
-interface Generation { coverage?: ContextCoverage; version: 1; repositoryRevision?: string; repository: string; root: string; generation: string; summary: string; updatedAt: number; revision: string; dirty: boolean; statusDigest: string; topics: ContextTopic[]; sources: ContextSource[]; }
+interface Generation { coverage?: ContextCoverage; version: 1; repository: string; root: string; generation: string; summary: string; updatedAt: number; revision: string; dirty: boolean; statusDigest: string; topics: ContextTopic[]; sources: ContextSource[]; }
 export interface ObservedSource extends ContextSource { content: string; }
 export interface MemoryRetirement { topic: string; kind: 'fact' | 'example' | 'unknown'; key: string; }
 export interface MemoryUpdate { expectedGeneration: string | null; retire: MemoryRetirement[]; }
@@ -53,17 +54,18 @@ export class ProjectMemory implements ProjectContextSource {
         if (value.version !== 1 || !value.repositories || Object.entries(value.repositories).some(([id, generation]) => !/^[a-z0-9][a-z0-9-]*$/i.test(id) || !/^[a-f0-9-]{36}$/.test(generation))) throw new SafeToolError('The project context index is invalid.');
         return value;
     }
-    private async generation(project: string, repository: string): Promise<Generation | undefined> {
+    private async generation(project: string, repository: string, signal: AbortSignal = AbortSignal.timeout(10000)): Promise<Generation | undefined> {
         const repositories = (await this.manifest(project)).repositories;
         const id = Object.prototype.hasOwnProperty.call(repositories, repository) ? repositories[repository] : undefined; if (!id) return undefined;
         const text = await this.read(project, ['context', 'memory', 'repositories', repository], `${id}.json`, ContextLimits.generationBytes);
         if (!text) {
             const current = (await this.manifest(project)).repositories[repository];
-            if (current && current !== id) return this.generation(project, repository);
+            if (current && current !== id) return this.generation(project, repository, signal);
             return undefined;
         } const value = JSON.parse(text) as Generation;
         if (value.version !== 1 || value.repository !== repository || value.generation !== id || !Array.isArray(value.topics) || !Array.isArray(value.sources) || value.sources.length > ContextLimits.sources) throw new SafeToolError('The saved repository context is invalid.');
-        return value.repositoryRevision === (await projectIdentity(project)).repositoryRevision ? value : undefined;
+        const target = await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, { projectPath: project, signal });
+        return value.root === target.root ? value : undefined;
     }
     private async git(root: string, signal: AbortSignal): Promise<{ revision: string; dirty: boolean; statusDigest: string }> {
         signal.throwIfAborted(); let revision = 'uncommitted';
@@ -96,7 +98,7 @@ export class ProjectMemory implements ProjectContextSource {
         const metadata = await projectIdentity(project);
         const result: ProjectContextIndex = { project: metadata.name.slice(0, 80), overview: '', repositories: [] };
         for (const repo of repos) {
-            signal.throwIfAborted(); const saved = await this.generation(project, repo.id);
+            signal.throwIfAborted(); const saved = await this.generation(project, repo.id, signal);
             result.repositories.push({ id: repo.id, context: saved ? { repository: repo.id, summary: saved.summary, generation: saved.generation, updatedAt: saved.updatedAt, revision: saved.revision, dirty: saved.dirty, ...(saved.coverage ? { coverage: saved.coverage } : {}), topics: saved.topics.map(({ id, title, summary, whenToUse, areas }) => ({ id, title, summary, whenToUse, ...(areas ? { areas } : {}) })), ...await this.freshness(project, saved, context) } : undefined });
         }
         result.overview = result.repositories.filter(repo => repo.context).map(repo => `${repo.id}: ${repo.context!.summary}`).join('\n').slice(0, 1200);
@@ -115,7 +117,7 @@ export class ProjectMemory implements ProjectContextSource {
     async get(project: string, repository: string, topics: string[], signal: AbortSignal): Promise<ContextSelection> {
         if (!Array.isArray(topics) || !topics.length || topics.length > 2 || topics.some(id => !isContextTopicId(id))) throw new SafeToolError('Request one or two topic IDs from context_index.');
         const context = { projectPath: project, signal }; await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, context);
-        const saved = await this.generation(project, repository); if (!saved) throw new SafeToolError('This repository has no saved context. Start repository_analyze first.');
+        const saved = await this.generation(project, repository, signal); if (!saved) throw new SafeToolError('This repository has no saved context. Start repository_analyze first.');
         const selected = [...new Set(topics)].map(id => { const topic = saved.topics.find(topic => topic.id === id); if (!topic) throw new SafeToolError('This topic is not in the saved map. Use context_index to see available topics.'); return topic; });
         const used = new Set(selected.flatMap(topic => [...topic.facts.flatMap(fact => fact.evidence), ...topic.examples.map(example => example.path)]));
         return { repository, generation: saved.generation, summary: saved.summary, revision: saved.revision, updatedAt: saved.updatedAt, topics: selected, sources: saved.sources.filter(source => used.has(source.path)), ...await this.freshness(project, saved, context) };
@@ -201,15 +203,15 @@ export class ProjectMemory implements ProjectContextSource {
     async publishTaskSnapshot(project: string, value: PublishContext, observed: Map<string, ObservedSource>, signal: AbortSignal, generation: string | null) {
         const previous = await this.generation(project, value.repository); const evidence = new Map(observed);
         for (const source of previous?.sources || []) if (!evidence.has(source.path)) evidence.set(source.path, {...source,content:''});
-        return this.publish(project,value,evidence,signal,{expectedGeneration:generation,retire:[]},{revision:(await projectIdentity(project)).repositoryRevision,replace:true});
+        return this.publish(project,value,evidence,signal,{expectedGeneration:generation,retire:[]},{revision:(await repositoryIdentity(value.repository,{projectPath:project,signal})).revision,replace:true});
     }
     async publish(project: string, value: unknown, observed: Map<string, ObservedSource>, signal: AbortSignal, update?: MemoryUpdate, analysis?: { revision?: string; areas?: ContextArea[]; replace?: boolean }): Promise<{ repository: string; generation: string; topics: string[]; changed?: boolean }> {
         const candidate = this.validate(value, observed);
         const previous = this.writers.get(project) || Promise.resolve();
         const operation = previous.catch(() => undefined).then(async () => {
             signal.throwIfAborted();
-            const { repositoryRevision } = await projectIdentity(project);
-            if (analysis && analysis.revision !== repositoryRevision) throw new SafeToolError('The connected repositories changed. Start a new analysis.');
+            const { revision: repositoryRevision } = await repositoryIdentity(candidate.repository, { projectPath: project, signal });
+            if (analysis && analysis.revision !== repositoryRevision) throw new SafeToolError('This repository checkout changed. Start a new analysis for this repository.');
             const previous = await this.generation(project, candidate.repository);
             if (update && update.expectedGeneration !== (previous?.generation || null)) throw new SafeToolError('Memory changed since it was read. Read the current topics before updating.');
             const evidence = new Map(observed);
@@ -225,7 +227,7 @@ export class ProjectMemory implements ProjectContextSource {
             const coverage = areas ? contextCoverage(areas, publication.topics) : undefined;
             if (previous && previous.summary === publication.summary && JSON.stringify(previous.topics) === JSON.stringify(publication.topics) && JSON.stringify(previous.sources) === JSON.stringify(sources) && previous.revision === git.revision && previous.statusDigest === git.statusDigest && JSON.stringify(previous.coverage) === JSON.stringify(coverage)) return { repository: previous.repository, generation: previous.generation, topics: previous.topics.map(topic => topic.id), changed: false };
             const generation = randomUUID();
-            const saved: Generation = { ...(coverage ? { coverage } : {}), version: 1, repositoryRevision, repository: publication.repository, root: target.root, generation, updatedAt: Date.now(), ...git, summary: publication.summary, topics: publication.topics, sources };
+            const saved: Generation = { ...(coverage ? { coverage } : {}), version: 1, repository: publication.repository, root: target.root, generation, updatedAt: Date.now(), ...git, summary: publication.summary, topics: publication.topics, sources };
             if (Buffer.byteLength(JSON.stringify(saved, undefined, 2)) > ContextLimits.generationBytes) throw new SafeToolError('Repository context exceeds its storage limit. Keep each card focused.');
             const folder = await this.folder(project, ['context', 'memory', 'repositories', publication.repository], true);
             const jsonPath = resolve(folder, `${generation}.json`);
@@ -233,7 +235,7 @@ export class ProjectMemory implements ProjectContextSource {
                 await writeFile(jsonPath, JSON.stringify(saved, undefined, 2), { flag: 'wx', mode: 0o600 });
                 const manifest = await this.manifest(project); manifest.repositories[publication.repository] = generation;
                 const base = await this.folder(project, ['context', 'memory'], true);
-                if ((await projectIdentity(project)).repositoryRevision !== repositoryRevision) throw new SafeToolError('The connected repositories changed. Start a new analysis.');
+                if ((await repositoryIdentity(candidate.repository, { projectPath: project, signal })).revision !== repositoryRevision) throw new SafeToolError('This repository checkout changed. Start a new analysis for this repository.');
                 await this.atomic(base, 'index.json', JSON.stringify(manifest, undefined, 2), signal);
             } catch (error) { await unlink(jsonPath).catch(() => undefined); throw error; }
             // Only the final active snapshot is retained here. Execution history stays in SQLite/ChangeSets.

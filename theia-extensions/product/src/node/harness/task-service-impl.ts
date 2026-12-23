@@ -1,5 +1,5 @@
 import { ChangeSetArtifacts } from './modules/changeset-artifacts';
-import { RepositoryResearch, registerResearchBehavior } from './modules/repository-research';
+import { RepositoryResearch, registerResearchBehavior, isResearchActive } from './modules/repository-research';
 import { developmentInstructions } from './modules/development-guidance';
 import { registerSchedulePlanning } from './scheduling/planning';
 import { ScheduledTasks } from './scheduling/service';
@@ -20,7 +20,7 @@ import { registerEnvironmentTools } from '../environments/environment-tools';
 import { LocalModelReviewMiddleware } from './middleware/local-model-review';
 import { registerShellTools } from './modules/shell-tools';
 import { createWorkflowObservers } from './modules/repository-workflow-observer';
-import { projectIdentity } from './storage/project-layout';
+import { repositoryIdentity } from './modules/repository-identity';
 import { governedDataDirectory } from '../data-directory';
 import { registerDockerTools } from './modules/docker-tools';
 import { BuiltinFamilies } from './modules/builtin-families';
@@ -117,8 +117,8 @@ export class TaskServiceImpl implements TaskService {
     async readFiles(taskId: string, paths: string[]): Promise<void> { this.engine().invoke(taskId, 'files_read', {paths}); }
     private async contextIndex(project: string, signal: AbortSignal): Promise<ProjectContextIndex> {
         const index = await this.memory.index(project, signal); this.engine(); const tasks = this.research.jobs(project);
-        const { repositoryRevision } = await projectIdentity(project);
         for (const repo of index.repositories) {
+            const { revision: repositoryRevision } = await repositoryIdentity(repo.id, { projectPath: project, signal });
             const analysis = tasks.find(task => task.kind === 'repository-analysis' && task.repository === repo.id && task.repositoryRevision === repositoryRevision);
             if (analysis) {
                 const runs = this.store!.runs(analysis.id); const last = runs[runs.length - 1];
@@ -136,20 +136,22 @@ export class TaskServiceImpl implements TaskService {
     async contextTopics(projectPath: string, repository: string, topics: string[]): Promise<ContextSelection> { return this.memory.get(await this.project(projectPath), repository, topics, AbortSignal.timeout(20000)); }
     async analyzeProject(projectPath: string): Promise<void> {
         const root = await this.project(projectPath);
-        const { repositoryRevision } = await projectIdentity(root);
         for (const job of this.research.jobs(root)) {
-            if (job.repositoryRevision !== repositoryRevision && ['running', 'awaiting_approval', 'waiting_input', 'waiting_review'].includes(job.state)) {
-                this.engine().cancel(job.id);
-            }
+            if (!isResearchActive(job.state)) continue;
+            const signal = AbortSignal.timeout(10000);
+            let current = false;
+            try { current = !!job.repository && job.repositoryRevision === (await repositoryIdentity(job.repository, { projectPath: root, signal })).revision; }
+            catch { signal.throwIfAborted(); /* A disconnected or replaced checkout cannot continue its old research. */ }
+            if (!current) this.engine().cancel(job.id);
         }
         const index = await this.contextIndex(root, AbortSignal.timeout(20000));
-        const pending = index.repositories.filter(repo => !repo.context && !['running', 'awaiting_approval'].includes(repo.job?.state || ''));
+        const pending = index.repositories.filter(repo => !repo.context && (!repo.job || !isResearchActive(repo.job.state)));
         for (const repo of pending) await this.analyzeRepository(root, repo.id);
     }
     async analyzeRepository(projectPath: string, repository: string): Promise<Task> {
         const root = await this.project(projectPath);
         await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, { projectPath: root, signal: AbortSignal.timeout(10000) });
-        return this.research.start(root, repository, (await projectIdentity(root)).repositoryRevision);
+        return this.research.start(root, repository);
     }
     onStop(): void { if(this.scheduleTimer)clearInterval(this.scheduleTimer);this.schedules?.dispatcher.stop(); this.runtime?.shutdown(); /* Crash recovery handles any unfinished run on next startup. */ }
 }

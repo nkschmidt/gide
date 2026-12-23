@@ -108,7 +108,7 @@ class ProjectServiceImpl implements ProjectService {
             localPath = destination;
         }
         repositories.push({ id: request.id, path: localPath, source: request.kind });
-        await this.saveRepositories(projectPath, repositories, true);
+        await this.saveRepositories(projectPath, repositories);
     }
 
     async listRepositories(projectPath: string): Promise<ConnectedRepository[]> {
@@ -136,7 +136,7 @@ class ProjectServiceImpl implements ProjectService {
             }
             if (entry.isSymbolicLink()) await unlink(link);
             try {
-                await this.saveRepositories(projectPath, repositories.filter(item => item.id !== id), true);
+                await this.saveRepositories(projectPath, repositories.filter(item => item.id !== id));
             } catch (error) {
                 if (entry.isSymbolicLink()) await this.ensureRepositoryLink(projectPath, repository);
                 throw error;
@@ -162,11 +162,12 @@ class ProjectServiceImpl implements ProjectService {
         }
     }
 
-    protected async saveRepositories(projectPath: string, repositories: ConnectedRepository[], changed = false): Promise<void> {
+    protected async saveRepositories(projectPath: string, repositories: ConnectedRepository[]): Promise<void> {
         for (const repository of repositories) await this.ensureRepositoryLink(projectPath, repository);
         const workspacePath = join(projectPath, 'project.theia-workspace');
         const workspace = JSON.parse(await readFile(workspacePath, 'utf8'));
-        await writeProjectText(projectPath, [], 'project.theia-workspace', JSON.stringify({ ...workspace, folders: [{ name: 'Project', path: '.' }], governedRepositories: repositories, ...(changed ? { governedRepositoryRevision: randomUUID() } : {}) }, undefined, 2));
+        delete workspace.governedRepositoryRevision;
+        await writeProjectText(projectPath, [], 'project.theia-workspace', JSON.stringify({ ...workspace, folders: [{ name: 'Project', path: '.' }], governedRepositories: repositories }, undefined, 2));
     }
 
     async openProject(project: RecentProject): Promise<string> {

@@ -17,6 +17,7 @@ const { SqliteStore } = require('../lib/node/harness/storage/sqlite-store');
 const { ReadFilesExecutor, DefaultPolicy, OutputSizeLimit } = require('../lib/node/harness/modules/file-tools');
 const { registerRepositoryTools } = require('../lib/node/harness/modules/repository-tools');
 const { ProjectMemory } = require('../lib/node/harness/modules/project-memory');
+const { repositoryIdentity } = require('../lib/node/harness/modules/repository-identity');
 const { registerMemoryTools, observedSources } = require('../lib/node/harness/modules/memory-tools');
 
 const code = 'export function createInvoice(input) { return database.transaction(() => repository.save(input)); }\n';
@@ -73,10 +74,10 @@ test('research reads evidence, publishes bounded memory, and new tasks retrieve 
         return { text: 'I will follow the existing transaction boundary.', calls: [] };
     });
     await fs.mkdir(path.join(f.project, 'context')); await fs.writeFile(path.join(f.project, 'context', 'project.md'), 'Shared invoice product. Legacy manual overview must be ignored.');
-    const research = f.research.start(f.project, 'back');
+    const research = await f.research.start(f.project, 'back');
     assert.deepEqual(f.runtime.list(f.project), [], 'system research is not a user chat');
     assert.equal(f.research.jobs(f.project)[0].id, research.id);
-    assert.equal(f.research.start(f.project, 'back').id, research.id, 'duplicate requests reuse the active research task');
+    assert.equal((await f.research.start(f.project, 'back')).id, research.id, 'duplicate requests reuse the active research task');
     await until(() => ['completed', 'failed'].includes(f.runtime.snapshot(research.id).task.state));
     assert.equal(f.runtime.snapshot(research.id).task.state, 'completed', JSON.stringify(f.runtime.snapshot(research.id).actions.map(action => action.error)));
     assert.deepEqual(f.runtime.list(f.project), [], 'completed research remains hidden');
@@ -144,7 +145,7 @@ test('ordinary tasks cannot publish memory and research without publication cann
     const f = await fixture(t);
     const publish = f.tools.get('context_publish'); assert.equal(publish.available(f.context), false);
     await assert.rejects(() => publish.prepare(publication(), f.context), /dedicated research/);
-    const research = f.research.start(f.project, 'back');
+    const research = await f.research.start(f.project, 'back');
     await until(() => f.runtime.snapshot(research.id).task.state === 'failed');
     assert.match(f.runtime.snapshot(research.id).runs.at(-1).error, /without saving/);
     assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined);
@@ -204,7 +205,7 @@ test('an explicitly requested refresh saves the final map automatically, preserv
         return finishCall(generation);
     });
     generation = (await f.memory.publish(f.project, publication(), await observed(f), f.context.signal)).generation;
-    const job = f.research.start(f.project, 'back');
+    const job = await f.research.start(f.project, 'back');
     assert.deepEqual(f.runtime.list(f.project), []);
     await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(f.runtime.snapshot(job.id).approvals.length, 0);
@@ -212,19 +213,52 @@ test('an explicitly requested refresh saves the final map automatically, preserv
     assert.equal((await f.memory.get(f.project, 'back', ['architecture', 'data'], f.context.signal)).topics.length, 2);
 });
 
-test('changing repository connections requires fresh analysis and rejects publication from an older analysis', async t => {
-    const f = await fixture(t);
-    const evidence = await observed(f);
-    const first = await f.memory.publish(f.project, publication(), evidence, f.context.signal);
+async function connectFixtureRepository(f, id) {
+    const repo = await fs.mkdtemp(path.join(f.root, 'checkout-'));
+    execFileSync('git', ['init', '-q', repo]);
+    await fs.writeFile(path.join(repo, 'main.ts'), code);
+    await fs.writeFile(path.join(repo, 'README.md'), 'Synthetic invoice backend.');
+    const link = path.join(f.project, 'repositories', id);
+    await fs.unlink(link).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await fs.symlink(repo, link, 'dir');
     const file = path.join(f.project, 'project.theia-workspace');
     const workspace = JSON.parse(await fs.readFile(file, 'utf8'));
-    await fs.writeFile(file, JSON.stringify({ ...workspace, governedRepositoryRevision: 'new-connections' }));
+    await fs.writeFile(file, JSON.stringify({ ...workspace, governedRepositoryRevision: randomUUID(), governedRepositories: [...workspace.governedRepositories.filter(entry => entry.id !== id), { id, path: repo }] }));
+    return repo;
+}
+
+test('adding and removing unrelated repositories preserves saved context and an in-flight publication', async t => {
+    const f = await fixture(t);
+    const evidence = await observed(f);
+    const revision = (await repositoryIdentity('back', f.context)).revision;
+    const first = await f.memory.publish(f.project, publication(), evidence, f.context.signal);
+    await connectFixtureRepository(f, 'other');
     const index = await f.memory.index(f.project, f.context.signal);
-    assert.equal(index.repositories[0].context, undefined);
-    await assert.rejects(() => f.memory.publish(f.project, publication(), evidence, f.context.signal, undefined, {}), /connected repositories changed/);
-    const fresh = await f.memory.publish(f.project, publication(), evidence, f.context.signal, undefined, { revision: 'new-connections' });
+    assert.equal(index.repositories.find(repo => repo.id === 'back').context.generation, first.generation);
+    assert.equal(index.repositories.find(repo => repo.id === 'other').context, undefined);
+    assert.equal((await f.memory.get(f.project, 'back', ['architecture'], f.context.signal)).topics.length, 1);
+    assert.equal((await repositoryIdentity('back', f.context)).revision, revision);
+    const saved = await f.memory.publish(f.project, publication(), evidence, f.context.signal, undefined, { revision });
+    assert.equal(saved.generation, first.generation);
+    const file = path.join(f.project, 'project.theia-workspace');
+    const workspace = JSON.parse(await fs.readFile(file, 'utf8'));
+    await fs.writeFile(file, JSON.stringify({ ...workspace, governedRepositoryRevision: randomUUID(), governedRepositories: workspace.governedRepositories.filter(repo => repo.id !== 'other') }));
+    await fs.unlink(path.join(f.project, 'repositories', 'other'));
+    assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context.generation, first.generation);
+});
+
+test('replacing the analyzed checkout invalidates only its context and rejects its old publication', async t => {
+    const f = await fixture(t);
+    const revision = (await repositoryIdentity('back', f.context)).revision;
+    const first = await f.memory.publish(f.project, publication(), await observed(f), f.context.signal);
+    await connectFixtureRepository(f, 'back');
+    assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined);
+    const evidence = await observed(f);
+    await assert.rejects(() => f.memory.publish(f.project, publication(), evidence, f.context.signal, undefined, { revision }), /repository checkout changed/);
+    const current = (await repositoryIdentity('back', f.context)).revision;
+    assert.notEqual(current, revision);
+    const fresh = await f.memory.publish(f.project, publication(), evidence, f.context.signal, undefined, { revision: current });
     assert.notEqual(fresh.generation, first.generation);
-    assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context.generation, fresh.generation);
 });
 
 test('repository-relative publication evidence resolves to read files without weakening repository boundaries', async t => {
@@ -249,13 +283,12 @@ test('stalled research pauses with a clear progress reason and explicitly resume
         if (turns === 5) return stageCall(proposal);
         return finishCall();
     }, new ProgressRunPolicy(2));
-    const revision = (await require('../lib/node/harness/storage/project-layout').projectIdentity(f.project)).repositoryRevision;
-    const job = f.research.start(f.project, 'back', revision);
+    const job = await f.research.start(f.project, 'back');
     await until(() => f.store.task(job.id).state === 'interrupted');
     const first = f.store.runs(job.id)[0];
     assert.equal(turns, 4); assert.equal(first.steps, 4); assert.match(first.error, /2 consecutive model turns without new progress/); assert.doesNotMatch(first.error, /internal error/);
     assert.ok(f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
-    const continued = f.research.start(f.project, 'back', revision); assert.equal(continued.id, job.id);
+    const continued = await f.research.start(f.project, 'back'); assert.equal(continued.id, job.id);
     await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(turns, 6); assert.equal(f.store.runs(job.id).length, 2);
     assert.equal(f.store.runs(job.id).flatMap(run => f.store.actions(run.id)).filter(action => action.tool === 'files_read').length, 1);
@@ -264,12 +297,13 @@ test('stalled research pauses with a clear progress reason and explicitly resume
 
 test('research continuation never reuses a different provider or a changed repository registration', async t => {
     const f = await fixture(t, async () => call('repositories_list', {}), new ProgressRunPolicy(1));
-    const original = f.research.start(f.project, 'back', 'one'); await until(() => f.store.task(original.id).state === 'interrupted');
+    const original = await f.research.start(f.project, 'back'); await until(() => f.store.task(original.id).state === 'interrupted');
     f.models.register(scriptedProvider({ id: 'alternate', respond: async () => ({ text: 'Not completed.', calls: [] }) })); f.models.selectProject(f.project, 'alternate');
-    const other = f.research.start(f.project, 'back', 'one'); assert.notEqual(other.id, original.id); assert.equal(other.providerId, 'alternate');
+    const other = await f.research.start(f.project, 'back'); assert.notEqual(other.id, original.id); assert.equal(other.providerId, 'alternate');
     await until(() => f.store.task(other.id).state === 'failed');
     f.models.selectProject(f.project, 'fake');
-    const changed = f.research.start(f.project, 'back', 'two'); assert.notEqual(changed.id, original.id);
+    await connectFixtureRepository(f, 'back');
+    const changed = await f.research.start(f.project, 'back'); assert.notEqual(changed.id, original.id);
     assert.equal(f.store.task(original.id).state, 'interrupted');
 });
 
@@ -284,7 +318,7 @@ test('autonomous analysis passes 24 turns and publishes without manual continuat
         return finishCall();
     });
     f.tools.register({ definition: { name: 'progress_probe', description: 'Read the next synthetic observation.', parameters: { type: 'object', properties: { page: { type: 'integer' } }, required: ['page'], additionalProperties: false } }, access: { categories: [{ id: 'read', label: 'Read', defaultDecision: 'allow' }], classify: () => 'read' }, prepare: async () => ({}), execute: async args => JSON.stringify({ observation: args.page }) });
-    const job = f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'completed');
+    const job = await f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'completed');
     assert.equal(turns, 33); assert.equal(f.store.runs(job.id).length, 1);
     assert.ok(!f.store.events(job.id).some(event => event.type === 'run.progress_stalled'));
     assert.ok((await f.memory.index(f.project, f.context.signal)).repositories[0].context);
@@ -292,7 +326,7 @@ test('autonomous analysis passes 24 turns and publishes without manual continuat
 
 test('repeated identical research outputs stop a stalled loop with a specific explanation', async t => {
     let turns = 0; const f = await fixture(t, async () => { turns++; return call('repositories_list', {}); });
-    const job = f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'interrupted');
+    const job = await f.research.start(f.project, 'back'); await until(() => f.store.task(job.id).state === 'interrupted');
     assert.equal(turns, 9); const run = f.store.runs(job.id)[0];
     assert.match(run.error, /8 consecutive model turns without new progress/);
     assert.doesNotMatch(run.error, /internal error/);
@@ -315,7 +349,7 @@ test('large research stages forty service cards and source files, publishes atom
         return finishCall();
     });
     for (let n = 0; n < count; n++) await fs.writeFile(path.join(f.repo, `service-${n}.ts`), `export const service${n} = ${n};\n`);
-    const job = f.research.start(f.project, 'back'); await until(() => ['completed', 'failed', 'interrupted'].includes(f.store.task(job.id).state));
+    const job = await f.research.start(f.project, 'back'); await until(() => ['completed', 'failed', 'interrupted'].includes(f.store.task(job.id).state));
     assert.equal(f.store.task(job.id).state, 'completed', JSON.stringify(f.runtime.snapshot(job.id).actions.map(action => action.error)));
     const index = await f.memory.index(f.project, f.context.signal); assert.equal(index.repositories[0].context.topics.length, 40); assert.equal(index.repositories[0].context.coverage.covered, 40);
     const selected = await f.memory.get(f.project, 'back', [cards[39].id], f.context.signal); assert.equal(selected.topics.length, 1); assert.equal(selected.sources.length, 1);
@@ -345,7 +379,7 @@ test('final publication rejects uncovered inventory areas and proceeds only afte
         if (turn === 6) { const state = JSON.parse(messages.filter(message => message.role === 'tool').at(-1).text); assert.equal(state.pending, 1); assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context, undefined); return call('files_read', { paths: ['repositories/back/README.md'] }); }
         return call('context_stage', { repository: 'back', topics: [{ id: 'operations/documentation', areas: ['operations/documentation'], title: 'Documentation', summary: 'Repository introduction.', whenToUse: 'When locating the repository introduction.', facts: [{ text: 'The repository includes an introductory README.', evidence: ['README.md'] }], examples: [], unknowns: [] }] });
     });
-    const job = f.research.start(f.project, 'back'); await until(() => ['completed', 'interrupted'].includes(f.store.task(job.id).state)); assert.equal(f.store.task(job.id).state, 'completed');
+    const job = await f.research.start(f.project, 'back'); await until(() => ['completed', 'interrupted'].includes(f.store.task(job.id).state)); assert.equal(f.store.task(job.id).state, 'completed');
     const attempts = f.runtime.snapshot(job.id).actions.filter(action => action.tool === 'context_publish'); assert.equal(attempts.length, 2); assert.equal(attempts[0].state, 'failed'); assert.equal(attempts[1].state, 'succeeded');
     assert.equal((await f.memory.index(f.project, f.context.signal)).repositories[0].context.coverage.pending, 0);
 });
@@ -384,6 +418,34 @@ test('resync revalidates saved topics before new cards and explicitly retires ob
   return finishCall(generation);
  });
  generation=(await f.memory.publish(f.project,publication(),await observed(f),f.context.signal)).generation;
- const job=f.research.start(f.project,'back');await until(()=>f.store.task(job.id).state==='completed');
+ const job=await f.research.start(f.project,'back');await until(()=>f.store.task(job.id).state==='completed');
  assert.match(rejected,/First revalidate saved topics/);const index=await f.memory.index(f.project,f.context.signal);assert.deepEqual(index.repositories[0].context.topics.map(t=>t.id).sort(),['architecture','services/invoices']);assert.notEqual(index.repositories[0].context.generation,generation);
+});
+
+test('project analysis starts only new repositories and cancels research only for a replaced checkout', async t => {
+    const f = await fixture(t);
+    await f.memory.publish(f.project, publication(), await observed(f), f.context.signal);
+    const old = f.runtime.create(f.project);
+    Object.assign(old, { kind: 'repository-analysis', repository: 'back', repositoryRevision: (await repositoryIdentity('back', f.context)).revision, state: 'waiting_input' });
+    f.store.putTask(old);
+    await connectFixtureRepository(f, 'other');
+    assert.equal((await f.research.start(f.project, 'back')).id, old.id);
+    const {TaskServiceImpl} = require('../lib/node/harness/task-service-impl');
+    const service = Object.create(TaskServiceImpl.prototype);
+    const started = [], cancelled = [];
+    Object.assign(service, { memory: f.memory, store: f.store, research: f.research,
+        project: async () => f.project, engine: () => ({ cancel: id => cancelled.push(id) }),
+        analyzeRepository: async (_project, id) => { started.push(id); }
+    });
+    await service.analyzeProject(f.project);
+    assert.deepEqual(started, ['other']);
+    assert.deepEqual(cancelled, []);
+    const other = f.runtime.create(f.project);
+    Object.assign(other, { kind: 'repository-analysis', repository: 'other', repositoryRevision: (await repositoryIdentity('other', f.context)).revision, state: 'awaiting_approval' });
+    f.store.putTask(other);
+    await connectFixtureRepository(f, 'back');
+    started.length = 0;
+    await service.analyzeProject(f.project);
+    assert.deepEqual(started, ['back']);
+    assert.deepEqual(cancelled, [old.id]);
 });
