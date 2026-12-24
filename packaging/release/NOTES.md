@@ -1,10 +1,14 @@
-## GIDE 0.4.8 — explicit baselines, fresh continuation context and stable chat input
+## GIDE 0.4.10 — modular workflows, faster execution and verified result review
 
-- **Baseline semantics:** repository observers expose the immutable comparison base as `baseCommit`, separately from the work branch and live Git HEAD. Workflow and follow-up context share this projection. Branch preparation and diff results use explicit baseline field names.
-- **Continue reassessment:** explicit Continue requests persist their intent and receive bounded context separating historical failures from current-attempt evidence. Successful retries supersede old errors in this view while the original journal stays intact. Current capabilities and observations outrank past model explanations; policies and approvals remain binding.
-- **Capability references:** the kernel maps current callable functions to installed tool IDs for step-access requests. Models no longer need to infer IDs from function or method names.
-- **Chat editing:** the message field commits text changes through local React state, independently of widget polling and draft persistence. Typing in the middle of a word preserves the native selection instead of moving later characters to the end.
-- **Completed task layout:** workflow continuation controls have space above the composer. Closed tasks display history without an extra New task button; the task panel retains task creation.
+- **Verify before approval:** the Development template now runs Implement → Verify → Review result → Commit. Rework invalidates dependent verification and review evidence, so checks and user approval repeat for the updated implementation. New projects receive independent editable copies; existing projects retain their saved definitions.
+- **Modular workflow contracts:** result requirements are explicit step settings backed by installed validators. Tool availability no longer adds hidden ChangeSet requirements. Development constraints and repository state live in feature modules rather than the workflow state machine.
+- **Model-owned assessments:** acceptance statuses and explanations remain intact when rework makes dependent evidence stale. Independent criteria are preserved. Deferred outcomes remain in scheduled execution history without preventing subsequent runs.
+- **Reliable execution outcomes:** typed tool outcomes control barrier dependencies independently from progress metrics. Every call retains policy, revision and approval checks. Shared resource leases allow concurrent reads while conflicting writes wait.
+- **Less repeated work:** context reads scope source observation to selected repositories and share snapshots within an invocation. After-action resource declarations avoid full source scans for task-only changes. Reconciliation checks explicitly selected current evidence, including verified file absence.
+- **Focused tool results:** search accepts files as well as directories. File metadata reads verify digests or absence without sending content. Git diff defaults to a summary with an explicit patch view; ChangeSets provide plan, notes, metadata and full views through one method.
+- **Clearer timing:** history summarization is associated with its run, workflow step and model turn. Timing includes reported provider input, cached-input and output token counts when available.
+- **Continuation and chat fixes:** immutable task bases are distinguished from current HEAD, successful retries supersede historical errors in continuation context, chat editing preserves the native caret, and completed task history has no redundant New task button.
+- **Fewer unnecessary Git prompts:** recognized read-only branch listing and quiet synchronization flags use their configured policies; unknown flags and mandatory approvals retain their existing controls.
 
 ### Updating
 
