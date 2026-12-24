@@ -66,7 +66,7 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         const raw = await git(root, [...flags, '--name-status', '-z', base, '--', ...paths], context); const entries = raw.split('\0').filter(Boolean); const files = [];
         for (let i = 0; i < entries.length; i += 2) files.push({ status: entries[i], path: repositoryFilePath(entries[i + 1]) });
         const patch = await git(root, [...flags, '--unified=3', base, '--', ...paths], context);
-        return JSON.stringify({ repository: args.repository, base, files: files.slice(0, 200), patch: patch.slice(0, 60000), limited: patch.length > 60000 || files.length > 200 });
+        return JSON.stringify({ repository: args.repository, baseCommit: base, files: files.slice(0, 200), patch: patch.slice(0, 60000), limited: patch.length > 60000 || files.length > 200 });
     } });
     tools.register({ workflowOperations: ['branch-create'], access: scopeAccess({ 'workflow-branch': 'allow' }, undefined, ['write']), definition: { name: 'git_branch_create', description: 'Create and switch HEAD to a new feature branch at the current clean agreed base, or revalidate the recorded task branch on a repeat pass. Revalidation checks the actual branch and reviewed Git snapshot, preserves existing work and never creates another branch. Requires a ready branch-create workflow step and an approved ChangeSet containing this repository. Never resets, stashes, commits, switches an existing base or overwrites a branch. expectedHead and expectedState come from git_status.', parameters: { type: 'object', properties: { repository: { type: 'string' }, baseBranch: { type: 'string' }, branch: { type: 'string' }, expectedHead: { type: 'string' }, expectedState: { type: 'string' } }, required: ['repository', 'baseBranch', 'branch', 'expectedHead', 'expectedState'], additionalProperties: false } }, available: context => context.purpose !== 'repository-analysis', prepare: async (args, context) => {
         await workflow.authorize(context, 'branch-create', String(args.repository));
@@ -78,7 +78,7 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         const recorded = workflow.branch(context, String(args.repository));
         if (recorded) {
             if (args.branch !== recorded.branch || args.baseBranch !== recorded.base || state.branch !== recorded.branch || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === recorded.base)) throw new SafeToolError('The recorded task branch changed. Reconcile its actual state with the user; no branch was recreated or reset.');
-            return JSON.stringify({ repository: args.repository, ...recorded, reused: true });
+            return JSON.stringify({ repository: args.repository, workBranch: recorded.branch, baseBranch: recorded.base, baseCommit: recorded.head, reused: true });
         }
         if (!state.clean || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || state.branch !== args.baseBranch || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === args.baseBranch)) throw new SafeToolError('Repository must be clean, unchanged and on its detected default or explicitly approved base branch. Resolve unexpected state with the user; do not reset or stash.');
         await git(root, ['check-ref-format', '--branch', String(args.branch)], context);
@@ -86,6 +86,6 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         // This changes only HEAD at the same commit: no checkout filters, hooks or work-tree writes.
         await git(root, ['symbolic-ref', 'HEAD', `refs/heads/${args.branch}`], context);
         const result = { branch: String(args.branch), base: state.branch, head: state.head }; workflow.recordBranch(context, String(args.repository), result);
-        return JSON.stringify({ repository: args.repository, ...result });
+        return JSON.stringify({ repository: args.repository, workBranch: result.branch, baseBranch: result.base, baseCommit: result.head });
     }) });
 }

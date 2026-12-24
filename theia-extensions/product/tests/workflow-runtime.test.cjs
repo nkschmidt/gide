@@ -414,7 +414,7 @@ test('ordinary Git commits support rework while the original task base and repor
  const second=await commitWithGit(f,'Address requested changes');assert.notEqual(second,first);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first);
  assert.deepEqual(f.engine.branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
  assert.ok(f.store.task(f.task.id).workflow.history.length);
- const diff=await f.execute('git_diff',{repository:'back',path:''});assert.equal(diff.base,base.head);assert.match(diff.patch,/value = 3/);
+ const diff=await f.execute('git_diff',{repository:'back',path:''});assert.equal(diff.baseCommit,base.head);assert.match(diff.patch,/value = 3/);
  const retry=await f.execute('git',{repository:'back',arguments:['commit','-m','Address requested changes']});assert.notEqual(retry.exitCode,0);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),second);
 });
 

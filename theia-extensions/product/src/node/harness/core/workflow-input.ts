@@ -11,7 +11,7 @@ export function workflowInput(store: HarnessStore, task: Task): { task: Task; wo
     return { task, workflow };
 }
 
-export function workflowInputOverview(store: HarnessStore, task: Task): object {
+export function workflowInputOverview(store: HarnessStore, task: Task, baselineContext?: (task: Task) => object): object {
     const { task: source, workflow } = workflowInput(store, task);
     const reports = workflow?.results || [];
     const original = store.messageRecords(source.id).find(message => message.role === 'user' && !message.providerOnly);
@@ -26,7 +26,7 @@ export function workflowInputOverview(store: HarnessStore, task: Task): object {
         outcome: reports[reports.length - 1]?.summary.slice(0, 2000),
         artifacts: artifacts.slice(0, 20),
         delivery,
-        repositoryBranches: Object.fromEntries(Object.entries(workflow?.branches || {}).slice(0, 20)),
+        baselineContext: baselineContext?.({ ...source, workflow }),
         stepReports: reports.map(report => ({ stepId: report.stepId, revision: report.revision, reference: `${workflow!.instanceId}/${report.stepId}@${report.revision}` })),
         moreDetails: 'Use task_memory.read_source to retrieve exact source step reports, messages and results.',
         authority: 'Historical context only; approvals are not inherited. Assess the new workflow independently and inspect current repository state.'

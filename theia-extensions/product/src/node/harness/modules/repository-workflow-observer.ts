@@ -12,6 +12,13 @@ export class RepositoryWorkflowObserver implements WorkflowObserver {
     readonly id = 'repository-source';
     readonly name = 'Repository source state';
     readonly description = 'Show changed files from Git and reject approval or completion if the reviewed source changes.';
+    context(task: Task): Record<string, unknown> {
+        return {
+            role: 'comparison-baselines',
+            repositories: Object.entries(task.workflow?.branches || {}).map(([repository, baseline]) => ({ repository, workBranch: baseline.branch, baseBranch: baseline.base, baseCommit: baseline.head })),
+            authority: 'baseCommit is the immutable starting commit for comparison, NOT current HEAD or a required commit receipt. Implementation and commits normally move HEAD away from baseCommit. Read Git status/diff for current branch, HEAD and worktree. Never rebind or replace the baseline just because HEAD changed. Baseline differences do not block publishing; the publication tool inspects the actual current commit and destination.'
+        };
+    }
     async capture(task: Task, signal: AbortSignal) {
         const repositories: { repository: string; branch: string; head: string; files: { path: string; status: string }[] }[] = [];
         const identities: unknown[] = [];

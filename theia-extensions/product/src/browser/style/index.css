@@ -727,7 +727,7 @@ ul.theia-aboutExtensions {
 .chat-step-report-preview { max-height: 10em; overflow: hidden; }
 .chat-step-report > button { margin-top: 8px; }
 
-.chat-completed-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: var(--governed-content-width); margin: 10px auto 0; }
+.chat-completed-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: var(--governed-content-width); margin: 10px auto 12px; }
 .chat-completed-actions > button { margin-left: 0; margin-right: 0; }
 
 .workflow-completion-settings { margin: 0 0 28px; padding-bottom: 20px; border-bottom: 1px solid var(--theia-panel-border); }

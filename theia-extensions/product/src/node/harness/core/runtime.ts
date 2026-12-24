@@ -1,3 +1,4 @@
+import { attemptInstructions } from './attempt-context';
 import { currentEnvironment } from './execution-context';
 import { ScopedExecutionApprovals } from './execution-approvals';
 import { TaskCompletionPolicy, ResultCompletionPolicy } from './task-completion';
@@ -45,7 +46,7 @@ export class TaskRuntime {
     constructor(private readonly store: HarnessStore, private readonly models: ModelProviderSource, private readonly tools: ToolRegistry, private readonly policy: Policy, private readonly filter: OutputFilter, projectContext?: ProjectContextSource, private readonly workflows?: WorkflowEngine, taskContext?: TaskContextManager, private readonly runProgress: RunProgressPolicy = new ProgressRunPolicy(), private readonly scheduler: ToolScheduler = new BoundedToolScheduler(), private readonly progress: ModelProgressStore = new MemoryModelProgress(), private readonly completionPolicy: TaskCompletionPolicy = new ResultCompletionPolicy()) {
         this.middleware = new ToolMiddlewarePipeline(tools.middleware);
         this.executions = tools.executions || new ToolExecutions(new MemoryExecutionStorage());
-        this.context = new ContextBuilder(projectContext, task => task.workflow?.input ? workflowInputOverview(store, task) : undefined, (project,task)=>tools.guidance?.(project,task)||''); this.interactions = new InteractionManager(store); this.taskContext = taskContext || new TaskContextManager(store, new ModelTaskSummarizer(models)); store.lease(`runtime:${this.ownerId}`,this.ownerId,Date.now(),Date.now()+30000); store.recover();
+        this.context = new ContextBuilder(projectContext, task => task.workflow?.input ? workflowInputOverview(store, task, source => workflows?.baselineContext(source) || []) : undefined, (project,task)=>tools.guidance?.(project,task)||''); this.interactions = new InteractionManager(store); this.taskContext = taskContext || new TaskContextManager(store, new ModelTaskSummarizer(models)); store.lease(`runtime:${this.ownerId}`,this.ownerId,Date.now(),Date.now()+30000); store.recover();
         this.ownerHeartbeat=setInterval(()=>store.lease(`runtime:${this.ownerId}`,this.ownerId,Date.now(),Date.now()+30000),10000);this.ownerHeartbeat.unref();
     }
     list(projectPath: string): Task[] { return this.store.tasks(projectPath).filter(task => this.tools.behaviors.forTask(task).visibility === 'user'); }
@@ -191,7 +192,7 @@ export class TaskRuntime {
         if (phase === 'review' && !this.store.task(taskId).workflow?.discussion) throw new Error('Approve the step or send feedback before continuing.');
         if (phase === 'blocked') this.workflows?.feedback(taskId);
         if (!this.store.messages(taskId).some(message => message.role === 'user')) throw new Error('Send a message to start this task.');
-        const run = this.store.transaction(() => this.newRun(this.store.task(taskId), 'model')); this.schedule(run);
+        const run = this.store.transaction(() => { const next = this.newRun(this.store.task(taskId), 'model'); next.trigger = 'continue'; this.store.putRun(next); return next; }); this.schedule(run);
     }
     /** User-requested standalone invocation uses exactly the model tool execution path. */
     invoke(taskId:string,tool:string,args:Record<string,unknown>):void {
@@ -505,7 +506,7 @@ export class TaskRuntime {
                 if (progressState.exhausted) throw new TaskStalled(progressState);
                 run.steps++; this.store.putRun(run); this.store.event(run.taskId, run.id, 'model.started', { step: run.steps });
                 const timing = new TaskTiming(this.store, task.id, runId);
-                let instructions = await timing.measure('context.instructions', async () => progressState.instructions + '\n' + await this.context.instructions(task.projectPath, signal, task) + '\n' + (this.workflows ? await this.workflows.instructions(task) : ''));
+                let instructions = await timing.measure('context.instructions', async () => progressState.instructions + '\n' + attemptInstructions(this.store, task, run) + '\n' + await this.context.instructions(task.projectPath, signal, task) + '\n' + (this.workflows ? await this.workflows.instructions(task) : ''));
                 instructions += '\nBatch independent reads/searches in up to eight calls. Wait for results before dependent work. Workflow transitions and interactions must be sole calls.'; this.current(runId, signal);
                 instructions += '\n' + (this.tools.lifecycle?.instructions(this.store.task(task.id)) || '');
                 const policy = { responseStyle: 'concise' as const, maxToolCalls: 8, allowMessage: (!this.tools.lifecycle?.pending(this.store.task(task.id)) || task.workflow?.phase === 'completed' || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) && (task.workflow?.phase === 'completed' || (!task.workflow && task.workflowMode !== 'auto') || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) };
@@ -514,7 +515,10 @@ export class TaskRuntime {
                 instructions += '\n' + responseGuidance(policy);
                 const definitions = await timing.measure('context.tools', async () => {
                     await this.tools.refreshProject(task.projectPath);
-                    let entries = new WorkflowToolScope(this.tools).entries(this.store.task(task.id), { projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository }).map(item => item.executor.definition);
+                    const scoped = new WorkflowToolScope(this.tools).entries(this.store.task(task.id), { projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository });
+                    const references = scoped.filter(entry => entry.manifestId).map(entry => ({ function: entry.executor.definition.name, id: entry.manifestId }));
+                    if (references.length) instructions += '\nCAPABILITY IDS: ' + JSON.stringify(references) + '\nUse id#method for step requests. IDs differ from function names; current policies still apply.';
+                    let entries = scoped.map(item => item.executor.definition);
                     if (this.tools.environments) { instructions += await this.tools.environments.instructions(task.projectPath); entries = await this.tools.environments.definitions(task.projectPath, entries); }
                     return entries;
                 });

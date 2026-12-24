@@ -1,14 +1,14 @@
-## GIDE 0.4.7 — separate approval cards from execution snapshots
+## GIDE 0.4.8 — explicit baselines, fresh continuation context and stable chat input
 
-- **Core preparation contract:** executors receive their unchanged prepared snapshot. Approval cards are separate persisted data, composed by the runtime and middleware.
-- **Fixed PR approval:** adding a project environment no longer causes Git/GitHub pull-request execution to falsely report that its reviewed branch or destination changed. Actual commit, branch and remote changes still invalidate the operation.
-- **Shared middleware:** local-model assessments and effective policy risk decorate the approval card without rewriting tool inputs or execution bindings. Review hooks receive detached preparation data.
-- **Authorization preserved:** exact approval fingerprints bind the execution snapshot, displayed review, operation semantics, policy, workflow and environment. Environment changes, denied policies, mandatory approval and output protection remain enforced.
-- **Regression coverage:** complete-snapshot executors run through environment and middleware approval without mutation; stored preparation and presentation remain separate. Existing Git, Docker, Shell and source-edit state checks are retained.
+- **Baseline semantics:** repository observers expose the immutable comparison base as `baseCommit`, separately from the work branch and live Git HEAD. Workflow and follow-up context share this projection. Branch preparation and diff results use explicit baseline field names.
+- **Continue reassessment:** explicit Continue requests persist their intent and receive bounded context separating historical failures from current-attempt evidence. Successful retries supersede old errors in this view while the original journal stays intact. Current capabilities and observations outrank past model explanations; policies and approvals remain binding.
+- **Capability references:** the kernel maps current callable functions to installed tool IDs for step-access requests. Models no longer need to infer IDs from function or method names.
+- **Chat editing:** the message field commits text changes through local React state, independently of widget polling and draft persistence. Typing in the middle of a word preserves the native selection instead of moving later characters to the end.
+- **Completed task layout:** workflow continuation controls have space above the composer. Closed tasks display history without an extra New task button; the task panel retains task creation.
 
 ### Updating
 
-Close the previous IDE instance before replacing the application. This patch adds no migration or compatibility implementation. Keep project settings, task history, repositories and context. If PR publication stopped on a false branch/destination mismatch, reopen the task and Continue so the model can propose a fresh PR action for approval. Completed actions are not replayed and tasks do not restart automatically. This patch does not change IDE workflow templates or project policy inheritance.
+Close the previous IDE instance before replacing the application. No data migration or compatibility implementation is added. Existing history and settings remain saved. Continue requests reassess saved blockers but do not grant permissions or replay completed effects. Model reasoning can still be wrong; current tool evidence remains the source of truth.
 
 ### Downloads
 
