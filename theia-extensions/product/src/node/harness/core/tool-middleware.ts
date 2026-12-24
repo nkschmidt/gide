@@ -14,8 +14,8 @@ export interface ToolMiddleware {
     readonly reviewsOutputLocally?: boolean;
     validate(configuration: Record<string, unknown>): void;
     access?(access: ToolAccess, configuration: Record<string, unknown>): ToolAccess;
-    prepared?(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext, configuration: Record<string, unknown>): Promise<void>;
-    review?(prepared: Record<string, unknown>, policy: PolicyVerdict, configuration: Record<string, unknown>): void;
+    prepareReview?(args: Record<string, unknown>, prepared: Readonly<Record<string, unknown>>, review: Record<string, unknown>, context: ToolContext, configuration: Record<string, unknown>): Promise<void>;
+    review?(review: Record<string, unknown>, policy: PolicyVerdict, configuration: Record<string, unknown>): void;
     beforeExecute?(context: ToolContext, configuration: Record<string, unknown>): Promise<void>;
     result?(result: string, context: ToolContext, configuration: Record<string, unknown>): Promise<string | ToolMiddlewareResult>;
 }
@@ -34,17 +34,21 @@ export class ToolMiddlewareRegistry {
 /** Hooks surround all opted-in tools before approval and inside the shared execution lifecycle.
  * No raw protected output is published before every result hook succeeds.
  */
+export interface ToolPreparation { prepared: Record<string, unknown>; review: Record<string, unknown>; }
+
 export class ToolMiddlewarePipeline {
     constructor(private readonly registry: ToolMiddlewareRegistry) { }
     policyRevision(executor: ToolExecutor, revision: string): string { const entries = this.registry.resolve(executor); return entries.length ? createHash('sha256').update(JSON.stringify({ revision, middleware: entries.map(({ middleware, configuration }) => ({ id: middleware.id, version: middleware.version, configuration })) })).digest('hex') : revision; }
     requiresApproval(executor: ToolExecutor): boolean { return !!executor.requiresApproval || this.registry.resolve(executor).some(item => item.middleware.requiresApproval); }
-    async prepare(executor: ToolExecutor, args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
+    async prepare(executor: ToolExecutor, args: Record<string, unknown>, context: ToolContext): Promise<ToolPreparation> {
         const entries = this.registry.resolve(executor); const measured = <T>(stage: string, operation: () => Promise<T>) => context.timing ? context.timing.measure(stage, operation) : operation();
         const prepared = await measured('tool.prepare_handler', () => executor.prepare(args, context));
-        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await measured(`middleware.${middleware.id}.prepare`, async () => middleware.prepared?.(args, prepared, context, configuration)); }
-        context.signal.throwIfAborted(); return prepared;
+        // Presentation hooks receive detached data; they cannot rewrite the executor's execution snapshot.
+        const review = structuredClone((prepared.review || {}) as Record<string, unknown>);
+        for (const { middleware, configuration } of entries) { context.signal.throwIfAborted(); await measured(`middleware.${middleware.id}.prepare`, async () => middleware.prepareReview?.(structuredClone(args), structuredClone(prepared), review, context, configuration)); }
+        context.signal.throwIfAborted(); return { prepared, review };
     }
-    review(executor: ToolExecutor, prepared: Record<string, unknown>, policy: PolicyVerdict): void { for (const { middleware, configuration } of this.registry.resolve(executor)) middleware.review?.(prepared, policy, configuration); }
+    review(executor: ToolExecutor, review: Record<string, unknown>, policy: PolicyVerdict): Record<string, unknown> { const result = structuredClone(review); for (const { middleware, configuration } of this.registry.resolve(executor)) middleware.review?.(result, policy, configuration); return result; }
     async execute(executor: ToolExecutor, args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext) {
         const entries = this.registry.resolve(executor); const protectedOutput = entries.some(item => item.middleware.protectsOutput);
         // Protected tools return output to the pipeline. Their direct observer writes are withheld.

@@ -19,3 +19,35 @@ test('local inference caches exact completed requests, checks readiness without 
 test('UTF-8 secret split across process chunks is reconstructed before masking',async t=>{const f=await fixture(t),[project]=f.projects;const created=await f.repository.save(project,profile('unicode','test','😀пароль-через-буферы'),null);const snapshot=await f.repository.snapshot(project,created.id);await f.resolver.run(project,snapshot,new AbortController().signal,async()=>{const result=await runNative({program:process.execPath,arguments:['-e','const value=Buffer.from(process.env.PRIVATE_TOKEN);process.stdout.write(value.subarray(0,2));setTimeout(()=>process.stdout.write(value.subarray(2)),10)'],cwd:project,environment:{},timeoutMs:10000,outputLimit:32768},new AbortController().signal);assert.equal(result.output,'[REDACTED]');});});
 
 test('new environments get server-generated IDs; all profiles are available without an enabled flag',async t=>{const f=await fixture(t),[project]=f.projects;const value={name:'Production',description:'Production environment',variables:[]};let a=await f.repository.save(project,value,null);const b=await f.repository.save(project,{...value,id:'Production',enabled:false},null);assert.match(a.id,/^env-[a-f0-9-]+$/);assert.notEqual(a.id,b.id);assert.ok(!('enabled' in a));assert.ok(!('enabled' in b));assert.equal((await f.repository.list(project)).length,2);assert.equal((await f.repository.snapshot(project,b.id)).id,b.id);const before=a.id;a=await f.repository.save(project,{...a,name:'Renamed'},a.revision);assert.equal(a.id,before);});
+
+test('approval presentation, environment and middleware never mutate the executor snapshot',async t=>{
+ const f=await fixture(t),[project]=f.projects,environment=await f.repository.save(project,profile(),null);
+ const {ToolRegistry}=require('../lib/node/harness/core/contracts');
+ const {TaskRuntime}=require('../lib/node/harness/core/runtime');
+ const {SqliteStore}=require('../lib/node/harness/storage/sqlite-store');
+ const {DefaultPolicy,OutputSizeLimit}=require('../lib/node/harness/modules/file-tools');
+ const {scriptedProvider}=require('./scripted-provider.cjs');
+ const tools=new ToolRegistry();tools.environments=f.resolver;
+ tools.middleware.register({id:'review-fixture',version:'1.0.0',requiresApproval:true,validate:()=>{},
+  prepareReview:async(_args,prepared,review)=>{prepared.target.head='presentation-must-not-change-execution';review.assessment={risk:'low'};},
+  review:review=>{review.risk={effective:'high'};}
+ });
+ let ran=0,turn=0;
+ const snapshot=()=>({scope:'write',target:{head:'actual-reviewed-head'},review:{kind:'fixture',title:'Review exact operation'}});
+ tools.register({definition:{name:'strict_snapshot',description:'Verifies its complete prepared snapshot.',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},
+  middleware:[{id:'review-fixture',configuration:{}}],
+  access:{categories:[{id:'write',label:'Write',defaultDecision:'ask'}],classify:()=> 'write'},
+  prepare:async()=>snapshot(),execute:async(_args,prepared)=>{assert.deepEqual(prepared,snapshot());ran++;return 'done';}
+ });
+ const store=new SqliteStore(path.join(f.base,'presentation.sqlite'));
+ const runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fake',respond:async()=>++turn===1?{text:'',calls:[{id:'one',tool:'strict_snapshot',args:{environment:environment.id}}]}:{text:'Done',calls:[]}})]),tools,new DefaultPolicy(),new OutputSizeLimit());
+ registerCleanup(t,()=>{runtime.shutdown();store.close();});
+ const task=runtime.create(project),until=async fn=>{for(let i=0;i<300;i++){if(fn())return;await new Promise(r=>setTimeout(r,15));}throw new Error('Timed out');};
+ runtime.send(task.id,'Run the exact operation','one');await until(()=>store.task(task.id).state==='awaiting_approval');
+ const pending=runtime.snapshot(task.id),request=pending.interactions.find(x=>x.kind==='action_approval'),action=pending.actions[0];
+ assert.equal(ran,0);assert.deepEqual(store.action(action.id).prepared,snapshot());assert.equal(action.review.environment.id,environment.id);assert.equal(request.review.environment.id,environment.id);assert.equal(request.review.risk.effective,'high');assert.deepEqual(request.review.assessment,{risk:'low'});
+ const persisted=new SqliteStore(path.join(f.base,'presentation.sqlite'));
+ assert.deepEqual(persisted.action(action.id).prepared,snapshot());assert.deepEqual(persisted.action(action.id).review,request.review);persisted.close();
+ await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');
+ assert.equal(ran,1);assert.equal(runtime.snapshot(task.id).actions[0].state,'succeeded');
+});

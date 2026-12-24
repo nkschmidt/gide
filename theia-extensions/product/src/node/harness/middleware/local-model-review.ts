@@ -7,7 +7,7 @@ import { SafeToolError } from '../modules/file-tools';
 import { isRiskLevel, resolveToolRisk } from '../../../common/tool-risk';
 /** Local inference adapter. Input/output locations are declared by the installed tool. */
 export class LocalModelReviewMiddleware implements ToolMiddleware {
-    readonly id = 'local-model-review'; readonly version = '1.0.0'; readonly requiresApproval = true; readonly protectsOutput = true; readonly reviewsOutputLocally = true;
+    readonly id = 'local-model-review'; readonly version = '1.1.0'; readonly requiresApproval = true; readonly protectsOutput = true; readonly reviewsOutputLocally = true;
     constructor(private readonly reviewer: ScriptReviewer = new LocalScriptReviewer()) { }
     validate(configuration: Record<string, unknown>): void {
         if (!configuration || Object.keys(configuration).sort().join(',') !== 'inputArgument,minimumRisk,outputField' || !isRiskLevel(configuration.minimumRisk) || [configuration.inputArgument, configuration.outputField].some(key => typeof key !== 'string' || !/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || ['constructor','prototype'].includes(key as string))) throw new SafeToolError('Invalid local review middleware binding.');
@@ -15,16 +15,16 @@ export class LocalModelReviewMiddleware implements ToolMiddleware {
     access(access: ToolAccess, configuration: Record<string, unknown>): ToolAccess {
         return { ...access, categories: access.categories.map(category => ({ ...category, riskAssessment: true, defaultMinimumRisk: configuration.minimumRisk as 'low' | 'medium' | 'high' })) };
     }
-    async prepared(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext, configuration: Record<string, unknown>): Promise<void> {
+    async prepareReview(args: Record<string, unknown>, _prepared: Readonly<Record<string, unknown>>, review: Record<string, unknown>, context: ToolContext, configuration: Record<string, unknown>): Promise<void> {
         const input = args[String(configuration.inputArgument)]; if (typeof input !== 'string' || !input || Buffer.byteLength(input) > 4096) throw new SafeToolError('Local review requires bounded text input.');
         const assessment = await this.reviewer.assess(input, context.signal);
         if (!assessment || !isRiskLevel(assessment.risk)) throw new SafeToolError('Local model returned an invalid risk assessment.');
-        prepared.review = { ...(prepared.review as object), assessment };
+        review.assessment = assessment;
     }
-    review(prepared: Record<string, unknown>, policy: PolicyVerdict, configuration: Record<string, unknown>): void {
-        const review = prepared.review as Record<string, unknown>; const assessment = review?.assessment as { risk?: unknown };
+    review(review: Record<string, unknown>, policy: PolicyVerdict, configuration: Record<string, unknown>): void {
+        const assessment = review.assessment as { risk?: unknown };
         if (!assessment || !isRiskLevel(assessment.risk)) throw new SafeToolError('A successful local assessment is required before approval.');
-        prepared.review = { ...review, risk: resolveToolRisk(policy.minimumRisk || configuration.minimumRisk as 'low' | 'medium' | 'high', assessment.risk) };
+        review.risk = resolveToolRisk(policy.minimumRisk || configuration.minimumRisk as 'low' | 'medium' | 'high', assessment.risk);
     }
     async beforeExecute(context: ToolContext): Promise<void> { if (this.reviewer.ready) await this.reviewer.ready(context.signal); else await this.reviewer.redact('Local output review readiness check.', context.signal); }
     async result(result: string, context: ToolContext, configuration: Record<string, unknown>): Promise<ToolMiddlewareResult> {

@@ -554,8 +554,8 @@ export class ProjectChatWidget extends ReactWidget {
                 {action.result && <ChatCodeBlock language="json" text={action.result} />}
             </ChatToolCard>;
         }
-        if (request?.review?.kind === 'capability' || (action.prepared?.review as {kind?:string}|undefined)?.kind === 'capability') {
-            const review = (request?.review || action.prepared?.review) as unknown as import('../common/tool-review').CapabilityReview;
+        if (request?.review?.kind === 'capability' || action.review?.kind === 'capability') {
+            const review = (request?.review || action.review) as unknown as import('../common/tool-review').CapabilityReview;
             return <ChatToolCard key={action.id} title={review.title} target={review.target} status={stateLabel(action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
                 <p>{review.summary}</p>
                 <ChatDisclosure title="Arguments"><ChatCodeBlock language="json" text={JSON.stringify(review.payload, undefined, 2)} /></ChatDisclosure>

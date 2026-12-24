@@ -1,14 +1,14 @@
-## GIDE 0.4.6 — thin Git tools and source-based workflow review
+## GIDE 0.4.7 — separate approval cards from execution snapshots
 
-- **Ordinary Git commits:** the separate `git.commit_changeset` method and `workflow.edits` file-ownership ledger are removed. Models review actual status and diff against the task base, stage explicit paths and commit through `git.command` under its normal policies and approvals.
-- **Consistent source editing:** file edits keep approved scope, per-file content checks, registered repository boundaries and atomic writes. Unrelated changes and files modified through another approved tool no longer trigger blanket ownership errors.
-- **Rework and publication:** branch preparation preserves the original task base and revalidates the actual Git snapshot. PR publication reviews and publishes the exact actual commit, without requiring an internal commit receipt or a file ledger. Required publication approval remains in place.
-- **IDE defaults:** newly created projects receive the updated Development workflow. Built-in tool definitions remain IDE-owned; project policies inherit and override access rules. Existing customized workflow copies are not silently replaced.
-- **Git identity:** local Git commands use safe host author settings with repository identity taking priority. Credentials remain restricted to network operations and do not enter task reviews.
+- **Core preparation contract:** executors receive their unchanged prepared snapshot. Approval cards are separate persisted data, composed by the runtime and middleware.
+- **Fixed PR approval:** adding a project environment no longer causes Git/GitHub pull-request execution to falsely report that its reviewed branch or destination changed. Actual commit, branch and remote changes still invalidate the operation.
+- **Shared middleware:** local-model assessments and effective policy risk decorate the approval card without rewriting tool inputs or execution bindings. Review hooks receive detached preparation data.
+- **Authorization preserved:** exact approval fingerprints bind the execution snapshot, displayed review, operation semantics, policy, workflow and environment. Environment changes, denied policies, mandatory approval and output protection remain enforced.
+- **Regression coverage:** complete-snapshot executors run through environment and middleware approval without mutation; stored preparation and presentation remain separate. Existing Git, Docker, Shell and source-edit state checks are retained.
 
 ### Updating
 
-Close the previous IDE instance before replacing the application. This release adds no data migration or compatibility implementation for removed methods. Keep task history, repositories and project context. Existing customized workflows that select `builtin.git#commit_changeset` must instead select `builtin.git#command` and `builtin.git#diff`, with instructions to review real diff/status before staging and committing. New projects already receive these defaults. Tasks do not resume automatically after updating.
+Close the previous IDE instance before replacing the application. This patch adds no migration or compatibility implementation. Keep project settings, task history, repositories and context. If PR publication stopped on a false branch/destination mismatch, reopen the task and Continue so the model can propose a fresh PR action for approval. Completed actions are not replayed and tasks do not restart automatically. This patch does not change IDE workflow templates or project policy inheritance.
 
 ### Downloads
 

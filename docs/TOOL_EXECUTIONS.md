@@ -4,6 +4,9 @@
 
 The runtime first performs workflow, path, preparation, policy and exact-approval checks. Only an authorized invocation enters the shared lifecycle. Its action records `executionId`; the implementation receives `ToolContext.executionId`, `signal` and an optional execution handle for bounded progress output. Built-in handlers, Git, Docker, file operations and installed handlers follow this same path. A rejected request is an action error, not a tool that actually ran.
 
+Executor preparation and approval presentation are separate core records. `ToolPreparation.prepared` is the exact executor snapshot, including any original executor-provided review; `Action.review` is a detached presentation composed by middleware and the runtime. Review hooks receive detached preparation inputs and can decorate only the separate card. Environment metadata, local assessments and policy risk never rewrite the snapshot passed to policy analysis or execution. Approval fingerprints bind both records, operation semantics, authorization, workflow and environment. Persisted actions retain this separation across pauses and restarts. Adapters keep their exact target/state comparisons; no tool-specific stripping of UI fields is needed.
+
+
 Local command and TypeScript adapters attach to that existing invocation. They add their process metadata and source observations to the same record rather than creating a nested execution. A manual command launched from Tools creates a record through the same lifecycle. Adapter scheduling retains its repository/resource checks; those checks are independent of execution tracking and do not claim OS isolation.
 
 Tools now includes:

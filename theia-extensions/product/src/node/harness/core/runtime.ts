@@ -326,7 +326,7 @@ export class TaskRuntime {
         if(action.state==='succeeded'&&results?.handoff)action.handoff=results.handoff(action);
         this.store.putAction(action);
     }
-    private fingerprint(action: Action): string { return createHash('sha256').update(JSON.stringify({ tool: action.tool, method: action.method, args: action.args, prepared: action.prepared, operation: action.operation, workflowContext: action.workflowContext, authorization: action.authorization, environment: action.environment })).digest('hex'); }
+    private fingerprint(action: Action): string { return createHash('sha256').update(JSON.stringify({ tool: action.tool, method: action.method, args: action.args, prepared: action.prepared, review: action.review, operation: action.operation, workflowContext: action.workflowContext, authorization: action.authorization, environment: action.environment })).digest('hex'); }
     private schedule(run: Run): void {
         run.ownerId=this.ownerId;this.store.putRun(run);
         const controller = new AbortController(); this.controllers.set(run.taskId, controller);
@@ -387,17 +387,17 @@ export class TaskRuntime {
             }
             const args = action.args;
             if (action.state === 'requested' && !action.prepared) {
-                const prepared = await timing.measure('tool.prepare', () => this.middleware.prepare(executor, args, context)); this.current(run.id, signal);
+                const { prepared, review } = await timing.measure('tool.prepare', () => this.middleware.prepare(executor, args, context)); this.current(run.id, signal);
                 action.operation = analyzeToolAction(registration.access, args, prepared); action.prepared = prepared;
                 const verdict = await timing.measure('tool.policy', () => evaluate()); this.current(run.id, signal);
-                this.middleware.review(executor, prepared, verdict);
-                if (action.environment) prepared.review = { ...(prepared.review as object), environment: action.environment };
+                action.review = this.middleware.review(executor, review, verdict);
+                if (action.environment) action.review.environment = structuredClone(action.environment);
                 action.authorization = verdict;
                 if (verdict.decision === 'deny') throw new SafeToolError('This action is blocked by project policy. Review its access rules in Tools.');
                 if (verdict.decision === 'ask') { this.store.transaction(() => {
                     action.state = 'awaiting_approval'; action.updatedAt = Date.now(); this.putAction(action);
                     const approval = { id: randomUUID(), actionId: action.id, state: 'pending' as const, fingerprint: this.fingerprint(action), createdAt: Date.now() }; this.store.putApproval(approval);
-                    const request = this.interactions.create({ key: `approval:${approval.id}`, taskId: action.taskId, runId: run.id, actionId: action.id, approvalId: approval.id, kind: 'action_approval', review: prepared.review as Record<string, unknown> | undefined });
+                    const request = this.interactions.create({ key: `approval:${approval.id}`, taskId: action.taskId, runId: run.id, actionId: action.id, approvalId: approval.id, kind: 'action_approval', review: action.review });
                     run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
                     this.finish(run, 'awaiting_approval'); this.store.event(action.taskId, run.id, 'action.awaiting_approval', { actionId: action.id });
                 }); return false; }

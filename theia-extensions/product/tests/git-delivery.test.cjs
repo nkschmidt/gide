@@ -59,7 +59,11 @@ test('ordinary Git stages explicit additions and deletions; PR publishes only th
     const publish = registry.get('git_pull_request');
     assert.equal(publish.requiresApproval, true);
     const request = { repository: 'back', title: 'Approved change', description: 'Verification passed.' };
-    const reviewed = await publish.prepare(request, context);
+    const {ToolMiddlewareRegistry,ToolMiddlewarePipeline}=require('../lib/node/harness/core/tool-middleware');
+    const pipeline=new ToolMiddlewarePipeline(new ToolMiddlewareRegistry());
+    const {prepared:reviewed,review:card}=await pipeline.prepare(publish,request,context);
+    card.environment={id:'production',name:'Production',revision:'fixed',variables:['KUBECONFIG'],hasSecrets:false};
+    assert.equal(reviewed.review.environment,undefined,'environment presentation never changes exact PR preparation');
     assert.equal(reviewed.review.destination, 'https://bitbucket.org/workspace/repo');
     assert.equal(reviewed.review.commit, result.commit);
     const pushes = [];
