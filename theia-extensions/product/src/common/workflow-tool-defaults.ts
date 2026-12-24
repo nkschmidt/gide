@@ -51,6 +51,7 @@ const developmentTools: Record<string, string[]> = {
         "builtin.files#read",
         "builtin.git#status",
         "builtin.git#diff",
+        "builtin.git#command",
         "builtin.files#edit",
         "builtin.files#replace",
         "builtin.files#replace_range",

@@ -2,6 +2,7 @@ import { analyzeCommand, CommandOption, CommandProfile, hasOption, OperationAnal
 
 const readGit = ['status', 'log', 'show', 'diff', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'show-ref', 'describe', 'shortlog'];
 const gitOptions: CommandOption[] = [
+    { name: '--quiet', aliases: ['-q'] },
     { name: '--output', value: true, effects: ['write'] },
     ...['--format', '--pretty', '--date', '--encoding', '--since', '--until', '--author', '--committer', '--grep', '--skip', '--diff-filter', '--order-file', '--pathspec-from-file'].map(name => ({ name, value: true })),
     { name: '--max-count', aliases: ['-n'], value: true }, { name: '--message', aliases: ['-m'], value: true },
@@ -17,6 +18,7 @@ const gitReadOptions: CommandOption[] = [
 ];
 const gitProfile: CommandProfile = {
     id: 'git', fallback: { category: 'local', effects: ['unknown'] }, rules: [
+        { command: ['branch'], category: 'read', effects: ['read'], options: ['--list', '--all', '--remotes', '--show-current', '--verbose'].map((name, i) => ({ name, aliases: [['-l'], ['-a'], ['-r'], [], ['-v']][i] })), when: parsed => !parsed.errors.length && parsed.options.every(option => option.known) && (!parsed.operands.length || hasOption(parsed, '--list')) },
         ...['add', 'rm', 'mv', 'commit', 'switch', 'checkout', 'rebase', 'merge', 'reset', 'branch', 'tag', 'apply', 'revert', 'cherry-pick', 'stash'].map(command => ({ command: [command], category: 'local', effects: ['write'] as const, options: gitOptions, unknownOptions: 'policy' as const })),
         ...readGit.map(command => ({ command: [command], category: 'read', effects: ['read'] as const, options: gitReadOptions, numericOptions: true, abbreviations: true, unknownOptions: 'policy' as const })),
         ...['fetch', 'pull', 'ls-remote'].map(command => ({ command: [command], category: 'network', effects: ['network', ...(command === 'ls-remote' ? [] : ['write'])] as OperationAnalysis['effects'], options: [...gitOptions,...['--ff-only','--ff','--no-ff','--no-rebase','--all','--prune','--prune-tags','--tags','--no-tags','--no-recurse-submodules'].map(name=>({name})),{name:'--rebase',value:'optional' as const},{name:'--depth',value:true},{name:'--deepen',value:true}], unknownOptions: 'policy' as const })),
@@ -29,10 +31,6 @@ export function analyzeGitCommand(argv: readonly string[]): OperationAnalysis {
     const flags = analysis.unrecognizedFlags?.length ? { unrecognizedFlags: analysis.unrecognizedFlags } : {};
     if (!readGit.includes(argv[0]) && analysis.effects.includes('delete')) return { ...flags, category: 'destructive', effects: [...new Set([...analysis.effects, 'write' as const])] };
     if (analysis.category === 'read' && analysis.effects.includes('write')) return { ...flags, category: 'local', effects: analysis.effects };
-    if (argv[0] === 'branch') {
-        const parsed = parseArguments(argv.slice(1), { options: ['--list', '--all', '--remotes', '--show-current', '--verbose'].map((name, i) => ({ name, aliases: [['-l'], ['-a'], ['-r'], [], ['-v']][i] })) });
-        if (!parsed.errors.length && !parsed.operands.length && parsed.options.every(option => option.known)) return { category: 'read', effects: ['read'] };
-    }
     // Classify destructive flags on mutating commands, including short option clusters.
     if (!readGit.includes(argv[0]) && hasOption(parseArguments(argv.slice(1), { options: gitOptions }), '--force', '--force-with-lease', '--delete', '--discard-changes', '--force-create', '--hard')) return { ...flags, category: 'destructive', effects: ['write', 'delete'] };
     return { ...flags, category: analysis.category, effects: analysis.effects };

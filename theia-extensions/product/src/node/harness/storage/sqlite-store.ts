@@ -70,7 +70,7 @@ export class SqliteStore implements HarnessStore {
     }
     private list<T>(table: string, column: string, id: string): T[] { return this.db.prepare(`SELECT body FROM ${table} WHERE ${column}=? ORDER BY rowid`).all(id).map(row => JSON.parse(row.body as string)); }
     tasks(projectPath: string): Task[] { return this.list<Task>('tasks', 'project_path', projectPath).map(item=>this.task(item.id)).sort((a, b) => b.updatedAt - a.updatedAt); }
-    private static readonly contextKeys = ['intent','approvalSettings','providerId','state','draft','updatedAt','closedAt','workflow','workflowHistory','workflowMode','maintenance','completion'] as const;
+    private static readonly contextKeys = ['intent','approvalSettings','providerId','state','draft','updatedAt','closedAt','workflow','workflowHistory','workflowMode','maintenance','completion','acceptance'] as const;
     task(id: string, executionId?: string): Task {
         const identity = this.get<Task>('tasks', id);
         const execution = this.get<TaskExecution>('task_executions', executionId || identity.executionId!);
@@ -159,6 +159,10 @@ export class SqliteStore implements HarnessStore {
     putApproval(approval: Approval): void { this.db.prepare('INSERT INTO approvals VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(approval.id, approval.actionId, JSON.stringify(approval)); }
     event(taskId: string, runId: string | undefined, type: string, data: Record<string, unknown> = {}): void {
         this.db.prepare('INSERT INTO events(task_id,run_id,type,data,created_at,execution_id) VALUES(?,?,?,?,?,?)').run(taskId, runId || null, type, JSON.stringify(data), Date.now(), runId ? this.run(runId).executionId! : this.task(taskId).executionId!);
+    }
+    modelUsage(taskId: string, executionId?: string): import('../../../common/task-service').TaskModelUsage {
+        const row = this.db.prepare("SELECT count(*) AS calls, coalesce(sum(json_extract(data,'$.inputTokens')),0) AS inputTokens, coalesce(sum(json_extract(data,'$.cachedInputTokens')),0) AS cachedInputTokens, coalesce(sum(json_extract(data,'$.outputTokens')),0) AS outputTokens FROM events WHERE task_id=? AND execution_id=? AND type='model.usage'").get(taskId, executionId || this.task(taskId).executionId!)!;
+        return { calls: Number(row.calls), inputTokens: Number(row.inputTokens), cachedInputTokens: Number(row.cachedInputTokens), outputTokens: Number(row.outputTokens) };
     }
     timings(taskId: string, executionId?: string): import('../../../common/task-service').TaskTimingSummary[] {
         return this.db.prepare("SELECT json_extract(data,'$.stage') AS stage, count(*) AS count, sum(json_extract(data,'$.durationMs')) AS totalMs, max(json_extract(data,'$.durationMs')) AS maxMs FROM events WHERE task_id=? AND execution_id=? AND type='performance.span' GROUP BY json_extract(data,'$.stage') ORDER BY totalMs DESC").all(taskId, executionId || this.task(taskId).executionId!).map(row => ({ stage: String(row.stage), count: Number(row.count), totalMs: Number(row.totalMs), maxMs: Number(row.maxMs) }));

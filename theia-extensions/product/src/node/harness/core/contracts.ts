@@ -9,7 +9,7 @@ import { ToolAccess, PolicyVerdict } from './tool-access';
 import { TaskCheckpoint, TaskResult } from '../../../common/task-memory';
 
 export interface ModelCall { id: string; tool: string; args: Record<string, unknown>; }
-export interface ModelReply { outcome: 'message' | 'actions'; text: string; calls: ModelCall[]; continuation?: unknown[]; }
+export interface ModelReply { usage?: import('../../../common/task-service').ModelTokenUsage; outcome: 'message' | 'actions'; text: string; calls: ModelCall[]; continuation?: unknown[]; }
 export interface ModelTurnPolicy { allowMessage: boolean; maxToolCalls?: number; responseStyle?: 'concise' | 'detailed'; }
 /** Only user-facing text snapshots; no reasoning or partial tool arguments. */
 export interface ModelResponseObserver { onText(text: string): void; }
@@ -31,6 +31,7 @@ export interface ToolExecutor {
     readonly methods?: Record<string, ToolRegistration>;
     readonly definition: ToolDefinition;
     readonly turnControl?: boolean;
+    readonly batchControl?: 'ordered-barrier';
     readonly requiresApproval?: boolean;
     readonly workflowSupport?: boolean;
     readonly workflowAvailability?: readonly ('selection'|'between')[];
@@ -74,6 +75,7 @@ export interface HarnessStore {
     putInteraction(request: InteractionRequest): void;
     event(taskId: string, runId: string | undefined, type: string, data?: Record<string, unknown>): void;
     events(taskId: string, executionId?: string): TaskEvent[];
+    modelUsage?(taskId: string, executionId?: string): import('../../../common/task-service').TaskModelUsage;
     timings?(taskId: string, executionId?: string): import('../../../common/task-service').TaskTimingSummary[];
     recover(): void;
 }

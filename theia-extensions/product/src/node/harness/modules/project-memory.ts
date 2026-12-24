@@ -84,6 +84,18 @@ export class ProjectMemory implements ProjectContextSource {
         }
         return true;
     }
+    async verifyObservations(project: string, sources: import('./observed-sources').SourceEvidence[], context: ToolContext): Promise<boolean> {
+        if (!sources.length) return false;
+        for (let offset = 0; offset < sources.length; offset += 20) {
+            context.signal.throwIfAborted(); const selected = sources.slice(offset, offset + 20);
+            try {
+                const prepared = await this.files.prepare({ paths: selected.map(source => source.path), view: 'metadata' }, { ...context, projectPath: project });
+                const files = prepared.files as { inputPath: string; digest?: string | null; error?: string }[];
+                if (!selected.every(source => files.some(file => !file.error && file.inputPath === source.path && file.digest === source.digest))) return false;
+            } catch { context.signal.throwIfAborted(); return false; }
+        }
+        return true;
+    }
     async verifyEvidence(project: string, sources: ContextSource[], context: ToolContext): Promise<boolean> { return this.currentSourceHashes(project, sources, context); }
     private async freshness(project: string, generation: Generation, context: ToolContext): Promise<{ freshness: RepositoryContext['freshness']; note?: string }> {
         try {
@@ -93,11 +105,11 @@ export class ProjectMemory implements ProjectContextSource {
             return { freshness: 'current', note: generation.dirty ? 'Based on a working-tree snapshot, including uncommitted changes. This is a sampled architecture map, not an exhaustive audit.' : 'Referenced files and Git state match the saved snapshot. This is a sampled architecture map, not an exhaustive audit.' };
         } catch { context.signal.throwIfAborted(); return { freshness: 'unknown', note: 'Could not verify this context against the connected repository.' }; }
     }
-    async index(project: string, signal: AbortSignal): Promise<ProjectContextIndex> {
+    async index(project: string, signal: AbortSignal, repositories?: readonly string[]): Promise<ProjectContextIndex> {
         const context = { projectPath: project, signal }; const repos = JSON.parse(await new ListRepositoriesExecutor().execute({}, {}, context)).repositories as { id: string }[];
         const metadata = await projectIdentity(project);
         const result: ProjectContextIndex = { project: metadata.name.slice(0, 80), overview: '', repositories: [] };
-        for (const repo of repos) {
+        for (const repo of repos.filter(repo => !repositories || repositories.includes(repo.id))) {
             signal.throwIfAborted(); const saved = await this.generation(project, repo.id, signal);
             result.repositories.push({ id: repo.id, context: saved ? { repository: repo.id, summary: saved.summary, generation: saved.generation, updatedAt: saved.updatedAt, revision: saved.revision, dirty: saved.dirty, ...(saved.coverage ? { coverage: saved.coverage } : {}), topics: saved.topics.map(({ id, title, summary, whenToUse, areas }) => ({ id, title, summary, whenToUse, ...(areas ? { areas } : {}) })), ...await this.freshness(project, saved, context) } : undefined });
         }

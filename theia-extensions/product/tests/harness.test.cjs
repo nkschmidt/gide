@@ -296,7 +296,7 @@ test('a mixed repository/project batch reads only repository entries without app
 
 test('only array-shaped reads are exposed, and batches enforce count and output limits', async t => {
     const f = await repositoryFixture(t); const tool = f.tools.get('files_read');
-    assert.deepEqual(Object.keys(tool.definition.parameters.properties), ['paths']);
+    assert.deepEqual(Object.keys(tool.definition.parameters.properties).sort(), ['paths', 'view']);
     await assert.rejects(() => tool.prepare({ path: 'repositories/back/guide.md' }, f.context), /array/);
     await assert.rejects(() => tool.prepare({ paths: Array(21).fill('repositories/back/guide.md') }, f.context), /1–20/);
     const paths = [];
@@ -395,4 +395,22 @@ test('batch search bounds output and preserves pagination for every query',async
  const query={repository:'back',path:'.',offset:0,mode:'content',query:'needle'};
  const result=await f.call('repository_search',{queries:Array.from({length:8},(_,i)=>({id:String(i),...query}))});assert.ok(JSON.stringify(result).length<90000);
  for(const row of result.results){assert.ok(row.outputLimited);assert.ok(row.matches.length>0&&row.matches.length<100);assert.equal(row.nextOffset,row.matches.length);const next=await f.call('repository_search',{queries:[{id:row.id,...query,offset:row.nextOffset}]});assert.equal(next.results[0].matches[0].line,row.matches.at(-1).line+1);}
+});
+
+test('batch search accepts explicit files and directories through the same bounded repository resolver',async t=>{
+ const f=await repositoryFixture(t);const base={repository:'back',offset:0,query:'marker',mode:'content'};
+ const result=await f.call('repository_search',{queries:[{id:'file',...base,path:'src/main.ts'},{id:'directory',...base,path:'src'}]});
+ assert.equal(result.results[0].matches.length,1);assert.equal(result.results[0].matches[0].path,'repositories/back/src/main.ts');assert.ok(result.results[1].matches.length>=1);
+ await assert.rejects(()=>f.call('repository_list',{repository:'back',path:'src/main.ts',offset:0}),/directory/);
+ for(const path of ['escape.md','.git/config','../outside.md'])await assert.rejects(()=>f.call('repository_search',{queries:[{id:'unsafe',...base,path}]}));
+});
+test('metadata reads verify absence and binary digests, recheck changes and cannot provide architecture facts',async t=>{
+ const f=await repositoryFixture(t),reader=f.tools.get('files_read');const ctx=f.context;
+ await fs.writeFile(path.join(f.repo,'binary.bin'),Buffer.from([0,1,2,255]));const args={paths:['repositories/back/binary.bin','repositories/back/deleted.txt'],view:'metadata'};
+ const prepared=await reader.prepare(args,ctx),result=await reader.execute(args,prepared,ctx),files=JSON.parse(result).files;
+ assert.equal(files[0].state,'present');assert.match(files[0].digest,/^[a-f0-9]{64}$/);assert.equal(files[0].content,undefined);assert.deepEqual(files[1],{path:args.paths[1],state:'absent',digest:null});
+ const action={tool:'files_read',state:'succeeded',prepared,result};const {observedActionSources,observedActionEvidence}=require('../lib/node/harness/modules/observed-sources');assert.deepEqual(observedActionSources(action,'back'),[]);assert.equal(observedActionEvidence(action,'back').length,2);
+ await fs.writeFile(path.join(f.repo,'deleted.txt'),'Appeared');assert.match((await reader.execute(args,prepared,ctx)),/changed/);
+ for(const path of ['repositories/back/escape.md','repositories/back/.git/absent'])await assert.rejects(()=>reader.prepare({paths:[path],view:'metadata'},ctx));
+ await fs.symlink(path.join(f.root,'missing'),path.join(f.repo,'dangling'));await assert.rejects(()=>reader.prepare({paths:['repositories/back/dangling'],view:'metadata'},ctx));
 });

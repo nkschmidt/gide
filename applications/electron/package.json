@@ -3,7 +3,7 @@
   "name": "governed-ide-electron-app",
   "description": "Governed development workspace",
   "productName": "Governed IDE",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "main": "scripts/theia-electron-main.js",
   "license": "MIT",
   "engines": {

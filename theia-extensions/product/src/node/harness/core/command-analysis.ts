@@ -38,13 +38,17 @@ export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax =
 }
 export function hasOption(parsed: ParsedArguments, ...names: string[]): boolean { return parsed.options.some(option => names.includes(option.name)); }
 export function isReadOnly(operation: OperationAnalysis): boolean { return operation.effects.length > 0 && operation.effects.every(effect => effect === 'read'); }
-export interface CommandRule extends ArgumentSyntax { command: readonly string[]; category: string; effects: readonly ToolEffect[]; unknownOptions?: 'accept' | 'conservative' | 'policy'; }
+export interface CommandRule extends ArgumentSyntax { when?: (parsed: ParsedArguments) => boolean; command: readonly string[]; category: string; effects: readonly ToolEffect[]; unknownOptions?: 'accept' | 'conservative' | 'policy'; }
 export interface CommandProfile { id: string; rules: readonly CommandRule[]; fallback: OperationAnalysis; }
 export interface CommandAnalysis extends OperationAnalysis { profile: string; command: readonly string[]; parsed: ParsedArguments; }
 /** Longest command path wins; unfamiliar semantics never inherit a read-only classification. */
 export function analyzeCommand(profile: CommandProfile, argv: readonly string[]): CommandAnalysis {
-    const rule = [...profile.rules].sort((a, b) => b.command.length - a.command.length).find(candidate => candidate.command.every((part, index) => argv[index] === part));
-    const command = rule?.command || argv.slice(0, 1); const parsed = parseArguments(argv.slice(command.length), rule);
+    const selected = [...profile.rules].sort((a, b) => b.command.length - a.command.length)
+        .filter(rule => rule.command.every((part, index) => argv[index] === part))
+        .map(rule => ({ rule, parsed: parseArguments(argv.slice(rule.command.length), rule) }))
+        .find(({ rule, parsed }) => !rule.when || rule.when(parsed));
+    const rule = selected?.rule; const command = rule?.command || argv.slice(0, 1);
+    const parsed = selected?.parsed || parseArguments(argv.slice(command.length));
     const unrecognizedFlags = [...new Set(parsed.options.filter(option => !option.known).map(option => option.token))];
     const uncertain = !rule || parsed.errors.length > 0 || (!['accept', 'policy'].includes(rule.unknownOptions || '') && unrecognizedFlags.length > 0);
     const operation = uncertain ? profile.fallback : { category: rule.category, effects: [...new Set([...rule.effects, ...parsed.options.flatMap(option => rule.options?.find(definition => definition.name === option.name)?.effects || []), ...(rule.unknownOptions === 'policy' && unrecognizedFlags.length ? ['unknown' as const] : [])])] };

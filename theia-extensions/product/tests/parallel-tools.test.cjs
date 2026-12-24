@@ -15,7 +15,7 @@ function gate(){let release;const promise=new Promise(resolve=>release=resolve);
 async function fixture(t,specs,calls){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-parallel-'));registerCleanup(t,()=>fs.rm(root,{recursive:true,force:true}));
  const store=new SqliteStore(path.join(root,'tasks.sqlite'));registerCleanup(t,()=>store.close());
- const registry=new ToolRegistry();for(const spec of specs)registry.register({definition:{name:spec.name,description:'Fixture',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},access:scopeAccess({read:spec.decision||'allow'},undefined,spec.effects||['read']),concurrency:spec.parallel===false?undefined:'parallel-read',prepare:async()=>({scope:'read'}),execute:spec.execute});
+ const registry=new ToolRegistry();for(const spec of specs)registry.register({definition:{name:spec.name,description:'Fixture',parameters:{type:'object',properties:{},required:[],additionalProperties:false}},access:scopeAccess({read:spec.decision||'allow'},undefined,spec.effects||['read']),concurrency:spec.parallel===false?undefined:'parallel-read',turnControl:spec.turnControl,batchControl:spec.batchControl,results:spec.results,prepare:async()=>({scope:'read'}),execute:spec.execute});
  let turn=0;let received;
  const provider={id:'fixture',respond:async(messages)=>{if(turn++===0)return{outcome:'actions',text:'',calls:calls.map((tool,index)=>({id:'c'+index,tool,args:{}})),continuation:calls.map((tool,index)=>({type:'function_call',name:tool,call_id:'c'+index,arguments:'{}'}))};received=messages.filter(m=>m.role==='tool');return{outcome:'message',text:'Done',calls:[]};}};
  const runtime=new TaskRuntime(store,new ModelProviderRegistry([provider]),registry,new DefaultPolicy(),new OutputSizeLimit());registerCleanup(t,async()=>{runtime.shutdown();await new Promise(r=>setTimeout(r,20));});
@@ -39,8 +39,8 @@ test('denied calls never execute while allowed independent reads still complete'
  const executed=[];const f=await fixture(t,[{name:'allowed',execute:async()=>{executed.push('allowed');return'ok';}},{name:'denied',decision:'deny',execute:async()=>{executed.push('denied');return'bad';}}],['allowed','denied']);
  await wait(()=>f.store.task(f.task.id).state==='completed');assert.deepEqual(executed,['allowed']);assert.match(f.received()[1].text,/blocked by project policy/);
 });
-test('a falsely declared shared reader cannot run a mutating operation',async t=>{
- let ran=false;const f=await fixture(t,[{name:'unsafe',effects:['write'],execute:async()=>{ran=true;return'bad';}}],['unsafe']);await wait(()=>f.store.task(f.task.id).state==='completed');assert.equal(ran,false);assert.match(f.received()[0].text,/cannot execute as a shared read/);
+test('a multi-mode executor performs its mutating operation sequentially',async t=>{
+ let ran=false;const f=await fixture(t,[{name:'unsafe',effects:['write'],execute:async()=>{ran=true;return'bad';}}],['unsafe']);await wait(()=>f.store.task(f.task.id).state==='completed');assert.equal(ran,true);assert.equal(f.received()[0].text,'bad');
 });
 test('scheduler bounds concurrency and waits for every started call on failure',async()=>{
  const release=gate(),started=gate();let settled=false,active=0,max=0;
@@ -98,4 +98,16 @@ test('versioned tool loader reuses exact revisions, retries races, and fails clo
  await Promise.all([registry.refreshProject('/project'),registry.refreshProject('/project')]);assert.equal(loads,1);await registry.refreshProject('/project');assert.equal(loads,1);
  revision='two';race=true;await registry.refreshProject('/project');assert.equal(loads,3);await registry.refreshProject('/project');assert.equal(loads,3);
  unreadable=true;await assert.rejects(()=>registry.refreshProject('/project'),/unreadable/);assert.deepEqual(registry.catalog('/project'),[]);unreadable=false;await registry.refreshProject('/project');assert.equal(loads,4);
+});
+
+for (const mode of ['success','failure','unmet','denied']) test('ordered barrier '+mode+' controls dependent operations through executor metadata',async t=>{
+ const executed=[];const {SafeToolError}=require('../lib/node/harness/modules/file-tools');
+ const f=await fixture(t,[{name:'barrier',parallel:false,turnControl:true,batchControl:'ordered-barrier',decision:mode==='denied'?'deny':'allow',results:{failed:action=>action.result==='unmet'},execute:async()=>{executed.push('barrier');if(mode==='failure')throw new SafeToolError('Prerequisite failed');return mode==='unmet'?'unmet':'ready';}},{name:'dependent',effects:['write'],execute:async()=>{executed.push('dependent');return 'done';}}],['barrier','dependent']);
+ await wait(()=>f.store.task(f.task.id).state==='completed');
+ assert.deepEqual(executed,mode==='success'?['barrier','dependent']:mode==='denied'?[]:['barrier']);
+ assert.equal(f.runtime.snapshot(f.task.id).actions[1].state,mode==='success'?'succeeded':'cancelled');
+ assert.deepEqual(f.received().map(m=>m.callId),['c0','c1']);
+});
+test('non-barrier controls remain sole calls',async t=>{
+ let ran=false;const f=await fixture(t,[{name:'report',turnControl:true,execute:async()=>{ran=true;return 'reported';}},{name:'read',execute:async()=> 'read'}],['report','read']);await wait(()=>f.store.task(f.task.id).state==='failed');assert.equal(ran,false);
 });

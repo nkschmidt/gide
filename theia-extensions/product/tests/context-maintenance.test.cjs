@@ -56,3 +56,32 @@ test('real family batch reads reconcile unchanged context using saved execution 
     assert.equal(f.store.task(task.id).maintenance['project-context'].receipts.back.decision, 'unchanged');
     assert.equal((await f.memory.index(f.project, AbortSignal.timeout(10000))).repositories[0].context.generation, f.saved.generation);
 });
+
+test('reconciliation verifies only selected current observations and supports verified removal',async t=>{
+ const f=await fixture(t);const task=f.runtime.create(f.project),ctx={projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000),purpose:'chat'};
+ await f.maintenance.observe(task,ctx);const run={id:crypto.randomUUID(),taskId:task.id,state:'completed',kind:'model',steps:1,createdAt:Date.now(),updatedAt:Date.now()};f.store.putRun(run);
+ const reader=new ReadFilesExecutor();const read=async(paths,view)=>{const args={paths,...(view?{view}:{})},prepared=await reader.prepare(args,ctx),result=await reader.execute(args,prepared,ctx);const action={id:crypto.randomUUID(),taskId:task.id,runId:run.id,callId:crypto.randomUUID(),tool:'files_read',args,prepared,result,state:'succeeded',reason:'Read source.',createdAt:Date.now(),updatedAt:Date.now()};f.store.putAction(action);return action;};
+ const stale=await read([source]);await fs.writeFile(path.join(f.repo,'app.ts'),'export const persistence="repository"; // comment\n');
+ const current=await read([source]);await f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Only a comment changed without architectural effect.',references:[current.id]},ctx);
+ await assert.rejects(()=>f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Old source evidence must not authorize this receipt.',references:[stale.id]},ctx),/stale/);
+ await fs.unlink(path.join(f.repo,'app.ts'));const absence=await read([source],'metadata');
+ await f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'Explicit verified removal is acknowledged as part of this source-only fixture.',references:[absence.id]},ctx);
+ assert.equal(f.store.task(task.id).maintenance['project-context'].receipts.back.decision,'unchanged');
+ await fs.writeFile(path.join(f.repo,'app.ts'),'Recreated');await assert.rejects(()=>f.maintenance.reconcile({repository:'back',decision:'unchanged',reason:'A recreated source cannot reuse a verified-absence observation.',references:[absence.id]},ctx),/stale/);
+});
+test('resource declarations scope source scans and unknown tools remain conservative',async t=>{
+ const {resourceAccess}=require('../lib/node/harness/core/tool-access');const f=await fixture(t),task=f.runtime.create(f.project),ctx={projectPath:f.project,taskId:task.id,signal:AbortSignal.timeout(10000)};
+ await f.maintenance.observe(task,ctx);let calls=[];const capture=f.sources.capture.bind(f.sources);f.sources.capture=async(...args)=>{calls.push(args[2]);return capture(...args);};
+ const action=resources=>({state:'succeeded',operation:{category:'write',effects:['write'],...(resources?{resources}:{})}});
+ for(const type of ['task-state','project-artifact','project-context'])await f.maintenance.afterAction(task,action([{type,id:'back',change:'update'}]),ctx);
+ assert.deepEqual(calls,[]);await f.maintenance.afterAction(task,action([{type:'repository-source',id:'back',change:'update'}]),ctx);assert.deepEqual(calls,[['back']]);
+ await f.maintenance.afterAction(task,action(),ctx);assert.deepEqual(calls,[['back'],undefined]);assert.equal(typeof resourceAccess,'function');
+});
+
+test('current observation verification handles multiple file batches without treating old reads as obligations',async t=>{
+ const f=await fixture(t),ctx={projectPath:f.project,signal:AbortSignal.timeout(10000)};
+ const {observeFile}=require('../lib/node/harness/modules/file-observation');const evidence=[];
+ for(let n=0;n<23;n++){const file='observed-'+n+'.txt';await fs.writeFile(path.join(f.repo,file),'file '+n);const observed=await observeFile(f.repo,file,ctx.signal);evidence.push({path:'repositories/back/'+file,digest:observed.digest});}
+ assert.equal(await f.memory.verifyObservations(f.project,evidence,ctx),true);
+ await fs.unlink(path.join(f.repo,'observed-22.txt'));assert.equal(await f.memory.verifyObservations(f.project,evidence,ctx),false);
+});

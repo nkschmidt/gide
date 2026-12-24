@@ -5,9 +5,10 @@ export type TaskState = 'idle' | 'running' | 'awaiting_approval' | 'waiting_inpu
 export type ActionState = 'requested' | 'awaiting_approval' | 'waiting' | 'running' | 'succeeded' | 'failed' | 'denied' | 'cancelled' | 'interrupted';
 export { QuestionOption, UserQuestion, QuestionAnswer } from './interaction';
 export interface TaskIntent {id:string;data?:Record<string,string>;}
-export interface Task { intent?:TaskIntent; approvalSettings?:import('./execution-approvals').ExecutionApprovals; titleMode?: 'automatic' | 'fixed'; executionId?: string; scheduleId?: string; completion?: 'manual' | 'on-result'; maintenance?: Record<string, unknown>; providerId: string; id: string; projectPath: string; title: string; state: TaskState; draft: string; createdAt: number; updatedAt: number; closedAt?: number; workflowHistory?: import('./workflow-run').WorkflowRun[]; kind?: string; repository?: string; repositoryRevision?: string; workflowMode?: 'chat' | 'auto' | 'selected'; workflow?: import('./workflow-run').WorkflowRun; }
+export interface TaskAcceptance { revision: number; criteria: { id: string; text: string; status: 'open' | 'met' | 'not_verified' | 'deferred'; explanation: string; references: string[] }[]; }
+export interface Task { acceptance?: TaskAcceptance; intent?:TaskIntent; approvalSettings?:import('./execution-approvals').ExecutionApprovals; titleMode?: 'automatic' | 'fixed'; executionId?: string; scheduleId?: string; completion?: 'manual' | 'on-result'; maintenance?: Record<string, unknown>; providerId: string; id: string; projectPath: string; title: string; state: TaskState; draft: string; createdAt: number; updatedAt: number; closedAt?: number; workflowHistory?: import('./workflow-run').WorkflowRun[]; kind?: string; repository?: string; repositoryRevision?: string; workflowMode?: 'chat' | 'auto' | 'selected'; workflow?: import('./workflow-run').WorkflowRun; }
 
-export type ExecutionState = Pick<Task, 'intent' | 'approvalSettings' | 'providerId' | 'state' | 'draft' | 'updatedAt' | 'closedAt' | 'workflow' | 'workflowHistory' | 'workflowMode' | 'maintenance' | 'completion'>;
+export type ExecutionState = Pick<Task, 'intent' | 'approvalSettings' | 'providerId' | 'state' | 'draft' | 'updatedAt' | 'closedAt' | 'workflow' | 'workflowHistory' | 'workflowMode' | 'maintenance' | 'completion' | 'acceptance'>;
 export interface TaskExecution { ownerId?:string; id: string; taskId: string; number: number; requestKey: string; trigger: 'user' | 'schedule' | 'manual'; scheduledFor?: number; createdAt: number; context: ExecutionState; }
 
 export interface Message { executionId?: string; id: string; taskId: string; runId?: string; role: 'user' | 'assistant' | 'tool'; text: string; resultRef?: string; createdAt: number; callId?: string; continuation?: unknown[]; localOnly?: boolean; providerOnly?: boolean; }
@@ -18,17 +19,19 @@ export interface ActionPresentation { args?:Record<string,unknown>; omitResult?:
 export interface Action { review?: Record<string, unknown>; presentation?:ActionPresentation; handoff?:Record<string,unknown>; resultRef?: string; progress?: ActionProgress; modelTurn?: number; environment?: import('./environment-service').EnvironmentSnapshot; environmentId?: string; id: string; executionId?: string; taskId: string; runId: string; callId: string; tool: string; method?: string; handlerId?: string; handlerTool?: string; args: Record<string, unknown>; reason: string; state: ActionState; prepared?: Record<string, unknown>; operation?: OperationAnalysis; workflowContext?: { workflowRunId: string; stepId: string; revision: number }; authorization?: { decision: 'allow' | 'ask' | 'deny'; revision: string; category: string }; result?: string; readFiles?: ReadFileSummary[]; error?: string; createdAt: number; updatedAt: number; }
 export interface Approval { id: string; actionId: string; state: 'pending' | 'approved' | 'denied' | 'revoked'; fingerprint: string; createdAt: number; decidedAt?: number; }
 export interface TaskEvent { id: number; taskId: string; runId?: string; type: string; data: Record<string, unknown>; createdAt: number; }
+export interface ModelTokenUsage { inputTokens: number; cachedInputTokens: number; outputTokens: number; }
+export interface TaskModelUsage extends ModelTokenUsage { calls: number; }
 export interface TaskTimingSummary { stage: string; count: number; totalMs: number; maxMs: number; }
 export interface ModelResponsePreview { id: string; runId: string; text: string; state: 'waiting' | 'streaming' | 'interrupted'; startedAt: number; }
 export type TaskExecutionSummary = Omit<TaskExecution, 'context'> & { state:TaskState; closedAt?:number };
-export interface TaskSnapshot { execution?: TaskExecutionSummary; executions?: TaskExecutionSummary[]; response?: ModelResponsePreview; timings?: TaskTimingSummary[]; providerId?: string; providerName?: string; task: Task; messages: Message[]; runs: Run[]; actions: Action[]; interactions: import('./interaction').InteractionRequest[]; approvals: Approval[]; events: TaskEvent[]; }
+export interface TaskSnapshot { modelUsage?: TaskModelUsage; execution?: TaskExecutionSummary; executions?: TaskExecutionSummary[]; response?: ModelResponsePreview; timings?: TaskTimingSummary[]; providerId?: string; providerName?: string; task: Task; messages: Message[]; runs: Run[]; actions: Action[]; interactions: import('./interaction').InteractionRequest[]; approvals: Approval[]; events: TaskEvent[]; }
 export interface TaskService {
     /** User conversations only; repository research is a system job exposed via projectContext. */
     list(projectPath: string): Promise<Task[]>;
     create(projectPath: string, intent?:TaskIntent): Promise<Task>;
     followUpOptions(taskId: string): Promise<import('./workflow-service').WorkflowSummary[]>;
     startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task>;
-    complete(taskId: string): Promise<void>;
+    complete(taskId: string, acceptanceRevision?: number): Promise<void>;
     setWorkflow(taskId: string, choice: string): Promise<void>;
     executionHistory(taskId:string,before?:number):Promise<{items:TaskExecutionSummary[];nextBefore?:number}>;
     snapshot(taskId: string, executionId?: string): Promise<TaskSnapshot>;

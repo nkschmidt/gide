@@ -168,3 +168,10 @@ test('Git reviews contain no host authentication settings and reject a changed a
     revision = 'changed';
     await assert.rejects(() => tool.execute(args, prepared, f.context), /changed after review/);
 });
+
+test('branch listing with multiple patterns is a read and preserves repository refs',async t=>{
+ const f=await fixture(t);const args={repository:'back',arguments:['branch','-avv','--list','*main','*feature']};
+ const before=f.git(['show-ref']);const prepared=await f.tool.prepare(args,f.context);
+ assert.equal(prepared.target.category,'read');assert.equal(prepared.target.operation.unrecognizedFlags,undefined);
+ const result=JSON.parse(await f.tool.execute(args,prepared,f.context));assert.equal(result.exitCode,0);assert.match(result.output,/main/);assert.match(result.output,/feature/);assert.equal(f.git(['show-ref']),before);
+});

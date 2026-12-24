@@ -94,3 +94,26 @@ test('additional flag policy composes with command permissions instead of replac
  assert.deepEqual(accessRequirements(make('allow'),{},{}),['read','extra-flags']);
  const noUnknown=commandFlagAccess({categories:[{id:'read',label:'Read',defaultDecision:'allow'}],classify:()=> 'read',analyze:()=>({category:'read',effects:['read']})});noUnknown.categories.find(item=>item.id==='extra-flags').defaultDecision='deny';assert.equal(policy.check({args:{},prepared:{}},noUnknown),'allow');
 });
+
+test('declarative command modes distinguish listing patterns from write operands',()=>{
+ const profile={id:'fixture',fallback:{category:'other',effects:['unknown']},rules:[
+  {command:['entry'],category:'read',effects:['read'],options:[{name:'--list'}],when:parsed=>parsed.options.every(option=>option.known)&&hasOption(parsed,'--list')},
+  {command:['entry'],category:'change',effects:['write'],unknownOptions:'policy'}
+ ]};
+ const {hasOption}=require('../lib/node/harness/core/command-analysis');
+ assert.equal(analyzeCommand(profile,['entry','--list','one*','two*']).category,'read');
+ assert.equal(analyzeCommand(profile,['entry','new-entry']).category,'change');
+ assert.equal(analyzeCommand(profile,['entry','--list','--replace','entry']).category,'change');
+});
+
+test('sync uses existing network permission for quiet pulls and read permission for branch patterns',()=>{
+ const {DefaultPolicy,commandFlagAccess}=require('../lib/node/harness/core/tool-access');
+ const access=commandFlagAccess({categories:[{id:'read',label:'Read',defaultDecision:'allow'},{id:'network',label:'Network',defaultDecision:'allow'},{id:'local',label:'Local',defaultDecision:'ask'},{id:'destructive',label:'Destructive',defaultDecision:'deny'}],analyze:args=>analyzeGitCommand(args.arguments),classify:args=>analyzeGitCommand(args.arguments).category});
+ const policy=new DefaultPolicy();
+ for(const argv of [['pull','--ff-only','--quiet'],['pull','-q','--ff-only'],['branch','-avv','--list','*master','*retire-academy-web'],['branch','-lvv','*master']]){
+  const operation=analyzeGitCommand(argv);assert.equal(operation.unrecognizedFlags,undefined);assert.equal(policy.check({args:{arguments:argv},prepared:{}},access),'allow');
+ }
+ assert.equal(analyzeGitCommand(['branch','new-branch']).category,'local');
+ for(const argv of [['branch','--list','--force','main'],['branch','-D','main'],['pull','--force','--quiet']])assert.equal(analyzeGitCommand(argv).category,'destructive');
+ const unknown=analyzeGitCommand(['pull','--ff-only','--future-option']);assert.deepEqual(unknown.unrecognizedFlags,['--future-option']);assert.equal(policy.check({args:{arguments:['pull','--ff-only','--future-option']},prepared:{}},access),'approve');
+});

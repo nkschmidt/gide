@@ -1,10 +1,10 @@
 /** Canonical file-read output, shared by evidence consumers and presentation. */
-export interface FileReadResult { path: string; content?: string; digest?: string; error?: string; }
+export interface FileReadResult { path: string; content?: string; digest?: string | null; state?: 'present' | 'absent'; error?: string; }
 export function fileReadResults(text: string | undefined): FileReadResult[] | undefined {
     if (!text) return undefined;
     try {
         const value = JSON.parse(text) as { files?: unknown };
-        if (!Array.isArray(value.files) || value.files.some(file => !file || typeof file.path !== 'string' || (typeof file.content !== 'string' && typeof file.error !== 'string') || (file.digest !== undefined && typeof file.digest !== 'string'))) return undefined;
+        if (!Array.isArray(value.files) || value.files.some(file => !file || typeof file.path !== 'string' || (typeof file.content !== 'string' && typeof file.error !== 'string' && !(['present', 'absent'].includes(file.state) && (file.state === 'absent' ? file.digest === null : typeof file.digest === 'string'))) || (file.digest !== undefined && file.digest !== null && typeof file.digest !== 'string'))) return undefined;
         return value.files;
     } catch { return undefined; }
 }

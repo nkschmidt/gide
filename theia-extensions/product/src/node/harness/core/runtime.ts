@@ -114,15 +114,16 @@ export class TaskRuntime {
         if (outcome.run) this.schedule(outcome.run);
         return outcome.task;
     }
-    complete(taskId: string): void {
+    complete(taskId: string, acceptanceRevision?: number): void {
         const task = this.store.task(taskId); if (isTaskClosed(task)) return;
         this.ensureIdle(taskId);
         this.tools.lifecycle?.assertSettled(task);
         if (task.workflow && task.workflow.phase !== 'completed') throw new Error('Complete the active workflow before closing the task.');
+        if (task.acceptance?.criteria.some(item => item.status !== 'met') && acceptanceRevision !== task.acceptance.revision) throw new Error('Review the remaining acceptance items before closing this task.');
         this.store.transaction(() => {
             task.closedAt = Date.now(); task.updatedAt = task.closedAt; task.state = 'completed'; task.draft = '';
             this.interactions.invalidate(task.id, () => true); this.store.putTask(task);
-            this.store.event(task.id, undefined, 'task.closed');
+            this.store.event(task.id, undefined, 'task.closed', { ...(task.acceptance ? { acceptance: task.acceptance, remainingAcknowledged: task.acceptance.criteria.some(item => item.status !== 'met') } : {}) });
         });
     }
     executionHistory(taskId:string,before?:number){if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new Error('Invalid execution history cursor.');const items=this.store.executions(taskId,before).map(({context,...execution})=>({...execution,state:context.state,closedAt:context.closedAt}));return{items,nextBefore:items.length===50&&items[0].number>1?items[0].number:undefined};}
@@ -130,7 +131,7 @@ export class TaskRuntime {
         const runs = this.store.runs(taskId,executionId); const actions = runs.flatMap(run => this.store.actions(run.id));
         const selected = this.models.catalog().find(provider => provider.id === this.store.task(taskId,executionId).providerId);
         const executions=this.store.executions(taskId).map(({context,...execution})=>({...execution,state:context.state,closedAt:context.closedAt}));
-        return { execution: executions.find(item=>item.id===(executionId||this.store.task(taskId).executionId)), executions, response: (executionId && executionId!==this.store.task(taskId).executionId ? undefined : this.progress.get(taskId)), timings: this.store.timings?.(taskId,executionId), providerId: selected?.id, providerName: selected?.name, task: this.store.task(taskId,executionId), messages: this.store.messageRecords(taskId,executionId).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(presentAction), interactions: this.store.interactions(taskId,executionId), approvals: actions.flatMap(action => this.store.approvals(action.id)), events: this.store.events(taskId,executionId) };
+        return { execution: executions.find(item=>item.id===(executionId||this.store.task(taskId).executionId)), executions, response: (executionId && executionId!==this.store.task(taskId).executionId ? undefined : this.progress.get(taskId)), timings: this.store.timings?.(taskId,executionId), modelUsage: this.store.modelUsage?.(taskId,executionId), providerId: selected?.id, providerName: selected?.name, task: this.store.task(taskId,executionId), messages: this.store.messageRecords(taskId,executionId).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(presentAction), interactions: this.store.interactions(taskId,executionId), approvals: actions.flatMap(action => this.store.approvals(action.id)), events: this.store.events(taskId,executionId) };
     }
     async setWorkflow(taskId: string, choice: string): Promise<void> { this.ensureIdle(taskId); if (!this.workflows) throw new Error('Workflow engine unavailable.'); await this.workflows.select(taskId, choice); }
     async approveStep(taskId: string, revision: number): Promise<void> {
@@ -468,9 +469,11 @@ export class TaskRuntime {
                 await this.tools.refreshProject(taskForTools.projectPath);
                 const proceed = await this.scheduler.run(pending, {
                     parallelRead: action => {
+                        if (!['requested', 'awaiting_approval'].includes(this.store.action(action.id).state)) return false;
                         try {
                             const entry = this.tools.registration(action.tool, taskForTools.projectPath, action.method);
-                            return entry.executor.concurrency === 'parallel-read' && !entry.executor.turnControl && !entry.executor.interaction && !entry.executor.middleware?.length;
+                            const operation = entry.access.analyze?.(action.args, action.prepared || {});
+                            return !!operation && isReadOnly(operation) && entry.executor.concurrency === 'parallel-read' && !entry.executor.turnControl && !entry.executor.interaction && !entry.executor.middleware?.length;
                         } catch { return false; }
                     },
                     prepare: action => { shared.add(action.id); return this.dispatch(this.store.action(action.id), signal, { prepareOnly: true, results: deferred }); },
@@ -478,6 +481,11 @@ export class TaskRuntime {
                         const current = this.store.action(action.id);
                         if (!['requested', 'awaiting_approval'].includes(current.state)) return true;
                         const result = await this.dispatch(current, signal, shared.has(action.id) ? { results: deferred } : {});
+                        if (result && this.tools.registration(action.tool, taskForTools.projectPath, action.method).executor.batchControl === 'ordered-barrier' && (this.store.action(action.id).state !== 'succeeded' || this.store.action(action.id).progress?.failed)) {
+                            for (const dependent of pending.slice(pending.findIndex(item => item.id === action.id) + 1)) {
+                                const cancelled = this.store.action(dependent.id); cancelled.state = 'cancelled'; cancelled.error = 'Preceding readiness barrier failed; this operation did not run.'; cancelled.updatedAt = Date.now(); this.putAction(cancelled); this.toolResult(cancelled, JSON.stringify({ error: cancelled.error }));
+                            }
+                        }
                         if (result) {
                             const completed = this.store.action(action.id); const observedTask = this.store.task(completed.taskId);
                             await new TaskTiming(this.store, observedTask.id, runId, { actionId: action.id }).measure('tool.after_action', async () => this.tools.lifecycle?.afterAction(observedTask, completed, { projectPath: observedTask.projectPath, taskId: observedTask.id, runId, signal, purpose: observedTask.kind || 'chat' }));
@@ -505,9 +513,9 @@ export class TaskRuntime {
                 const progressState = this.runProgress.assess(task, run, this.store.actionRecords(run.id));
                 if (progressState.exhausted) throw new TaskStalled(progressState);
                 run.steps++; this.store.putRun(run); this.store.event(run.taskId, run.id, 'model.started', { step: run.steps });
-                const timing = new TaskTiming(this.store, task.id, runId);
+                const timing = new TaskTiming(this.store, task.id, runId, { modelTurn: String(run.steps), ...(task.workflow ? { workflowRunId: task.workflow.instanceId, stepId: task.workflow.steps[task.workflow.index]?.id || '' } : {}) });
                 let instructions = await timing.measure('context.instructions', async () => progressState.instructions + '\n' + attemptInstructions(this.store, task, run) + '\n' + await this.context.instructions(task.projectPath, signal, task) + '\n' + (this.workflows ? await this.workflows.instructions(task) : ''));
-                instructions += '\nBatch independent reads/searches in up to eight calls. Wait for results before dependent work. Workflow transitions and interactions must be sole calls.'; this.current(runId, signal);
+                instructions += '\nBatch independent reads/searches in up to eight calls. Wait for results before dependent work. An installed ordered barrier can precede current-step operations; other workflow transitions and interactions must be sole calls.'; this.current(runId, signal);
                 instructions += '\n' + (this.tools.lifecycle?.instructions(this.store.task(task.id)) || '');
                 const policy = { responseStyle: 'concise' as const, maxToolCalls: 8, allowMessage: (!this.tools.lifecycle?.pending(this.store.task(task.id)) || task.workflow?.phase === 'completed' || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) && (task.workflow?.phase === 'completed' || (!task.workflow && task.workflowMode !== 'auto') || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) };
                 instructions += '\n' + this.tools.intents.instructions(this.store.task(task.id));
@@ -522,7 +530,7 @@ export class TaskRuntime {
                     if (this.tools.environments) { instructions += await this.tools.environments.instructions(task.projectPath); entries = await this.tools.environments.definitions(task.projectPath, entries); }
                     return entries;
                 });
-                const messages = await timing.measure('context.prepare', () => this.taskContext.prepare(task, definitions, instructions, signal)); this.current(runId, signal);
+                const messages = await timing.measure('context.prepare', () => this.taskContext.prepare(task, definitions, instructions, signal, timing)); this.current(runId, signal);
                 const preview = policy.allowMessage ? this.progress.begin(task.id, runId) : undefined;
                 const responseStarted = performance.now(); let firstText = false; let acceptingText = true;
                 const reply = await timing.measure('model.respond', () => this.models.resolve(task.providerId).respond(messages, definitions, instructions, signal, policy, { onText: text => {
@@ -531,6 +539,7 @@ export class TaskRuntime {
                     if (preview) this.progress.text(task.id, preview.id, text);
                 } })).finally(() => { acceptingText = false; });
                 run = this.current(runId, signal);
+                timing.usage(reply.usage);
                 const text = this.filter.filter(reply.text);
                 if (!['message', 'actions'].includes(reply.outcome) || (reply.outcome === 'message' ? reply.calls.length !== 0 : reply.calls.length === 0)) throw new ModelProtocolError('The model provider returned an invalid turn outcome.');
                 if (!policy.allowMessage && reply.outcome === 'message') throw new ModelProtocolError('The workflow provider returned a message instead of an explicit action, question or step result. Continue to retry this step.');
@@ -545,7 +554,7 @@ export class TaskRuntime {
                     if (environment !== undefined && !profiles.some(profile => profile.id === environment)) throw new ModelProtocolError('This environment is not available in the current project.');
                     return {...call,...this.tools.call(call.tool,args,task.projectPath), ...(typeof environment === 'string' ? { environmentId: environment } : {})};
                 });
-                if (calls.some(call => (call.registration?.executor.turnControl || call.registration?.executor.interaction)) && reply.calls.length !== 1) throw new Error('Workflow control and user question calls must run separately.');
+                if (reply.calls.length !== 1 && calls.some((call, index) => call.registration?.executor.interaction || call.registration?.executor.turnControl && !(index === 0 && call.registration.executor.batchControl === 'ordered-barrier'))) throw new Error('Only an installed ordered barrier may precede operations; other workflow controls and interactions must run separately.');
                 this.store.transaction(() => {
                     this.store.putMessage({ id: randomUUID(), taskId: task.id, runId, role: 'assistant', text, continuation: reply.continuation, ...(calls.some(call => call.registration?.executor.interaction) ? { providerOnly: true } : {}), createdAt: Date.now() });
                     for (const call of calls) this.store.putAction({ id: randomUUID(), taskId: task.id, runId, callId: call.id, modelTurn: run.steps, tool: call.tool, ...(call.environmentId ? { environmentId: call.environmentId } : {}), ...(call.method ? {method:call.method} : {}), args: call.args, reason: `Run ${call.tool} within its validated project scope.`, state: 'requested', createdAt: Date.now(), updatedAt: Date.now() });

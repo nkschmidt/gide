@@ -86,7 +86,7 @@ export class TaskServiceImpl implements TaskService {
             tools.registerModule({ id: 'builtin.docker', version: '1.0.0', register: registerDockerTools });
             tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand()); } });
             tools.registerModule({ id: 'builtin.changes', version: '1.0.0', register: registry => registerWriteTools(registry, workflows) });
-            tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal) => this.contextIndex(project, signal), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
+            tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal, repositories) => this.contextIndex(project, signal, repositories), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
             registerSchedulePlanning(tools.intents);
             tools.registerModule({id:'builtin.schedules',version:'1.0.0',register:registry=>registerScheduleTools(registry,()=>this.schedules)});
             for (const family of BuiltinFamilies) if (family.methods.every(method => tools.catalog().some(item => item.executor.definition.name === method.source))) tools.registerFamily(family);
@@ -104,7 +104,7 @@ export class TaskServiceImpl implements TaskService {
     async list(projectPath: string): Promise<Task[]> { return this.engine().list(await this.project(projectPath)); }
     async create(projectPath: string, intent?:import('../../common/task-service').TaskIntent): Promise<Task> { return this.engine().create(await this.project(projectPath),intent); }
     async followUpOptions(taskId: string): Promise<import('../../common/workflow-service').WorkflowSummary[]> { return this.engine().followUpOptions(taskId); }
-    async complete(taskId: string): Promise<void> { this.engine().complete(taskId); }
+    async complete(taskId: string, acceptanceRevision?: number): Promise<void> { this.engine().complete(taskId, acceptanceRevision); }
     async startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task> { return this.engine().startFollowUp(taskId, workflowId, requestId); }
     async setWorkflow(taskId: string, choice: string): Promise<void> { await this.engine().setWorkflow(taskId, choice); }
     async executionHistory(taskId:string,before?:number){return this.engine().executionHistory(taskId,before);}
@@ -115,8 +115,8 @@ export class TaskServiceImpl implements TaskService {
     async cancel(taskId: string): Promise<void> { this.engine().cancel(taskId); }
     async respondInteraction(interactionId: string, response: InteractionResponse): Promise<void> { await this.engine().respondInteraction(interactionId, response); }
     async readFiles(taskId: string, paths: string[]): Promise<void> { this.engine().invoke(taskId, 'files_read', {paths}); }
-    private async contextIndex(project: string, signal: AbortSignal): Promise<ProjectContextIndex> {
-        const index = await this.memory.index(project, signal); this.engine(); const tasks = this.research.jobs(project);
+    private async contextIndex(project: string, signal: AbortSignal, repositories?:readonly string[]): Promise<ProjectContextIndex> {
+        const index = await this.memory.index(project, signal, repositories); this.engine(); const tasks = this.research.jobs(project);
         for (const repo of index.repositories) {
             const { revision: repositoryRevision } = await repositoryIdentity(repo.id, { projectPath: project, signal });
             const analysis = tasks.find(task => task.kind === 'repository-analysis' && task.repository === repo.id && task.repositoryRevision === repositoryRevision);

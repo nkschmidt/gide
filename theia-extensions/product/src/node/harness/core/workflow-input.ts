@@ -26,6 +26,7 @@ export function workflowInputOverview(store: HarnessStore, task: Task, baselineC
         outcome: reports[reports.length - 1]?.summary.slice(0, 2000),
         artifacts: artifacts.slice(0, 20),
         delivery,
+        comparisons: workflow.comparisons || [],
         baselineContext: baselineContext?.({ ...source, workflow }),
         stepReports: reports.map(report => ({ stepId: report.stepId, revision: report.revision, reference: `${workflow!.instanceId}/${report.stepId}@${report.revision}` })),
         moreDetails: 'Use task_memory.read_source to retrieve exact source step reports, messages and results.',

@@ -6,6 +6,7 @@ import { ChatGptService } from '../../chatgpt-service';
 import { ModelProvider, ModelReply, ModelResponseObserver, ModelTurnPolicy, ModelProtocolError, ToolDefinition } from '../core/contracts';
 import { modelInput } from '../core/model-input';
 
+type Usage = { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } };
 type OutputItem = { type: string; call_id?: string; name?: string; arguments?: string; content?: { type: string; text?: string; refusal?: string }[] };
 export class ProviderError extends ModelConnectionError { constructor(message: string) { super({ ...modelProblem('openai-chatgpt', 'response'), message }); this.name = 'ProviderError'; } }
 export class OpenAiProvider implements ModelProvider {
@@ -21,11 +22,11 @@ export class OpenAiProvider implements ModelProvider {
         if (!response.body) throw new ProviderError('OpenAI returned an empty response.');
         const reader = response.body.getReader(); const decoder = new TextDecoder();
         const parts = new Map<string, { output: number; content: number; text: string }>();
-        let buffer = ''; let bytes = 0; let final: { output?: OutputItem[]; status?: string } | undefined;
+        let buffer = ''; let bytes = 0; let final: { output?: OutputItem[]; status?: string; usage?: Usage } | undefined;
         const consume = (frame: string) => {
             const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
             if (!data || data === '[DONE]') return;
-            let event: { type: string; delta?: string; output_index?: number; content_index?: number; error?: unknown; response?: { output?: OutputItem[]; status?: string; error?: unknown } };
+            let event: { type: string; delta?: string; output_index?: number; content_index?: number; error?: unknown; response?: { output?: OutputItem[]; status?: string; error?: unknown; usage?: Usage } };
             try { event = JSON.parse(data); } catch { throw new ProviderError('OpenAI returned an invalid event.'); }
             if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') throw providerReportedError(this.id, event.response?.error || event.error || event, { tools: tools.map(tool => tool.name) });
             if (observer && ['response.output_text.delta', 'response.refusal.delta'].includes(event.type) && typeof event.delta === 'string') {
@@ -57,6 +58,6 @@ export class OpenAiProvider implements ModelProvider {
         });
         const text = final.output.flatMap(item => item.type === 'message' ? (item.content || []).map(part => part.text || part.refusal || '') : []).join('\n');
         if (!text && !calls.length) throw new ProviderError('OpenAI returned no message or action. You can continue the task.');
-        return { outcome: calls.length ? 'actions' : 'message', text, calls, continuation: final.output };
+        return { outcome: calls.length ? 'actions' : 'message', text, calls, continuation: final.output, ...(final.usage ? { usage: { inputTokens: final.usage.input_tokens!, outputTokens: final.usage.output_tokens!, cachedInputTokens: final.usage.input_tokens_details?.cached_tokens ?? 0 } } : {}) };
     }
 }

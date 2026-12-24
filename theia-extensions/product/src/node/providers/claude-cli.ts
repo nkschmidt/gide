@@ -99,7 +99,7 @@ export class ClaudeCliProvider implements ModelProvider {
         let result: ProviderProcessResult;
         try { result = await this.connection.request(input, schema, signal); }
         catch (error) { signal.throwIfAborted(); throw error instanceof ModelConnectionError ? error : new ModelConnectionError(modelProblem(this.id, 'unavailable')); }
-        let envelope: { is_error?: boolean; subtype?: string; structured_output?: unknown; result?: string; errors?: unknown };
+        let envelope: { usage?: {input_tokens?:number;output_tokens?:number;cache_read_input_tokens?:number;cache_creation_input_tokens?:number}; is_error?: boolean; subtype?: string; structured_output?: unknown; result?: string; errors?: unknown };
         try { envelope = JSON.parse(result.stdout); } catch { if (result.exitCode !== 0) throw cliFailure(result.stderr + result.stdout); throw new ModelConnectionError(modelProblem(this.id, 'response')); }
         if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) throw new ModelConnectionError(modelProblem(this.id, 'response'));
         if (result.exitCode !== 0 || envelope.is_error) {
@@ -114,6 +114,6 @@ export class ClaudeCliProvider implements ModelProvider {
             if (!tool || !args || typeof args !== 'object' || Array.isArray(args) || !new Ajv({ strict: false, validateFormats: false }).validate(tool.parameters, args)) throw new ModelConnectionError(modelProblem(this.id, 'response'));
             return { id: randomUUID(), tool: call.tool, args: args as Record<string, unknown> };
         });
-        return { outcome: reply.outcome, text: reply.text, calls, ...(calls.length ? { continuation: calls.map(call => ({ type: 'function_call', call_id: call.id, name: call.tool, arguments: JSON.stringify(call.args) })) } : {}) };
+        return { outcome: reply.outcome, text: reply.text, calls, ...(envelope.usage ? { usage: { inputTokens: (envelope.usage.input_tokens || 0) + (envelope.usage.cache_read_input_tokens || 0) + (envelope.usage.cache_creation_input_tokens || 0), cachedInputTokens: envelope.usage.cache_read_input_tokens || 0, outputTokens: envelope.usage.output_tokens! } } : {}), ...(calls.length ? { continuation: calls.map(call => ({ type: 'function_call', call_id: call.id, name: call.tool, arguments: JSON.stringify(call.args) })) } : {}) };
     }
 }

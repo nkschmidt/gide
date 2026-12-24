@@ -192,6 +192,8 @@ flowchart TB
 
 The kernel owns durable task state and successive workflow instances. A step has prerequisites, a revision, evidence, and optional user approval. Rework invalidates dependent results rather than blindly rerunning every previous step. Workflow continuations retain the task conversation while establishing new execution scopes and approvals.
 
+Task-level acceptance outcomes survive workflow continuations. Reports merge stable criteria with `open`, `met`, `not_verified`, or `deferred` status and evidence references. Rework withdraws prior success claims. Closing a task with unresolved items requires an explicit acknowledgement of the current revision; it never verifies those items or authorizes deployment. Resource comparison snapshots carry a baseline and, when available, a pinned target through explicit workflow input edges, so a review examines the completed implementation even after HEAD moves.
+
 The model does not own the state machine. Provider adapters translate model interactions into kernel requests, so changing a provider does not replace the project's process or permission system.
 
 ### Tools describe capabilities; policies authorize use
@@ -200,11 +202,15 @@ A tool groups related methods under one definition. Implementations and executio
 
 Shared execution interfaces provide observable status, cancellation, bounded results, and durable records. Middleware handles local review and output protection without placing service-specific checks into the kernel. A workflow step selects the methods exposed to the model, reducing context and limiting the available capability set.
 
+Installed executors declare operation effects, affected resources, and optional scheduling capabilities. Independent reads may overlap; mutations and unknown effects remain sequential. An ordered readiness barrier can precede current-step operations in one model response, while reports and user interactions remain separate boundaries. A failed barrier cancels dependent operations. Each call retains its own policy evaluation and approval. Timing includes source observation, after-action work, per-run history summarization, and reported provider input/cache/output token counts. Git diff defaults to a summary with an explicit patch view; ChangeSets expose plan, notes, metadata, or all sections through one method.
+
 ### Memory is retrieved, not endlessly replayed
 
 Project context organizes architectural and functional knowledge into discoverable topics backed by repository evidence. Task memory uses the existing durable history, compact summaries, and references to prior steps and tool results. The model can load the relevant evidence instead of receiving every historical message and file on each turn.
 
 The kernel enforces registered source-observation and freshness obligations independently of workflow steps. A workflow cannot silently disable them by removing a memory-update step; current source evidence remains the authority when repository state changes or work is reverted.
+
+Context reads scope work to selected repositories and share one source snapshot within an invocation. After-action resource declarations avoid rescanning source for task-state or artifact-only changes; undeclared effects remain conservative. Reconciliation checks only explicitly selected current evidence. File metadata reads can verify a digest or absence without sending binary data or file content to the model; absence observations cannot create architecture facts.
 
 ### Project boundaries and local processes
 

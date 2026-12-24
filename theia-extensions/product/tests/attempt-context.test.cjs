@@ -15,7 +15,7 @@ test('Continue distinguishes historical errors, execution scope and fresh succes
 test('repository context labels immutable base commits separately from current HEAD and has no inferred commit receipt',()=>{
  const task={workflow:{branches:{repo:{branch:'feature/work',base:'main',head:'initial-commit'}}}};
  const view=new RepositoryWorkflowObserver().context(task);
- assert.deepEqual(view.repositories,[{repository:'repo',workBranch:'feature/work',baseBranch:'main',baseCommit:'initial-commit'}]);
+ assert.deepEqual(view.repositories,[{repository:'repo',baseCommit:'initial-commit',targetCommit:undefined,sourceWorkflowRunId:undefined}]);
  assert.match(view.authority,/NOT current HEAD/);assert.match(view.authority,/do not|Never/);assert.equal(view.repositories[0].head,undefined);
 });
 

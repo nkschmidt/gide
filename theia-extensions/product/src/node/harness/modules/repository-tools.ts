@@ -26,7 +26,7 @@ async function repositories(context: ToolContext): Promise<Repository[]> {
     if (!Array.isArray(workspace.governedRepositories)) return [];
     return workspace.governedRepositories.filter(item => item && /^[a-z0-9][a-z0-9-]*$/i.test(item.id) && typeof item.path === 'string');
 }
-async function target(args: Record<string, unknown>, context: ToolContext): Promise<{ root: string; directory: string; id: string; path: string }> {
+async function target(args: Record<string, unknown>, context: ToolContext, allowFile = false): Promise<{ root: string; directory: string; id: string; path: string }> {
     if (context.purpose === 'repository-analysis' && context.repository !== args.repository) throw new SafeToolError('Research may inspect only its own connected repository.');
     if (typeof args.repository !== 'string') throw new SafeToolError('Choose a connected repository by its ID.');
     const entry = (await repositories(context)).find(item => item.id === args.repository);
@@ -37,7 +37,8 @@ async function target(args: Record<string, unknown>, context: ToolContext): Prom
     if (ignored(path)) throw new SafeToolError('This directory is excluded by repository policy.');
     const directory = await realpath(resolve(root, path));
     if (!within(root, directory) || ignored(relative(root, directory))) throw new SafeToolError('This directory is outside the allowed repository or is excluded by policy.');
-    if (!(await stat(directory)).isDirectory()) throw new SafeToolError('The requested path is not a directory.');
+    const kind = await lstat(directory);
+    if (!kind.isDirectory() && !(allowFile && kind.isFile() && kind.nlink === 1)) throw new SafeToolError(allowFile ? 'Use a regular file or directory in this repository.' : 'The requested path is not a directory.');
     if (!Number.isInteger(args.offset) || Number(args.offset) < 0 || Number(args.offset) > 10000) throw new SafeToolError('Offset must be an integer between 0 and 10000.');
     return { root, directory, id: entry.id, path };
 }
@@ -45,7 +46,7 @@ async function inventory(root: string, path: string, context: ToolContext): Prom
     context.signal.throwIfAborted();
     try {
         const result = await exec('git', ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate', '--', path || '.'], { timeout: 10000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...currentEnvironment()?.variables }, signal: context.signal });
-        const entries = result.stdout.split('\0').filter(file => file && !isAbsolute(file) && !file.split('/').includes('..') && !ignored(file) && (!path || file.startsWith(`${path}/`)));
+        const entries = result.stdout.split('\0').filter(file => file && !isAbsolute(file) && !file.split('/').includes('..') && !ignored(file) && (!path || file === path || file.startsWith(`${path}/`)));
         return [...new Set(entries)].sort();
     } catch {
         context.signal.throwIfAborted(); throw new SafeToolError('Cannot list this Git repository within the size/time limit. Verify that Git is available and narrow the directory path for large repositories.');
@@ -82,11 +83,12 @@ abstract class RepositoryExecutor implements ToolExecutor {
     abstract readonly definition: ToolDefinition;
     protected abstract readonly keys: string[];
     protected readonly optionalKeys: string[] = [];
+    protected readonly allowFile = false as boolean;
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
-        validate(args, this.keys, this.optionalKeys); const item = await target(args, context); return { scope: 'registered-repository', root: item.root };
+        validate(args, this.keys, this.optionalKeys); const item = await target(args, context, this.allowFile); return { scope: 'registered-repository', root: item.root };
     }
     protected async files(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext, cache?: Map<string, Promise<string[]>>): Promise<{ root: string; id: string; path: string; files: string[] }> {
-        validate(args, this.keys, this.optionalKeys); const item = await target(args, context);
+        validate(args, this.keys, this.optionalKeys); const item = await target(args, context, this.allowFile);
         if (prepared.scope !== 'registered-repository' || prepared.root !== item.root) throw new SafeToolError('Repository registration changed. Request the operation again.');
         const key = JSON.stringify([item.root, item.path]);
         let pending = cache?.get(key); if (!pending) { pending = inventory(item.root, item.path, context); cache?.set(key, pending); }
@@ -129,7 +131,8 @@ export class SearchRepositoryExecutor extends RepositoryExecutor {
     readonly concurrency = 'parallel-read' as const;
     protected readonly keys = ['repository', 'path', 'offset', 'query', 'mode'];
     protected readonly optionalKeys = ['fileOffset'];
-    readonly definition = { name: 'repository_search', description: 'Search a batch of 1–8 literal queries in connected repositories. Always pass queries as an array, even for one search. Each query has a unique id and its own repository/path/mode/offset. Results preserve query order and IDs. Related queries reuse the file inventory within this call. Mode content returns line numbers and excerpts; paths searches filenames. Uses bundled cross-platform ripgrep, excludes Git metadata, ignored/generated files and unsafe links. No secret redaction. Results are bounded per query and per batch; follow each result nextOffset/nextFileOffset to paginate. Prefer one focused batch over repeated single-query turns.', parameters: { type: 'object', properties: { queries: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 64 }, ...baseProperties, query: { type: 'string', minLength: 1, maxLength: 200 }, mode: { type: 'string', enum: ['paths', 'content'] }, fileOffset: { type: 'integer', minimum: 0, maximum: 1000000 } }, required: ['id', ...this.keys], additionalProperties: false } } }, required: ['queries'], additionalProperties: false } };
+    protected readonly allowFile = true;
+    readonly definition = { name: 'repository_search', description: 'Search a batch of 1–8 literal queries in connected repositories. Always pass queries as an array, even for one search. Each query has a unique id and its own repository/path/mode/offset. Results preserve query order and IDs. Related queries reuse the file inventory within this call. Mode content returns line numbers and excerpts; paths searches filenames. Uses bundled cross-platform ripgrep, excludes Git metadata, ignored/generated files and unsafe links. No secret redaction. Results are bounded per query and per batch; follow each result nextOffset/nextFileOffset to paginate. Prefer one focused batch over repeated single-query turns.', parameters: { type: 'object', properties: { queries: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 64 }, ...baseProperties, path: { type: 'string', description: 'Repository-relative file or directory. Use . for the root.' }, query: { type: 'string', minLength: 1, maxLength: 200 }, mode: { type: 'string', enum: ['paths', 'content'] }, fileOffset: { type: 'integer', minimum: 0, maximum: 1000000 } }, required: ['id', ...this.keys], additionalProperties: false } } }, required: ['queries'], additionalProperties: false } };
     private queries(args: Record<string, unknown>): { id: string; args: Record<string, unknown> }[] {
         validate(args, ['queries']);
         if (!Array.isArray(args.queries) || !args.queries.length || args.queries.length > 8) throw new SafeToolError('Pass 1–8 search queries as an array.');

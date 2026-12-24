@@ -255,3 +255,13 @@ test('linked workflow message retrieval resolves late references with a bounded 
  const tools=new ToolRegistry();registerTaskMemoryTools(tools,observed);const reader=tools.get('task_memory_read_source');const args={resource:'message',id:'@m100',offset:0,limit:1000};const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal};
  const value=JSON.parse(await reader.execute(args,await reader.prepare(args,context),context));assert.equal(value.text,'Original message 99');assert.ok(reads<=2,'Resolving a late message must not reload the journal for every candidate');
 });
+
+test('summary timing inherits its owning run, workflow step and model turn',async t=>{
+ const {TaskTiming}=require('../lib/node/harness/core/performance');const f=await fixture(t);history(f);
+ f.store.putRun({id:'owning-run',taskId:f.task.id,kind:'model',state:'running',steps:4,createdAt:1,updatedAt:1});
+ const timing=new TaskTiming(f.store,f.task.id,'owning-run',{workflowRunId:'workflow',stepId:'verify',modelTurn:'4'});
+ const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>summary(sources)},counter,budget);
+ await manager.prepare(f.task,[],'Instructions',new AbortController().signal,timing);
+ const spans=f.store.events(f.task.id).filter(event=>event.type==='performance.span'&&event.data.stage==='context.summarize');
+ assert.ok(spans.length);assert.ok(spans.every(span=>span.runId==='owning-run'&&span.data.workflowRunId==='workflow'&&span.data.stepId==='verify'&&span.data.modelTurn==='4'));
+});

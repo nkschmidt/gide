@@ -224,7 +224,7 @@ test('registered Git tools create a clean scoped branch and edits compare origin
     assert.equal(execFileSync('git', ['-C', f.repo, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), 'feature/example');
     const edited = await f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 1;\n'), content: 'export const value = 2;\n' });
     assert.equal(edited.digest, hashText('export const value = 2;\n')); assert.equal(await fs.readFile(path.join(f.repo, 'app.ts'), 'utf8'), 'export const value = 2;\n');
-    const diff = await f.execute('git_diff', { repository: 'back', path: 'app.ts' }); assert.deepEqual(diff.files, [{ status: 'M', path: 'app.ts' }]); assert.match(diff.patch, /value = 2/);
+    const diff = await f.execute('git_diff', { repository: 'back', path: 'app.ts', view: 'patch' }); assert.deepEqual(diff.files, [{ status: 'M', path: 'app.ts' }]); assert.match(diff.patch, /value = 2/);
     await assert.rejects(() => f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 1;\n'), content: 'stale' }), /Source content changed/);
     await f.execute('repository_edit', { repository: 'back', path: 'new/note.ts', expectedDigest: null, content: 'export const note = true;\n' });
     assert.match(await fs.readFile(path.join(f.repo, 'new/note.ts'), 'utf8'), /note = true/);
@@ -414,7 +414,7 @@ test('ordinary Git commits support rework while the original task base and repor
  const second=await commitWithGit(f,'Address requested changes');assert.notEqual(second,first);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first);
  assert.deepEqual(f.engine.branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
  assert.ok(f.store.task(f.task.id).workflow.history.length);
- const diff=await f.execute('git_diff',{repository:'back',path:''});assert.equal(diff.baseCommit,base.head);assert.match(diff.patch,/value = 3/);
+ const diff=await f.execute('git_diff',{repository:'back',path:'',view:'patch'});assert.equal(diff.baseCommit,base.head);assert.match(diff.patch,/value = 3/);
  const retry=await f.execute('git',{repository:'back',arguments:['commit','-m','Address requested changes']});assert.notEqual(retry.exitCode,0);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),second);
 });
 

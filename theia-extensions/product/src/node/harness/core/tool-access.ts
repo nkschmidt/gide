@@ -46,3 +46,8 @@ export class DefaultPolicy {
         const decision = this.check(action, access); return { decision: decision === 'approve' ? 'ask' : decision, revision: JSON.stringify(access.categories), minimumRisk: maximumRisk(accessRequirements(access, action.args || {}, action.prepared || {}).map(id => access.categories.find(item => item.id === id)?.defaultMinimumRisk || 'low')), category: access.classify(action.args || {}, action.prepared || {}) };
     }
 }
+
+/** Resource declarations come from the installed executor, never directly from model fields. */
+export function resourceAccess(access: ToolAccess, resources: (args: Record<string, unknown>, prepared: Record<string, unknown>) => readonly import('../../../common/tool-policy').ResourceOperation[]): ToolAccess {
+    return { ...access, analyze: (args, prepared) => ({ ...(access.analyze?.(args, prepared) || { category: access.classify(args, prepared), effects: ['unknown'] as const }), resources: resources(args, prepared) }) };
+}

@@ -1006,3 +1006,8 @@ ul.theia-aboutExtensions {
 
 .scheduled-editing-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .scheduled-editing-status small { color: var(--theia-descriptionForeground); flex: 1 1 220px; }
+
+.chat-composer-area > .chat-acceptance { max-width: var(--governed-content-width); margin: 10px auto 12px; padding: 10px 12px; box-sizing: border-box; border: 1px solid var(--theia-widget-border); border-radius: 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.chat-acceptance > summary { cursor: pointer; }
+.chat-acceptance ul { margin: 10px 0; padding-left: 20px; max-height: 180px; overflow: auto; }
+.chat-acceptance small { color: var(--theia-descriptionForeground); }
