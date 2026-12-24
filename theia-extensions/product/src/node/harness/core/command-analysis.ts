@@ -38,8 +38,6 @@ export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax =
 }
 export function hasOption(parsed: ParsedArguments, ...names: string[]): boolean { return parsed.options.some(option => names.includes(option.name)); }
 export function isReadOnly(operation: OperationAnalysis): boolean { return operation.effects.length > 0 && operation.effects.every(effect => effect === 'read'); }
-/** Unknown flags on a declared read operation need separate policy review, not a feature branch. */
-export function requiresSourceScope(operation: OperationAnalysis): boolean { return operation.effects.some(effect => ['write', 'delete', 'execute', 'publish'].includes(effect)) || (operation.effects.includes('unknown') && !operation.effects.includes('read')); }
 export interface CommandRule extends ArgumentSyntax { command: readonly string[]; category: string; effects: readonly ToolEffect[]; unknownOptions?: 'accept' | 'conservative' | 'policy'; }
 export interface CommandProfile { id: string; rules: readonly CommandRule[]; fallback: OperationAnalysis; }
 export interface CommandAnalysis extends OperationAnalysis { profile: string; command: readonly string[]; parsed: ParsedArguments; }

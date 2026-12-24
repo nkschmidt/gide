@@ -34,8 +34,8 @@ async function fixture(t, steps, respond, observers = []) {
     const database = path.join(root, 'tasks.sqlite'); const store = new SqliteStore(database);
     const definition = { schemaVersion: 5, id: 'custom', name: 'Custom process', description: '', revision: 1, updatedAt: 1, steps };
     const definitions = { get: async (_project, id) => { if (id !== 'custom') throw new Error('Unknown workflow'); return structuredClone(definition); }, list: async () => [{ id: 'custom', name: 'Custom process', description: '', stepCount: steps.length, updatedAt: 1 }] };
-    const tools = new ToolRegistry(); tools.register(new AskUserTool()); const engine = workflowEngine(store, definitions, tools, observers); engine.register(tools); tools.register(new ReadFilesExecutor()); registerGitTools(tools, engine); registerWriteTools(tools, engine);
-    for (const item of steps) { if (item.tools === undefined) item.tools = tools.catalog().filter(entry => !entry.executor.workflowOperations?.length || entry.executor.workflowOperations.every(operation => item.operations?.includes(operation))).map(entry => entry.executor.definition.name); delete item.operations; }
+    const tools = new ToolRegistry(); tools.register(new AskUserTool()); const engine = workflowEngine(store, definitions, tools, observers); engine.register(tools); tools.register(new ReadFilesExecutor()); registerGitTools(tools, engine); tools.register(new (require('../lib/node/harness/modules/git-command').GitCommand)()); registerWriteTools(tools, engine);
+    for (const item of steps) { if (item.tools === undefined) item.tools = tools.catalog().filter(entry => !entry.executor.workflowOperations?.length || entry.executor.workflowOperations.some(operation => item.operations?.includes(operation))).map(entry => entry.executor.definition.name); delete item.operations; }
     const runtime = new TaskRuntime(store, new ModelProviderRegistry([scriptedProvider({ id: 'fake', respond: respond || (async () => ({ text: 'Need clarification.', calls: [] })) })]), tools, new DefaultPolicy(), new OutputSizeLimit(), undefined, engine);
     const task = runtime.create(project); const context = { projectPath: project, taskId: task.id, signal: new AbortController().signal, purpose: 'chat' };
     const execute = async (name, args) => { const tool = tools.get(name); const prepared = await tool.prepare(args, context); return JSON.parse(await tool.execute(args, prepared, context)); };
@@ -270,14 +270,15 @@ test('path escapes, metadata, linked and hard-linked files, unapproved files and
     for (const name of ['../private.md', '/tmp/out.md', 'feature/plan.md']) await assert.rejects(() => (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).read(f.project, name), /filename/);
 });
 
-test('new unrelated changes and external changes to task-owned files stop later writes', async t => {
+test('unrelated changes are preserved and per-file compare-and-swap prevents stale writes', async t => {
     const f = await fixture(t, editSteps()); await approvedPlan(f); await branch(f);
     await f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 1;\n'), content: 'export const value = 2;\n' });
     await fs.writeFile(path.join(f.repo, 'other.ts'), 'Unrelated work');
-    await assert.rejects(() => f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 2;\n'), content: 'export const value = 3;\n' }), /Unrelated working-tree/);
+    await f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 2;\n'), content: 'export const value = 3;\n' });
+    assert.equal(await fs.readFile(path.join(f.repo,'other.ts'),'utf8'),'Unrelated work');
     await fs.unlink(path.join(f.repo, 'other.ts'));
     await fs.writeFile(path.join(f.repo, 'app.ts'), 'Concurrent external change');
-    await assert.rejects(() => f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('Concurrent external change'), content: 'Overwrite' }), /changed outside this task/);
+    await assert.rejects(() => f.execute('repository_edit', { repository: 'back', path: 'app.ts', expectedDigest: hashText('export const value = 3;\n'), content: 'Overwrite' }), /Source content changed/);
     assert.equal(await fs.readFile(path.join(f.repo, 'app.ts'), 'utf8'), 'Concurrent external change');
 });
 
@@ -341,19 +342,19 @@ test('model round trip writes a reviewed plan, prepares its branch and edits onl
     assert.ok(!('content' in f.runtime.snapshot(f.task.id).actions.find(action => action.tool === 'repository_edit').args), 'source-write payloads are not sent back in UI polling');
 });
 
-test('targeted replacement shares approved scope, branch ownership and atomic-write checks',async t=>{
+test('targeted replacement shares approved scope, content revalidation and atomic-write checks',async t=>{
  const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
  const args={repository:'back',path:'app.ts',replacements:[{oldText:'value = 1',newText:'value = 2',expectedMatches:1}]};
  const tool=f.tools.get('repository_replace');const prepared=await tool.prepare(args,f.context);
  assert.ok(!JSON.stringify(prepared).includes('export const'));const result=JSON.parse(await tool.execute(args,prepared,f.context));
- assert.equal(result.changedOccurrences,1);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');assert.equal(f.engine.edits(f.context,'back')['app.ts'],result.digest);
+ assert.equal(result.changedOccurrences,1);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');assert.equal(result.digest,hashText('export const value = 2;\n'));assert.equal('edits' in f.store.task(f.task.id).workflow,false);
  await assert.rejects(()=>f.execute('repository_replace',args),/expected 1 occurrence/);
  const unchanged=await fs.readFile(path.join(f.repo,'app.ts'),'utf8');
  await assert.rejects(()=>f.execute('repository_replace',{...args,replacements:[{oldText:'value = 2',newText:'value = 3',expectedMatches:1},{oldText:'missing',newText:'new',expectedMatches:1}]}),/expected 1 occurrence/);
  assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),unchanged);
  for(const path of ['../private.txt','.git/config','not-approved.ts'])await assert.rejects(()=>f.execute('repository_replace',{...args,path}));
  const second={...args,replacements:[{oldText:'value = 2',newText:'value = 3',expectedMatches:1}]};const reviewed=await tool.prepare(second,f.context);await fs.writeFile(path.join(f.repo,'app.ts'),'export const value = 2;\n// outside change\n');
- await assert.rejects(()=>tool.execute(second,reviewed,f.context),/outside this task/);assert.match(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),/outside change/);
+ await assert.rejects(()=>tool.execute(second,reviewed,f.context),/prepared edit changed/);assert.match(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),/outside change/);
 });
 
 test('chat questions retain the approval, requested changes repeat only affected steps, and stale approvals cannot advance',async t=>{
@@ -391,26 +392,30 @@ test('review safeguards survive reload and reject source changes at approval and
  identity='original';await engine.approve(f.task.id,revision);assert.equal(reopened.task(f.task.id).workflow.index,1);engine.ready({criteria:[]},f.context);identity='changed';await assert.rejects(()=>engine.report(report('All verified.'),f.context),/Reviewed evidence/);assert.equal(reopened.task(f.task.id).closedAt,undefined);reopened.close();
 });
 
- test('repeat branch preparation revalidates task-owned edits instead of creating a new branch',async t=>{
+ test('repeat branch preparation revalidates the actual snapshot instead of creating a new branch',async t=>{
  const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);await f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:'value = 1',newText:'value = 2',expectedMatches:1}]});
  f.engine.revise({stepId:'branches',reason:'Revalidate setup for another pass.'},f.context);f.engine.ready({criteria:[]},f.context);const state=await f.execute('git_status',{repository:'back'});const result=await f.execute('git_branch_create',{repository:'back',baseBranch:'main',branch:'feature/example',expectedHead:state.head,expectedState:state.fingerprint});assert.equal(result.reused,true);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');
 });
 
-test('rework after a local commit appends a new task commit, preserves branch receipts and avoids duplicate commits',async t=>{
+async function commitWithGit(f,message) {
+ const run=arguments_=>f.execute('git',{repository:'back',arguments:arguments_});
+ assert.equal((await run(['add','--','app.ts'])).exitCode,0);
+ assert.equal((await run(['commit','-m',message])).exitCode,0);
+ return (await run(['rev-parse','HEAD'])).output.trim();
+}
+test('ordinary Git commits support rework while the original task base and reports are preserved',async t=>{
  const f=await fixture(t,[...editSteps(),step('commit',['repository-commit']),step('later')]);await approvedPlan(f);await branch(f);
+ const base=structuredClone(f.engine.branch(f.context,'back'));
  const replace=value=>f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:`value = ${value-1}`,newText:`value = ${value}`,expectedMatches:1}]});
  await replace(2);await f.engine.report(report('First implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
- const first=await f.execute('git_commit_changeset',{repository:'back',message:'First task change'});assert.equal(f.engine.branch(f.context,'back').tip,first.commit);
+ const first=await commitWithGit(f,'First task change');
  await f.engine.report(report('Committed first pass.'),f.context);f.engine.revise({stepId:'edit',reason:'User requested a focused follow-up change.'},f.context);f.engine.ready({criteria:[]},f.context);
  await replace(3);await f.engine.report(report('Revised implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
- const second=await f.execute('git_commit_changeset',{repository:'back',message:'Address requested changes'});assert.notEqual(second.commit,first.commit);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first.commit);assert.equal(f.engine.branch(f.context,'back').commits.length,2);
- const retry=await f.execute('git_commit_changeset',{repository:'back',message:'Address requested changes'});assert.equal(retry.commit,second.commit);assert.equal(f.engine.branch(f.context,'back').commits.length,2);
-});
-
-test('commit receipt recovery recognizes the exact existing commit instead of committing twice',async t=>{
- const f=await fixture(t,[...editSteps(),step('commit',['repository-commit'])]);await approvedPlan(f);await branch(f);await f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:'value = 1',newText:'value = 2',expectedMatches:1}]});await f.engine.report(report('Implemented.'),f.context);f.engine.ready({criteria:[]},f.context);
- const result=await f.execute('git_commit_changeset',{repository:'back',message:'Task change'});const task=f.store.task(f.task.id);delete task.workflow.branches.back.tip;delete task.workflow.branches.back.commits;f.store.putTask(task);
- const recovered=await f.execute('git_commit_changeset',{repository:'back',message:'Task change'});assert.equal(recovered.commit,result.commit);assert.equal(f.engine.branch(f.context,'back').tip,result.commit);assert.equal(f.engine.branch(f.context,'back').commits.length,1);
+ const second=await commitWithGit(f,'Address requested changes');assert.notEqual(second,first);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first);
+ assert.deepEqual(f.engine.branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
+ assert.ok(f.store.task(f.task.id).workflow.history.length);
+ const diff=await f.execute('git_diff',{repository:'back',path:''});assert.equal(diff.base,base.head);assert.match(diff.patch,/value = 3/);
+ const retry=await f.execute('git',{repository:'back',arguments:['commit','-m','Address requested changes']});assert.notEqual(retry.exitCode,0);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),second);
 });
 
 test('all mutating implementations require readiness even without a domain-specific workflow operation',async t=>{
@@ -425,5 +430,5 @@ test('byte-range editing uses the existing approved write pipeline and rejects s
  const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
  const {findRanges}=require('../lib/node/harness/modules/file-ranges');const source=await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),found=findRanges(source,'value = 1',0);const edits=found.matches.map(({startByte,endByte})=>({startByte,endByte,expectedText:'value = 1',newText:'value = 2'}));
  const args={repository:'back',path:'app.ts',expectedDigest:hashText(source),edits},tool=f.tools.get('repository_replace_range');const prepared=await tool.prepare(args,f.context);const result=JSON.parse(await tool.execute(args,prepared,f.context));assert.equal(result.changedOccurrences,1);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');await assert.rejects(()=>tool.execute(args,prepared,f.context),/changed since/);
- await assert.rejects(()=>tool.prepare({...args,path:'../outside'},f.context));assert.ok(f.store.task(f.task.id).workflow.edits.back['app.ts']);
+ await assert.rejects(()=>tool.prepare({...args,path:'../outside'},f.context));assert.equal('edits' in f.store.task(f.task.id).workflow,false);
 });

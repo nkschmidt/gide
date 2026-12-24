@@ -38,11 +38,11 @@ test('runtime runs Git reads automatically and pauses a switch until its exact p
  const runtime=new TaskRuntime(store,new ModelProviderRegistry([provider]),tools,policies,new OutputSizeLimit());registerCleanup(t,()=>{runtime.shutdown();store.close();});const task=runtime.create(f.root);runtime.send(task.id,'Switch branch','start');await until(()=>store.task(task.id).state==='awaiting_approval');assert.equal(turn,2);assert.equal(f.git(['branch','--show-current']).trim(),'main');const request=runtime.snapshot(task.id).interactions.find(i=>i.kind==='action_approval');assert.deepEqual(request.review.arguments,['switch','feature']);assert.equal(request.review.category,'local');
  await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');assert.equal(f.git(['branch','--show-current']).trim(),'feature');assert.equal(runtime.snapshot(task.id).actions.length,2);
 });
-test('workflow branch binding cannot be bypassed by allowing a universal Git command',async t=>{
+test('ordinary Git commands do not depend on workflow branch ownership',async t=>{
  const f=await fixture(t);const task={workflow:{branches:{back:{branch:'main',base:'main',head:f.git(['rev-parse','HEAD']).trim()}}}};
- const guard={store:{task:()=>task},branch:()=>task.workflow.branches.back};const tool=new GitCommand(guard);
- await assert.rejects(()=>tool.prepare({repository:'back',arguments:['switch','feature']},{...f.context,taskId:'bound-task'}),/bound to its approved feature branch/);
- await assert.rejects(()=>tool.prepare({repository:'back',arguments:['update-ref','refs/heads/main','HEAD']},{...f.context,taskId:'bound-task'}),/bound to its approved feature branch/);
+ const guard={store:{task:()=>task},branch:()=>task.workflow.branches.back};const tool=new GitCommand();
+ assert.ok(await tool.prepare({repository:'back',arguments:['switch','feature']},{...f.context,taskId:'bound-task'}));
+ assert.ok(await tool.prepare({repository:'back',arguments:['update-ref','refs/heads/main','HEAD']},{...f.context,taskId:'bound-task'}));
 });
 test('native process adapter bounds output and supports timeout and cancellation',async()=>{
  const base={program:process.execPath,cwd:os.tmpdir(),environment:{PATH:process.env.PATH},outputLimit:1024,timeoutMs:2000};
@@ -75,7 +75,7 @@ test('restore --worktree restores an explicit file and retains repository bounda
     assert.equal(await fs.readFile(path.join(f.repo, 'app.txt'), 'utf8'), 'original\n');
 });
 
-test('pre-branch restore is scoped to the approved ChangeSet and rechecks source after review', async t => {
+test('restore is independent of task setup and rechecks source after review', async t => {
     const f = await fixture(t);
     await fs.writeFile(path.join(f.repo, 'app.txt'), 'unwanted change\n');
     await fs.writeFile(path.join(f.repo, 'unrelated.txt'), 'keep this\n');
@@ -84,14 +84,14 @@ test('pre-branch restore is scoped to the approved ChangeSet and rechecks source
         branch: () => undefined,
         preparationScope: async () => [{ repository: 'back', paths: ['app.txt'] }]
     };
-    const tool = new GitCommand(guard);
+    const tool = new GitCommand();
     const context = { ...f.context, taskId: 'preparation' };
     const args = { repository: 'back', arguments: ['restore', '--worktree', '--', 'app.txt'] };
     const prepared = await tool.prepare(args, context);
     await fs.writeFile(path.join(f.repo, 'app.txt'), 'new external change\n');
     await assert.rejects(() => tool.execute(args, prepared, context), /changed after review/);
-    await assert.rejects(() => tool.prepare({ ...args, arguments: ['restore', '--worktree', '--', 'unrelated.txt'] }, context), /approved ChangeSet/);
-    await assert.rejects(() => tool.prepare({ ...args, arguments: ['restore', '--staged', '--', 'app.txt'] }, context), /working-tree/);
+    assert.ok(await tool.prepare({ ...args, arguments: ['restore', '--worktree', '--', 'unrelated.txt'] }, context));
+    assert.ok(await tool.prepare({ ...args, arguments: ['restore', '--staged', '--', 'app.txt'] }, context));
     const result = JSON.parse(await tool.execute(args, await tool.prepare(args, context), context));
     assert.equal(result.state, 'passed');
     assert.equal(await fs.readFile(path.join(f.repo, 'app.txt'), 'utf8'), 'original\n');
@@ -114,7 +114,7 @@ test('read-only Git commands keep their category across the path delimiter and d
     assert.throws(() => gitArguments(['diff', '--', '../outside']), /Arguments/);
     assert.throws(() => gitArguments(['diff', '--', '.git/config']), /Arguments/);
     const workflow = { store: { task: () => ({ workflow: { branches: {} } }) }, branch: () => undefined };
-    const tool = new GitCommand(workflow);
+    const tool = new GitCommand();
     const context = { ...f.context, taskId: 'code-review' };
     await fs.writeFile(path.join(f.repo, 'app.txt'), 'reviewed change\n');
     f.git(['add', 'app.txt']);
@@ -141,7 +141,7 @@ test('real Git output options cannot hide behind log formatting or merge flags',
 
 test('unknown Git flags are policy controlled even in read-only workflows; hard boundaries remain',async t=>{
  const {DefaultPolicy}=require('../lib/node/harness/core/tool-access');const f=await fixture(t);
- const workflow={store:{task:()=>({workflow:{branches:{}}})},branch:()=>undefined};const tool=new GitCommand(workflow);const context={...f.context,taskId:'review'};
+ const workflow={store:{task:()=>({workflow:{branches:{}}})},branch:()=>undefined};const tool=new GitCommand();const context={...f.context,taskId:'review'};
  const args={repository:'back',arguments:['log','--no-walk=unsorted','HEAD']};
  const prepared=await tool.prepare(args,context);assert.deepEqual(prepared.target.operation.unrecognizedFlags,['--no-walk=unsorted']);
  const policy=new DefaultPolicy();assert.equal(policy.check({args,prepared},tool.access),'approve');
@@ -152,7 +152,7 @@ test('unknown Git flags are policy controlled even in read-only workflows; hard 
  const result=JSON.parse(await tool.execute(args,prepared,context));assert.equal(result.exitCode,0);
  await assert.rejects(()=>tool.prepare({repository:'back',arguments:['diff','--output=../escape']},context),/Arguments/);
  await assert.rejects(()=>tool.prepare({repository:'back',arguments:['diff','--ext-diff']},context),/Arguments/);
- await assert.rejects(()=>tool.prepare({repository:'back',arguments:['log','--no-walk','--output=report']},context),/feature branch/);
+ assert.ok(await tool.prepare({repository:'back',arguments:['log','--no-walk','--output=report']},context));
  assert.equal(f.git(['status','--porcelain']).trim(),'');
 });
 
@@ -160,7 +160,7 @@ test('Git reviews contain no host authentication settings and reject a changed a
     const f = await fixture(t);
     let revision = 'first';
     const authentication = { resolve: async () => ({ revision, environment: () => ({}), redact: text => text }) };
-    const tool = new GitCommand(undefined, authentication);
+    const tool = new GitCommand(authentication);
     const args = { repository: 'back', arguments: ['ls-remote', 'origin', 'HEAD'] };
     const prepared = await tool.prepare(args, f.context);
     assert.equal(prepared.target.authenticationRevision, 'first');

@@ -165,6 +165,8 @@ node --test packaging/launcher/*.test.cjs packaging/verify-extension-build.test.
 
 The product suite covers workflow state transitions, approvals, policies, provider adapters, memory freshness, environment handling, MCP, tool execution, and dictation. Release checks also start the **packaged executable**, rather than only checking whether entry files exist.
 
+Git operations use `git.command` with the same execution, policy and approval pipeline as other tools. The workflow model reviews actual diffs against the recorded task base before staging and committing. There is no separate per-file ownership ledger or special commit method.
+
 ## Architecture
 
 ```mermaid

@@ -21,13 +21,13 @@ test('host authentication uses ordered trusted helpers, excludes repository help
  const calls=[];
  const source=new HostGitAuthentication({read:async(directory,scope)=>{calls.push([directory,scope]);return scope==='system'?[{key:'credential.helper',value:helper(good)}]:[{key:'http.https://example.invalid/.extraheader',value:'Authorization: Bearer synthetic-header-secret'}];}});
  const context=await source.resolve(root,signal());
- assert.deepEqual(calls,[[root,'system'],[root,'global']]);
+ assert.deepEqual(calls,[[root,'system'],[root,'global'],[root,'local']]);
  const output=execFileSync('git',['credential','fill'],{cwd:root,env:context.environment(),input:'protocol=https\nhost=example.invalid\n\n',encoding:'utf8'});
  assert.match(output,/password=synthetic-password/);await assert.rejects(()=>fs.access(marker));
  assert.equal(context.redact('Authorization: Bearer synthetic-header-secret'),'[REDACTED]');
  assert.equal(context.redact('synthetic-header-secret'),'[REDACTED]');
  assert.doesNotMatch(JSON.stringify({revision:context.revision}),/synthetic/);
- const local=await source.resolve(root,signal(),'none');assert.equal(local.environment().GIT_CONFIG_COUNT,'1');assert.equal(calls.length,2);
+ const local=await source.resolve(root,signal(),'none');assert.equal(local.environment().GIT_CONFIG_COUNT,'1');assert.equal(calls.length,6);
 });
 
 test('host configuration reads explicit scopes and filters unrelated settings',async t=>{
@@ -52,4 +52,15 @@ test('profile variables cannot override host Git authentication and configuratio
 test('fast-forward-only pull is a known network mutation with normal policy unchanged',()=>{
  const action=analyzeGitCommand(['pull','--ff-only']);assert.equal(action.category,'network');assert.ok(action.effects.includes('write'));assert.ok(!action.unrecognizedFlags?.length);
  const {GitCommand}=require('../lib/node/harness/modules/git-command');const tool=new GitCommand();assert.equal(tool.access.categories.find(x=>x.id==='network').defaultDecision,'ask');
+});
+
+test('safe host author identity works for local Git and repository identity takes priority',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-git-identity-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore'});
+ const source=new HostGitAuthentication({read:async(_dir,scope)=>scope==='global'?[{key:'user.name',value:'Global Author'},{key:'user.email',value:'global@example.invalid'},{key:'credential.helper',value:'!false'}]:scope==='local'?[{key:'user.name',value:'Local Author'},{key:'credential.helper',value:'!false'}]:[]});
+ const context=await source.resolve(root,signal(),'none'),env=context.environment();
+ const identity=execFileSync('git',['var','GIT_AUTHOR_IDENT'],{cwd:root,env,encoding:'utf8'});
+ assert.match(identity,/Local Author <global@example.invalid>/);
+ assert.doesNotMatch(Object.values(env).join('\n'),/!false/);
+ assert.doesNotMatch(JSON.stringify({revision:context.revision}),/Author|example/);
 });

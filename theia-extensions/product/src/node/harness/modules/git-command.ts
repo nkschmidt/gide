@@ -4,12 +4,10 @@ import { readFile, lstat, realpath } from 'fs/promises';
 import { resolve, isAbsolute, dirname } from 'path';
 import { ToolContext, ToolExecutor } from '../core/contracts';
 import { commandFlagAccess, ToolAccess } from '../core/tool-access';
-import { isReadOnly, requiresSourceScope } from '../core/command-analysis';
+import { isReadOnly } from '../core/command-analysis';
 import { analyzeGitCommand } from './command-profiles';
-import { WorkflowEngine } from '../core/workflow-engine';
 import { SafeToolError, within } from './file-tools';
 import { git, gitRoot, gitState, repositoryMutation } from './git-tools';
-import { repositoryFilePath } from './changesets';
 import { sourceIdentity } from './git-snapshot';
 import { runNative, nativeExecutable } from './native-process';
 
@@ -34,17 +32,16 @@ export function gitArguments(value: unknown): string[] {
 }
 export function gitCategory(args: string[]): string { return analyzeGitCommand(args).category; }
 export class GitCommand implements ToolExecutor {
-    constructor(private readonly workflow?: WorkflowEngine,private readonly authentication:GitAuthenticationSource=hostGitAuthentication) { }
-    readonly workflowOperations = ['repository-edit'] as const;
+    constructor(private readonly authentication:GitAuthenticationSource=hostGitAuthentication) { }
     readonly access: ToolAccess = commandFlagAccess({ categories: [
         { id: 'read', label: 'Read repository state', defaultDecision: 'allow' }, { id: 'local', label: 'Change local Git state / other commands', defaultDecision: 'ask' },
         { id: 'network', label: 'Fetch / pull / remote reads', defaultDecision: 'ask' }, { id: 'publish', label: 'Push changes', defaultDecision: 'ask' }, { id: 'destructive', label: 'Potential data loss / forced operations', defaultDecision: 'ask' }
     ], analyze: args => analyzeGitCommand(gitArguments(args.arguments)), classify: args => analyzeGitCommand(gitArguments(args.arguments)).category });
-    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/network/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. Network operations use this computer’s configured Git credential helpers and SSH agent; account access and tool approval are separate. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Existing workflow branch/scope guards still apply; git_branch_create remains the scoped branch-preparation action. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
+    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/network/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. Network operations use this computer’s configured Git credential helpers and SSH agent; account access and tool approval are separate. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Review status and the actual diff against the task base before staging or committing; task decisions belong to the workflow, not this adapter. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
     available(context: ToolContext): boolean { return context.purpose !== 'repository-analysis'; }
     private async inspect(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         if (Object.keys(args).sort().join(',') !== 'arguments,repository') throw new SafeToolError('Pass repository and arguments only.');
-        const argv = gitArguments(args.arguments); const root = await gitRoot(args.repository, context); const operation = analyzeGitCommand(argv); const category = operation.category; const readOnly = isReadOnly(operation); const sourceScope = requiresSourceScope(operation);
+        const argv = gitArguments(args.arguments); const root = await gitRoot(args.repository, context); const operation = analyzeGitCommand(argv); const category = operation.category; const readOnly = isReadOnly(operation);
         let pathsOnly = false;
         for (const arg of argv.slice(1)) {
             if (arg === '--' && !pathsOnly) { pathsOnly = true; continue; }
@@ -67,34 +64,13 @@ export class GitCommand implements ToolExecutor {
             if (!state.clean) throw new SafeToolError('Branch switching requires a clean working tree. Inspect changes and resolve them with the user; nothing was stashed or discarded.');
             for (const entry of ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) { try { await lstat(resolve(root, '.git', entry)); throw new SafeToolError('Finish or explicitly abort the in-progress Git operation before switching.'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
         }
-        const activeWorkflow = context.taskId && this.workflow?.store.task(context.taskId).workflow;
-        const preparedBranch = this.workflow?.branch(context, String(args.repository));
-        const preparingRestore = !!activeWorkflow && !preparedBranch && argv[0] === 'restore';
-        if (preparingRestore && this.workflow) {
-            if (!['--worktree', '-W'].includes(argv[1]) || argv[2] !== '--' || argv.length < 4) {
-                throw new SafeToolError('Before branch creation, restore only explicitly named working-tree files with restore --worktree -- <paths>.');
-            }
-            const paths = argv.slice(3).map(repositoryFilePath);
-            const scopes = await this.workflow.preparationScope(context, String(args.repository));
-            const allowed = new Set(scopes.flatMap(scope => scope.paths));
-            if (paths.some(path => !allowed.has(path))) throw new SafeToolError('Restore only files listed in the approved ChangeSet. Other changes are preserved.');
-        }
-        if (sourceScope && activeWorkflow && !preparedBranch && !preparingRestore && !['switch', 'checkout', 'fetch', 'ls-remote'].includes(argv[0])) throw new SafeToolError('This workflow has not prepared its approved feature branch. Use the scoped branch-preparation tool before source/history mutations.');
-        if (sourceScope && preparedBranch) {
-            if (state.branch !== preparedBranch.branch || !['fetch', 'push', 'ls-remote', 'add', 'rm', 'mv', 'restore', 'apply', 'commit'].includes(argv[0])) throw new SafeToolError('This task is bound to its approved feature branch. Revise the workflow before changing that branch or its history.');
-        }
-        // Once task source work is scoped, unrestricted staging/committing cannot bypass path approval.
-        if (sourceScope && activeWorkflow && this.workflow && !preparingRestore && ['add', 'rm', 'mv', 'restore', 'apply', 'commit'].includes(argv[0])) {
-            const scopes = await this.workflow.authorize(context, 'repository-edit', String(args.repository));
-            const allowed = new Set(scopes.flatMap(scope => scope.paths));
-            if (state.entries.some(entry => !allowed.has(entry.path) || (entry.previousPath && !allowed.has(entry.previousPath)))) throw new SafeToolError('Working-tree changes extend beyond the approved ChangeSet. Resolve scope before this Git operation.');
-        }
         const fingerprint = readOnly ? state.fingerprint : await sourceIdentity(String(args.repository), context);
         const refs = readOnly ? '' : await git(root, ['show-ref'], context);
         const index = await readFile(resolve(root, '.git/index')).catch(() => Buffer.alloc(0));
         const executable = await nativeExecutable('git');
-        const authenticationRevision=operation.effects.includes('network')?(await this.authentication.resolve(root,context.signal)).revision:undefined;
-        return { root, executable, authenticationRevision, arguments: argv, category, operation, branch: state.branch, head: state.head, clean: state.clean, fingerprint, metadata: hash(config + refs + hash(index)) };
+        const authenticationMode = operation.effects.includes('network') ? 'host' : 'none';
+        const authenticationRevision=(await this.authentication.resolve(root,context.signal,authenticationMode)).revision;
+        return { root, executable, authenticationMode, authenticationRevision, arguments: argv, category, operation, branch: state.branch, head: state.head, clean: state.clean, fingerprint, metadata: hash(config + refs + hash(index)) };
     }
     async prepare(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         const target = await this.inspect(args, context);
@@ -105,7 +81,7 @@ export class GitCommand implements ToolExecutor {
             const target = await this.inspect(args, context);
             if (JSON.stringify(target) !== JSON.stringify(prepared.target)) throw new SafeToolError('Repository, source or Git state changed after review. Request this Git action again.');
             const root = String(target.root); const argv = target.arguments as string[];
-            const connection=await this.authentication.resolve(root,context.signal,target.authenticationRevision?'host':'none');
+            const connection=await this.authentication.resolve(root,context.signal,target.authenticationMode as 'host'|'none');
             if(target.authenticationRevision&&connection.revision!==target.authenticationRevision)throw new SafeToolError('Host Git authentication configuration changed after review. Request the operation again.');
             const environment=connection.environment();
             const controls = ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'core.editor=false', '-c', 'sequence.editor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'credential.interactive=false', '-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', '-c', 'rebase.instructionFormat=%s', '-c', 'log.showSignature=false', '-c', 'merge.verifySignatures=false'];

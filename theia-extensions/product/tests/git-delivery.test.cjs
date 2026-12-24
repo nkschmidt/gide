@@ -12,7 +12,7 @@ const { hashText } = require('../lib/node/harness/modules/changesets');
 const { registerGitDelivery } = require('../lib/node/harness/modules/git-delivery');
 const gitTools = require('../lib/node/harness/modules/git-tools');
 
-test('commit includes only recorded task edits and remote publication targets the exact reviewed commit', async t => {
+test('ordinary Git stages explicit additions and deletions; PR publishes only the exact reviewed commit', async t => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'governed-git-delivery-')));
     registerCleanup(t,() => rm(directory, { recursive: true, force: true }));
     const repo = join(directory, 'repo');
@@ -25,7 +25,7 @@ test('commit includes only recorded task edits and remote publication targets th
     git('config', 'user.email', 'fixture@example.invalid');
     git('remote', 'add', 'origin', 'https://bitbucket.org/workspace/repo.git');
     await writeFile(join(repo, 'app.txt'), 'old\n');
-    await writeFile(join(repo, 'removed.txt'), 'old\n');
+    await writeFile(join(repo, 'removed.txt'), Buffer.from([0,1,2,255]));
     git('add', '.');
     git('commit', '-m', 'Initial');
     const branch = { branch: 'feature/test', base: 'main', head: git('rev-parse', 'HEAD') };
@@ -33,38 +33,28 @@ test('commit includes only recorded task edits and remote publication targets th
     await symlink(repo, join(project, 'repositories', 'back'), 'dir');
     await writeFile(join(project, 'project.theia-workspace'), JSON.stringify({ governedRepositories: [{ id: 'back', path: repo }] }));
 
-    const edits = { 'app.txt': hashText('new\n'), 'added.txt': hashText('added\n'), 'removed.txt': null };
     const registry = new ToolRegistry();
-    registerGitDelivery(registry, {
-        authorize: async (_context, _operation, repository) => {
-            assert.equal(repository, 'back');
-            return [{ repository, paths: Object.keys(edits) }];
-        },
-        branch: () => branch,
-        recordCommit: (_context, _repository, parent, head) => { assert.equal(parent, branch.tip || branch.head); branch.tip = head; },
-        edits: () => edits,
-        store: { task: () => ({ workflow: {} }) }
-    });
+    registerGitDelivery(registry, { branch: () => branch });
+    assert.throws(()=>registry.get('git_commit_changeset'));
     const context = { projectPath: project, signal: new AbortController().signal, taskId: 'task' };
-    const commit = registry.get('git_commit_changeset');
-    const args = { repository: 'back', message: 'Apply the approved change' };
+    const command = new (require('../lib/node/harness/modules/git-command').GitCommand)();
+    const run = async argv => { const args={repository:'back',arguments:argv}; return JSON.parse(await command.execute(args,await command.prepare(args,context),context)); };
     await writeFile(join(repo, 'app.txt'), 'new\n');
     await writeFile(join(repo, 'added.txt'), 'added\n');
     await rm(join(repo, 'removed.txt'));
     await writeFile(join(repo, 'unrelated.txt'), 'preserve me');
-    await assert.rejects(() => commit.prepare(args, context), /outside the exact files/);
-    await rm(join(repo, 'unrelated.txt'));
-    const prepared = await commit.prepare(args, context);
-    await writeFile(join(repo, 'app.txt'), 'external edit\n');
-    await assert.rejects(() => commit.execute(args, prepared, context), /outside the exact files/);
-    await writeFile(join(repo, 'app.txt'), 'new\n');
+    const args={repository:'back',arguments:['add','--','app.txt','added.txt','removed.txt']};
+    const reviewedAdd=await command.prepare(args,context);
+    await writeFile(join(repo,'app.txt'),'external edit\n');
+    await assert.rejects(()=>command.execute(args,reviewedAdd,context),/changed after review/);
+    await writeFile(join(repo,'app.txt'),'new\n');
     const {sourceIdentity}=require('../lib/node/harness/modules/git-snapshot');const beforeCommit=await sourceIdentity('back',context,{includeRevision:false});
-    const result = JSON.parse(await commit.execute(args, prepared, context));
+    assert.equal((await run(args.arguments)).exitCode,0);
+    assert.equal((await run(['commit','-m','Apply the approved change'])).exitCode,0);
+    const result={commit:git('rev-parse','HEAD')};
     assert.equal(await sourceIdentity('back',context,{includeRevision:false}),beforeCommit,'committing additions/deletions does not invalidate source-only review evidence');
-    assert.equal(result.commit, git('rev-parse', 'HEAD'));
-    assert.equal(git('status', '--porcelain'), '');
-    assert.deepEqual(git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n'), Object.keys(edits).sort());
-    assert.equal(JSON.parse(await commit.execute(args, await commit.prepare(args, context), context)).commit, result.commit);
+    assert.equal(git('status','--porcelain'),'?? unrelated.txt');
+    assert.deepEqual(git('diff-tree','--no-commit-id','--name-only','-r','HEAD').split('\n'),['added.txt','app.txt','removed.txt']);
 
     const publish = registry.get('git_pull_request');
     assert.equal(publish.requiresApproval, true);

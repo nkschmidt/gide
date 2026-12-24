@@ -1,7 +1,6 @@
 import { hostGitAuthentication } from './git-authentication';
 import { jsonProgress } from '../core/tool-progress';
 import { currentEnvironment } from '../../environments/execution-environment';
-import { fileState } from './repository-file-state';
 import { registerGitDelivery } from './git-delivery';
 import { scopeAccess } from '../core/tool-access';
 import { execFile } from 'child_process';
@@ -69,7 +68,7 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         const patch = await git(root, [...flags, '--unified=3', base, '--', ...paths], context);
         return JSON.stringify({ repository: args.repository, base, files: files.slice(0, 200), patch: patch.slice(0, 60000), limited: patch.length > 60000 || files.length > 200 });
     } });
-    tools.register({ workflowOperations: ['branch-create'], access: scopeAccess({ 'workflow-branch': 'allow' }, undefined, ['write']), definition: { name: 'git_branch_create', description: 'Create and switch HEAD to a new feature branch at the current clean agreed base, or revalidate the recorded task branch on a repeat pass. Revalidation accepts only unchanged task-owned files within the current approved scope and never creates another branch. Requires a ready branch-create workflow step and an approved ChangeSet containing this repository. Never resets, stashes, commits, switches an existing base or overwrites a branch. expectedHead and expectedState come from git_status.', parameters: { type: 'object', properties: { repository: { type: 'string' }, baseBranch: { type: 'string' }, branch: { type: 'string' }, expectedHead: { type: 'string' }, expectedState: { type: 'string' } }, required: ['repository', 'baseBranch', 'branch', 'expectedHead', 'expectedState'], additionalProperties: false } }, available: context => context.purpose !== 'repository-analysis', prepare: async (args, context) => {
+    tools.register({ workflowOperations: ['branch-create'], access: scopeAccess({ 'workflow-branch': 'allow' }, undefined, ['write']), definition: { name: 'git_branch_create', description: 'Create and switch HEAD to a new feature branch at the current clean agreed base, or revalidate the recorded task branch on a repeat pass. Revalidation checks the actual branch and reviewed Git snapshot, preserves existing work and never creates another branch. Requires a ready branch-create workflow step and an approved ChangeSet containing this repository. Never resets, stashes, commits, switches an existing base or overwrites a branch. expectedHead and expectedState come from git_status.', parameters: { type: 'object', properties: { repository: { type: 'string' }, baseBranch: { type: 'string' }, branch: { type: 'string' }, expectedHead: { type: 'string' }, expectedState: { type: 'string' } }, required: ['repository', 'baseBranch', 'branch', 'expectedHead', 'expectedState'], additionalProperties: false } }, available: context => context.purpose !== 'repository-analysis', prepare: async (args, context) => {
         await workflow.authorize(context, 'branch-create', String(args.repository));
         if (typeof args.branch !== 'string' || !/^[a-z0-9][a-z0-9._/-]{0,99}$/i.test(args.branch) || args.branch.includes('..') || args.branch.endsWith('/') || args.branch.includes('//') || args.branch.endsWith('.lock') || args.branch === args.baseBranch) throw new SafeToolError('Choose a new feature branch name.');
         return { scope: 'workflow-branch', root: await gitRoot(args.repository, context), branch: args.branch, head: args.expectedHead, state: args.expectedState };
@@ -78,12 +77,7 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         const state = await gitState(root, context);
         const recorded = workflow.branch(context, String(args.repository));
         if (recorded) {
-            if (args.branch !== recorded.branch || args.baseBranch !== recorded.base || state.branch !== recorded.branch || state.head !== (recorded.tip || recorded.head) || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === recorded.base)) throw new SafeToolError('The recorded task branch changed. Reconcile its actual state with the user; no branch was recreated or reset.');
-            const owned = workflow.edits(context, String(args.repository)); const allowed = new Set(scopes.flatMap(scope => scope.paths));
-            const changed = (await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', recorded.head, '--'], context)).split('\0').filter(Boolean);
-            for (const path of new Set([...changed, ...state.entries.flatMap(entry => entry.previousPath ? [entry.path, entry.previousPath] : [entry.path])])) {
-                if (!allowed.has(path) || !Object.prototype.hasOwnProperty.call(owned, path) || (await fileState(root, path)).digest !== owned[path]) throw new SafeToolError('Existing task changes are outside the new approved scope or changed externally. Nothing was reset or stashed.');
-            }
+            if (args.branch !== recorded.branch || args.baseBranch !== recorded.base || state.branch !== recorded.branch || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === recorded.base)) throw new SafeToolError('The recorded task branch changed. Reconcile its actual state with the user; no branch was recreated or reset.');
             return JSON.stringify({ repository: args.repository, ...recorded, reused: true });
         }
         if (!state.clean || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || state.branch !== args.baseBranch || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === args.baseBranch)) throw new SafeToolError('Repository must be clean, unchanged and on its detected default or explicitly approved base branch. Resolve unexpected state with the user; do not reset or stash.');

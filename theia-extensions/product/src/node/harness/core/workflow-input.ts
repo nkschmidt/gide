@@ -26,7 +26,7 @@ export function workflowInputOverview(store: HarnessStore, task: Task): object {
         outcome: reports[reports.length - 1]?.summary.slice(0, 2000),
         artifacts: artifacts.slice(0, 20),
         delivery,
-        repositoryBranches: Object.fromEntries(Object.entries(workflow?.branches || {}).slice(0, 20).map(([id, { commits, ...branch }]) => [id, { ...branch, commits: commits?.slice(-5) }])),
+        repositoryBranches: Object.fromEntries(Object.entries(workflow?.branches || {}).slice(0, 20)),
         stepReports: reports.map(report => ({ stepId: report.stepId, revision: report.revision, reference: `${workflow!.instanceId}/${report.stepId}@${report.revision}` })),
         moreDetails: 'Use task_memory.read_source to retrieve exact source step reports, messages and results.',
         authority: 'Historical context only; approvals are not inherited. Assess the new workflow independently and inspect current repository state.'

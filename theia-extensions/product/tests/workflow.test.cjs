@@ -157,3 +157,19 @@ test('IDE templates are cloned only by explicit project initialization; reads ne
     assert.deepEqual((await repository.list(root)).map(item => item.id), ['code-review']);
     await assert.rejects(() => fs.access(path.join(root, 'workflows/development.json')));
 });
+
+test('a fresh project gets executable Git methods from IDE templates without the removed commit helper',async t=>{
+ const root=await fixture(t),repository=new WorkflowRepository();
+ const git=require('../lib/node/harness/modules/builtin-families').BuiltinFamilies.find(f=>f.id==='git');
+ const methods=new Set(git.methods.map(method=>method.id));
+ assert.equal(methods.has('commit_changeset'),false);
+ for(const id of ['development','code-review']){
+  const view=await repository.get(root,id);
+  for(const step of view.steps)for(const reference of step.tools.filter(tool=>tool.startsWith('builtin.git#'))){
+   assert.ok(methods.has(reference.split('#')[1]),`${id}/${step.id}: ${reference} must exist in the IDE Git family`);
+  }
+ }
+ const workflow=await repository.get(root,'development'),commit=workflow.steps.find(step=>step.id==='commit');
+ assert.ok(commit.tools.includes('builtin.git#command'));assert.ok(commit.tools.includes('builtin.git#diff'));
+ assert.doesNotMatch(JSON.stringify(workflow),/git\.commit_changeset|task-owned edits/);
+});

@@ -10,7 +10,7 @@ import { ToolContext, ToolDefinition, ToolRegistry } from '../core/contracts';
 import { WorkflowEngine } from '../core/workflow-engine';
 import { SafeToolError, within } from './file-tools';
 import { hashText, repositoryFilePath } from './changesets';
-import { gitRoot, gitState, repositoryMutation } from './git-tools';
+import { gitRoot, repositoryMutation } from './git-tools';
 import { resolveRepositoryTarget } from './repository-tools';
 
 import { replaceText } from './text-replacements';
@@ -33,11 +33,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
     const inspect = async (args: Record<string, unknown>, context: ToolContext) => {
         const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
         if ((args.expectedDigest !== null && (typeof args.expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedDigest))) || (args.content !== null && (typeof args.content !== 'string' || Buffer.byteLength(args.content) > 131072 || args.content.includes('\0')))) throw new SafeToolError('Pass UTF-8 content (or null to delete) and the exact current SHA-256 digest (or null to create).');
-        const root = await gitRoot(args.repository, context); const branch = workflow.branch(context, String(args.repository)); const state = await gitState(root, context);
-        if (!branch || branch.branch !== state.branch || (branch.tip || branch.head) !== state.head) throw new SafeToolError('Prepare a feature branch for this task before editing; its branch and base commit must still match.');
-        const owned = workflow.edits(context, String(args.repository));
-        if (state.entries.some(entry => !Object.prototype.hasOwnProperty.call(owned, entry.path) || (entry.previousPath && !Object.prototype.hasOwnProperty.call(owned, entry.previousPath)))) throw new SafeToolError('Unrelated working-tree changes appeared after branch preparation. Stop and resolve their ownership with the user; do not overwrite, reset or stash.');
-        for (const [path, digest] of Object.entries(owned)) if ((await fileState(root, path)).digest !== digest) throw new SafeToolError('A task-owned file changed outside this task. Resolve the concurrent changes with the user before writing.');
+        const root = await gitRoot(args.repository, context);
         const file = await fileState(root, path);
         if (args.content === null) await assertRemovableProjectPath(resolve(root, path));
         if (file.digest !== args.expectedDigest || (args.content === null && file.digest === null)) throw new SafeToolError('Source content changed or the delete target is missing. Read it again and rebase the proposed edit.');
@@ -57,15 +53,13 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
                 await writeFile(temporary, String(args.content), { flag: 'wx', mode: file.mode });
                 const final = await fileState(item.root, item.path);
                 if (final.digest !== args.expectedDigest || final.parentIdentity !== file.parentIdentity || await gitRoot(args.repository, context) !== item.root) throw new SafeToolError('Repository or source changed immediately before saving.');
-                const branch = workflow.branch(context, String(args.repository)); const state = await gitState(item.root, context);
-                if (branch?.branch !== state.branch || (branch.tip || branch.head) !== state.head) throw new SafeToolError('The prepared feature branch changed before saving.');
                 context.signal.throwIfAborted(); await rename(temporary, destination);
             } finally { await unlink(temporary).catch(() => undefined); }
         }
-        const digest = args.content === null ? null : hashText(String(args.content)); workflow.recordEdit(context, String(args.repository), item.path, digest);
+        const digest = args.content === null ? null : hashText(String(args.content));
         return JSON.stringify({ repository: args.repository, path: item.path, deleted: args.content === null, digest });
     });
-    add(definition('repository_edit', 'Atomically create, replace or delete ONE UTF-8 file in a registered repository. Requires the exact file in the user-approved ChangeSet, a ready repository-edit step and this task feature branch. expectedDigest is SHA-256 of the current file, null only for creation. content null deletes. No external, linked, hard-linked, binary or .git paths. No shell execution.', { repository: { type: 'string' }, path: { type: 'string' }, expectedDigest: { type: ['string', 'null'] }, content: { type: ['string', 'null'] } }), prepareEdit, executeEdit, 'repository-edit');
+    add(definition('repository_edit', 'Atomically create, replace or delete ONE UTF-8 file in a registered repository. Requires the exact file in the user-approved ChangeSet, a ready repository-edit step. expectedDigest is SHA-256 of the current file, null only for creation. content null deletes. No external, linked, hard-linked, binary or .git paths. No shell execution.', { repository: { type: 'string' }, path: { type: 'string' }, expectedDigest: { type: ['string', 'null'] }, content: { type: ['string', 'null'] } }), prepareEdit, executeEdit, 'repository-edit');
     const expand = async (args: Record<string, unknown>, context: ToolContext) => {
         if (Object.keys(args).sort().join(',') !== 'path,replacements,repository') throw new SafeToolError('Pass repository, path and replacements only.');
         const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
@@ -74,7 +68,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
         const replacement = replaceText(source.content, args.replacements);
         return { args: { repository: args.repository, path, expectedDigest: source.digest, content: replacement.content }, changedOccurrences: replacement.changedOccurrences };
     };
-    add(definition('repository_replace', 'Apply precise literal text substitutions inside ONE existing UTF-8 file, without sending its whole content through model context. Cross-platform sed-style replacement: oldText/newText are literal, with no regex, shell, scripts or escape expansion. Send 1–20 sequential replacements, each with the exact expectedMatches (normally 1). A missing/ambiguous match, concurrent source change or any later replacement failure writes nothing. Preserves untouched bytes, line endings and UTF-8 BOM. Reuses files.edit authorization: approved ChangeSet path, ready repository-edit step, prepared task branch, owned changes and atomic save. Up to 128 KiB per source/result file. Prefer this for focused changes; files.edit is for creating/deleting files or replacing their entire content.', {
+    add(definition('repository_replace', 'Apply precise literal text substitutions inside ONE existing UTF-8 file, without sending its whole content through model context. Cross-platform sed-style replacement: oldText/newText are literal, with no regex, shell, scripts or escape expansion. Send 1–20 sequential replacements, each with the exact expectedMatches (normally 1). A missing/ambiguous match, concurrent source change or any later replacement failure writes nothing. Preserves untouched bytes, line endings and UTF-8 BOM. Reuses files.edit authorization: approved ChangeSet path, ready repository-edit step, per-file content checks and atomic save. Up to 128 KiB per source/result file. Prefer this for focused changes; files.edit is for creating/deleting files or replacing their entire content.', {
         repository: { type: 'string' }, path: { type: 'string' }, replacements: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' }, expectedMatches: { type: 'integer', minimum: 1, maximum: 1000 } }, required: ['oldText', 'newText', 'expectedMatches'], additionalProperties: false } }
     }), async (args, context) => prepareEdit((await expand(args, context)).args, context), async (args, prepared, context) => {
         const replacement = await expand(args, context);
@@ -89,7 +83,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
         const result = replaceRanges(file.content, args.edits);
         return { args: { repository: args.repository, path, expectedDigest: file.digest, content: result.content }, changedOccurrences: result.changedOccurrences };
     };
-    add(definition('repository_replace_range', 'Replace byte ranges returned by files.find without sending or rewriting the full file through model context. expectedDigest must match the complete current file. edits use sorted, disjoint startByte/endByte offsets in the ORIGINAL UTF-8 file, exact expectedText and newText; endByte is exclusive. No character splitting or stale offsets. Reuses all files.edit permissions, approved ChangeSet scope, task branch, ownership, path checks and atomic save. Entire batch succeeds or writes nothing.', {
+    add(definition('repository_replace_range', 'Replace byte ranges returned by files.find without sending or rewriting the full file through model context. expectedDigest must match the complete current file. edits use sorted, disjoint startByte/endByte offsets in the ORIGINAL UTF-8 file, exact expectedText and newText; endByte is exclusive. No character splitting or stale offsets. Reuses all files.edit permissions, approved ChangeSet scope, per-file content checks, path checks and atomic save. Entire batch succeeds or writes nothing.', {
         repository: { type: 'string' }, path: { type: 'string' }, expectedDigest: { type: 'string' }, edits: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { startByte: { type: 'integer', minimum: 0 }, endByte: { type: 'integer', minimum: 0 }, expectedText: { type: 'string' }, newText: { type: 'string' } }, required: ['startByte', 'endByte', 'expectedText', 'newText'], additionalProperties: false } }
     }), async (args, context) => prepareEdit((await expandRange(args, context)).args, context), async (args, prepared, context) => {
         const edit = await expandRange(args, context); return JSON.stringify({ ...JSON.parse(await executeEdit(edit.args, prepared, context)), changedOccurrences: edit.changedOccurrences });

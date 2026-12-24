@@ -1,26 +1,14 @@
-## GIDE 0.4.5 — compact task-memory references
+## GIDE 0.4.6 — thin Git tools and source-based workflow review
 
-- **Correct summary accounting:** the summary token budget measures the compact JSON actually sent to the model. Long internal source identifiers no longer cause an otherwise compact summary to exceed its budget.
-- **Shared history references:** model context and task-memory tools use the same execution-local message/result addresses. Full canonical references and original history remain in storage; appending messages and reopening the IDE preserve compact addresses.
-- **Exact history retrieval:** compact references retrieve the original messages and full tool results with existing task/project checks. Hidden records, unknown references and the wrong reference kind remain inaccessible. Summary generation never grants permissions or replays completed tools.
-- **Configured budgets and recovery:** summarizers receive their actual budget and numeric validation feedback. Genuine oversized content gets a bounded correction attempt while preserving the previous checkpoint. History lookups use one journal snapshot instead of repeatedly loading it during a scan.
-- **Verified against the reported task:** its saved summary projects to 2,150 tokens instead of 4,809, with all 119 source references resolving to the same originals. Regression coverage includes persistence, cancellation, concurrent checkpoints, retrieval boundaries and configured budgets.
+- **Ordinary Git commits:** the separate `git.commit_changeset` method and `workflow.edits` file-ownership ledger are removed. Models review actual status and diff against the task base, stage explicit paths and commit through `git.command` under its normal policies and approvals.
+- **Consistent source editing:** file edits keep approved scope, per-file content checks, registered repository boundaries and atomic writes. Unrelated changes and files modified through another approved tool no longer trigger blanket ownership errors.
+- **Rework and publication:** branch preparation preserves the original task base and revalidates the actual Git snapshot. PR publication reviews and publishes the exact actual commit, without requiring an internal commit receipt or a file ledger. Required publication approval remains in place.
+- **IDE defaults:** newly created projects receive the updated Development workflow. Built-in tool definitions remain IDE-owned; project policies inherit and override access rules. Existing customized workflow copies are not silently replaced.
+- **Git identity:** local Git commands use safe host author settings with repository identity taking priority. Credentials remain restricted to network operations and do not enter task reviews.
 
-### Upgrading from 0.4.0–0.4.4
+### Updating
 
-**No database reset or migration is required.** Install 0.4.5 over your current 0.4.x version and keep application data, chats, project context and schedules. Close the previous IDE instance before replacing the application. For a task stopped on `summary (token_budget)`, reopen it and press Continue to retry with compact memory references. Reconnecting a provider or deleting history is unnecessary. Tasks never restart automatically after updating.
-
-### Upgrading from 0.3.0
-
-**Upgrades from 0.3.0 cross the database-format change introduced in 0.4.0. Older task history is not automatically migrated.** A database in an unsupported format is rejected rather than silently converted or discarded.
-
-Before opening 0.4.x:
-
-1. Close every desktop and headless IDE instance.
-2. Back up `~/.governed-ide/runtime/tasks.sqlite`, including `tasks.sqlite-wal` and `tasks.sqlite-shm` if present. On Windows the default directory is `%USERPROFILE%\.governed-ide\runtime`. If `GOVERNED_IDE_DATA_DIR` is set, use its `runtime` directory instead.
-3. Move those task-database files into your backup directory, outside the active runtime directory. The IDE creates a fresh task database on its next launch.
-
-Keep the backup to access earlier history with the matching older application. The new task list starts empty. Do not remove repository directories, project files, tool definitions or the other runtime databases; this reset concerns the task database only. Back up the full application data directory before changing stored data if uncertain which files belong to it.
+Close the previous IDE instance before replacing the application. This release adds no data migration or compatibility implementation for removed methods. Keep task history, repositories and project context. Existing customized workflows that select `builtin.git#commit_changeset` must instead select `builtin.git#command` and `builtin.git#diff`, with instructions to review real diff/status before staging and committing. New projects already receive these defaults. Tasks do not resume automatically after updating.
 
 ### Downloads
 

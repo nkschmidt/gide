@@ -84,7 +84,7 @@ export class TaskServiceImpl implements TaskService {
             tools.registerModule({ id: 'builtin.workflow', version: '1.0.0', register: registry => { workflows.register(registry); registerWorkflowTools(registry, this.workflows, this.store); } });
             tools.registerModule({ id: 'builtin.shell', version: '1.0.0', register: registerShellTools });
             tools.registerModule({ id: 'builtin.docker', version: '1.0.0', register: registerDockerTools });
-            tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand(workflows)); } });
+            tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand()); } });
             tools.registerModule({ id: 'builtin.changes', version: '1.0.0', register: registry => registerWriteTools(registry, workflows) });
             tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal) => this.contextIndex(project, signal), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
             registerSchedulePlanning(tools.intents);

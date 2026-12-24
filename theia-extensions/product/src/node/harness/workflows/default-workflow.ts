@@ -3,7 +3,7 @@ import { WorkflowDefinition } from '../../../common/workflow-service';
 
 export const DevelopmentWorkflow: WorkflowDefinition = {
     "id": "development",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "name": "Development",
     "description": "Agree on the task, research existing architecture, approve a ChangeSet, prepare clean feature branches, implement and verify focused changes.",
     nextWorkflows: ["code-review"],
@@ -68,13 +68,13 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "id": "prepare-git",
             "tools": initialStepTools("development", "prepare-git"),
             "title": "Prepare feature branches",
-            "instructions": "After ChangeSet approval, recheck Git state in every repository that will be changed. On a repeat pass, revalidate the recorded task branch with git.prepare_branch instead of creating another branch. Only unchanged task-owned edits covered by the current approved scope may remain; resolve other changes with the user. For initial branch creation, Require a clean working tree, including staged/unstaged changes, untracked files and no merge/rebase conflicts. Verify the agreed base branch: use the repository default (main or master) or an explicitly agreed alternative; do not assume the branch is named master. If the tree is dirty, the current branch is unexpected or base freshness cannot be established, stop, explain the state and ask the user to resolve or approve a specific course of action. Never automatically reset, clean, stash, commit or overwrite existing work. Once each repository is clean and on the agreed current base, create and check out a new task-specific feature branch, without reusing or overwriting an existing branch. Record the actual base commit and feature branch for every affected repository in the ChangeSet. If setup only partly succeeds, report the partial state and stop before implementation.",
+            "instructions": "After ChangeSet approval, recheck Git state in every repository that will be changed. On a repeat pass, revalidate the recorded task branch with git.prepare_branch instead of creating another branch. Inspect the actual diff against the recorded base and compare it with the agreed task; preserve unrelated changes and resolve uncertainty with the user. For initial branch creation, Require a clean working tree, including staged/unstaged changes, untracked files and no merge/rebase conflicts. Verify the agreed base branch: use the repository default (main or master) or an explicitly agreed alternative; do not assume the branch is named master. If the tree is dirty, the current branch is unexpected or base freshness cannot be established, stop, explain the state and ask the user to resolve or approve a specific course of action. Never automatically reset, clean, stash, commit or overwrite existing work. Once each repository is clean and on the agreed current base, create and check out a new task-specific feature branch, without reusing or overwriting an existing branch. Record the actual base commit and feature branch for every affected repository in the ChangeSet. If setup only partly succeeds, report the partial state and stop before implementation.",
             "definitionOfReady": [
                 "The user has approved the current saved ChangeSet revision.",
                 "The repositories to modify and planned branch names are identified."
             ],
             "definitionOfDone": [
-                "Each repository has no unresolved Git operation and is either clean for initial creation or has only verified task-owned edits for revalidation.",
+                "Each repository has no unresolved Git operation and is either clean for initial creation or has changes reviewed against the agreed task for revalidation.",
                 "The agreed main/master or alternative base branch and base commit are verified.",
                 "A new feature branch is prepared, or the recorded task branch is revalidated without resetting or discarding work.",
                 "Actual repository, base commit and feature branch details are recorded in the ChangeSet; there are no setup blockers."
@@ -141,7 +141,7 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "id": "commit",
             "tools": initialStepTools("development", "commit"),
             "title": "Commit changes",
-            "instructions": "After implementation and verification, use git.commit_changeset once per changed repository to create a local commit from the approved ChangeSet. Use a concise message describing the change. Check the actual commit hash. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
+            "instructions": "After implementation and verification, inspect Git status and the actual diff against the recorded task base in every changed repository. Compare the changes with the agreed task, approved ChangeSet and verification results; resolve unexpected changes with the user and preserve unrelated work. Use git.command to stage only the intended paths, inspect the staged diff, and create a local commit with a concise message describing the change. Verify the actual commit hash, committed diff and remaining working-tree state. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
             "definitionOfReady": [
                 "Implementation and verification results are recorded."
             ],

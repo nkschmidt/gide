@@ -94,7 +94,8 @@ const developmentTools: Record<string, string[]> = {
     ],
     "commit": [
         "builtin.git#status",
-        "builtin.git#commit_changeset",
+        "builtin.git#command",
+        "builtin.git#diff",
         "builtin.changesets#read",
         "builtin.changesets#notes"
     ],
