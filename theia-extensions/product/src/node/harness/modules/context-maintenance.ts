@@ -1,3 +1,5 @@
+import { RepositoryAccess, RepositoryLifecycleParticipant, RepositoryRemoval } from '../../repositories/lifecycle';
+import { repositoryContextActions } from './repository-context-actions';
 import { observedActionEvidence } from './observed-sources';
 import { Action, Task, toolOperation } from '../../../common/task-service';
 import { HarnessStore, ToolContext, ToolRegistry } from '../core/contracts';
@@ -7,16 +9,22 @@ import { TaskContextMemory } from './task-context-memory';
 import { SafeToolError } from './file-tools';
 import { scopeAccess } from '../core/tool-access';
 interface State { version: 1; observed: Record<string, ContextSourceVersion>; checked: Record<string, string>; receipts: Record<string, { fingerprint: string; decision: string; reason: string; references: string[]; at: number; scope?: string }>; }
-export class ContextMaintenance implements TaskLifecycleParticipant {
+export class ContextMaintenance implements TaskLifecycleParticipant, RepositoryLifecycleParticipant {
+    async cleanup(event: RepositoryRemoval) {
+        for (const task of this.store.tasks(event.projectPath)) { const state = this.state(task); if (!state) continue; delete state.observed[event.repository]; delete state.checked[event.repository]; delete state.receipts[event.repository]; this.save(task, state); }
+    }
     readonly id = 'project-context';
     applies(task: Task): boolean { return task.kind !== 'repository-analysis'; }
-    constructor(private readonly store: HarnessStore, readonly sources: ContextSourceObserver, readonly overlays: TaskContextMemory) {}
+    constructor(private readonly store: HarnessStore, readonly sources: ContextSourceObserver, readonly overlays: TaskContextMemory, private readonly access?: RepositoryAccess) {}
     progress(task: Task) { const state = this.state(task); return state ? { observed: state.observed, checked: state.checked } : undefined; }
     private state(task: Task) { return task.maintenance?.[this.id] as State | undefined; }
     private save(task: Task, state: State) { const current = this.store.task(task.id); current.maintenance = { ...current.maintenance, [this.id]: state }; this.store.putTask(current); task.maintenance = current.maintenance; }
     async observe(task: Task, context: ToolContext, repositories?: readonly string[]) {
         if (task.kind === 'repository-analysis') return;
-        const observed = await this.sources.capture(task, context, repositories); context.signal.throwIfAborted(); let state = this.state(task);
+        const version = this.access?.version(context.projectPath);
+        const observed = await this.sources.capture(task, context, repositories); context.signal.throwIfAborted();
+        if (version !== this.access?.version(context.projectPath)) return;
+        let state = this.state(this.store.task(task.id));
         if (!state) state = { version: 1, observed, checked: Object.fromEntries(Object.entries(observed).map(([id, value]) => [id, value.fingerprint])), receipts: {} };
         else state = { ...state, observed: repositories ? { ...state.observed, ...observed } : observed };
         this.save(task, state);
@@ -41,7 +49,7 @@ export class ContextMaintenance implements TaskLifecycleParticipant {
     instructions(task: Task) {
         const pending = this.pending(task);
         if (!pending.length) return 'KERNEL CONTEXT MAINTENANCE: no pending source changes.';
-        const evidence = this.store.runs(task.id).flatMap(run => this.store.actions(run.id)).filter(action => action.state === 'succeeded').slice(-30).flatMap(action => pending.flatMap(repository => {
+        const evidence = pending.flatMap(repository => repositoryContextActions(this.store, task.id, repository).filter(action => action.state === 'succeeded').slice(-30).flatMap(action => {
             const files = observedActionEvidence(action, repository);
             return files.length || action.args.repository === repository && ['context_get', 'context_update'].includes(toolOperation(action)) ? [{ id: action.id, repository, files }] : [];
         }));
@@ -52,7 +60,7 @@ export class ContextMaintenance implements TaskLifecycleParticipant {
         if (!context.taskId || typeof args.repository !== 'string' || !['updated', 'unchanged'].includes(String(args.decision)) || typeof args.reason !== 'string' || args.reason.trim().length < 20 || args.reason.length > 1200 || !Array.isArray(args.references) || !args.references.length || args.references.length > 20) throw new SafeToolError('Provide a repository, updated/unchanged decision, a concrete reason and successful evidence action IDs.');
         const task = this.store.task(context.taskId); await this.observe(task, context, [args.repository]); const state = this.state(task)!;
         if (!state.observed[args.repository]) throw new SafeToolError('Repository is not connected.');
-        const actions = this.store.runs(task.id).flatMap(run => this.store.actions(run.id));
+        const actions = repositoryContextActions(this.store, task.id, args.repository);
         const referenced = args.references.map(id => actions.find(action => action.id === id && action.state === 'succeeded'));
         if (referenced.some(action => !action || !(['context_get', 'context_update'].includes(toolOperation(action)) && action.args.repository === args.repository) && !observedActionEvidence(action, String(args.repository)).length)) throw new SafeToolError('References must be successful current-task context/source actions in this repository.');
         let result: object = { scope: 'task', promoted: false };

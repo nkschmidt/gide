@@ -1,8 +1,10 @@
+import { RepositoryAccess, RepositoryLifecycleParticipant, RepositoryRemoval } from '../../repositories/lifecycle';
+import { projectMutations } from '../storage/mutation-queue';
 import { repositoryIdentity } from './repository-identity';
 import { contextCoverage } from './research-draft';
 import { currentEnvironment } from '../../environments/execution-environment';
 import { constants } from 'fs';
-import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from 'fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';
 import { randomUUID, createHash } from 'crypto';
 import { execFile } from 'child_process';
@@ -17,14 +19,37 @@ import { projectIdentity } from '../storage/project-layout';
 const exec = promisify(execFile);
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 interface Manifest { version: 1; repositories: Record<string, string>; }
-interface Generation { coverage?: ContextCoverage; version: 1; repository: string; root: string; generation: string; summary: string; updatedAt: number; revision: string; dirty: boolean; statusDigest: string; topics: ContextTopic[]; sources: ContextSource[]; }
+interface Generation { connectionId?: string; coverage?: ContextCoverage; version: 1; repository: string; root: string; generation: string; summary: string; updatedAt: number; revision: string; dirty: boolean; statusDigest: string; topics: ContextTopic[]; sources: ContextSource[]; }
 export interface ObservedSource extends ContextSource { content: string; }
 export interface MemoryRetirement { topic: string; kind: 'fact' | 'example' | 'unknown'; key: string; }
 export interface MemoryUpdate { expectedGeneration: string | null; retire: MemoryRetirement[]; }
 export interface PublishContext { repository: string; summary: string; topics: ContextTopic[]; }
 
-export class ProjectMemory implements ProjectContextSource {
-    private readonly writers = new Map<string, Promise<unknown>>();
+export class ProjectMemory implements ProjectContextSource, RepositoryLifecycleParticipant {
+    readonly id = 'architecture-memory';
+    constructor(private readonly access?: RepositoryAccess) {}
+    private async exclusive<T>(project: string, operation: () => Promise<T>): Promise<T> { return projectMutations.run(`project-memory:${await realpath(project)}`, operation); }
+    async cleanup(event: RepositoryRemoval): Promise<void> {
+        if (!/^[a-z0-9][a-z0-9-]*$/i.test(event.repository)) throw new SafeToolError('Invalid repository ID.');
+        await this.exclusive(event.projectPath, async () => {
+            const manifest = await this.manifest(event.projectPath); let folder: string | undefined;
+            try { folder = await this.folder(event.projectPath, ['context', 'memory', 'repositories', event.repository]); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+            const snapshots = folder ? await readdir(folder) : [];
+            for (const file of snapshots) {
+                const info = await lstat(resolve(folder!, file));
+                if (!/^[a-f0-9-]{36}\.(json|md)$/.test(file) || !info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new SafeToolError('Context storage contains unexpected files. Source data was not removed.');
+            }
+            if (Object.prototype.hasOwnProperty.call(manifest.repositories, event.repository)) {
+                delete manifest.repositories[event.repository]; const base = await this.folder(event.projectPath, ['context', 'memory']);
+                await this.atomic(base, 'index.json', JSON.stringify(manifest, undefined, 2), new AbortController().signal);
+            }
+            if (folder) {
+                for (const file of snapshots) { await this.folder(event.projectPath, ['context', 'memory', 'repositories', event.repository]); await unlink(resolve(folder, file)); }
+                await rmdir(folder);
+            }
+        });
+    }
     private readonly files = new ReadFilesExecutor();
     private async folder(project: string, parts: string[], create = false): Promise<string> {
         let path = await realpath(project);
@@ -65,7 +90,7 @@ export class ProjectMemory implements ProjectContextSource {
         } const value = JSON.parse(text) as Generation;
         if (value.version !== 1 || value.repository !== repository || value.generation !== id || !Array.isArray(value.topics) || !Array.isArray(value.sources) || value.sources.length > ContextLimits.sources) throw new SafeToolError('The saved repository context is invalid.');
         const target = await resolveRepositoryTarget({ repository, path: '.', offset: 0 }, { projectPath: project, signal });
-        return value.root === target.root ? value : undefined;
+        return value.root === target.root && value.connectionId === target.connectionId ? value : undefined;
     }
     private async git(root: string, signal: AbortSignal): Promise<{ revision: string; dirty: boolean; statusDigest: string }> {
         signal.throwIfAborted(); let revision = 'uncommitted';
@@ -219,8 +244,7 @@ export class ProjectMemory implements ProjectContextSource {
     }
     async publish(project: string, value: unknown, observed: Map<string, ObservedSource>, signal: AbortSignal, update?: MemoryUpdate, analysis?: { revision?: string; areas?: ContextArea[]; replace?: boolean }): Promise<{ repository: string; generation: string; topics: string[]; changed?: boolean }> {
         const candidate = this.validate(value, observed);
-        const previous = this.writers.get(project) || Promise.resolve();
-        const operation = previous.catch(() => undefined).then(async () => {
+        const publish = () => this.exclusive(project, async () => {
             signal.throwIfAborted();
             const { revision: repositoryRevision } = await repositoryIdentity(candidate.repository, { projectPath: project, signal });
             if (analysis && analysis.revision !== repositoryRevision) throw new SafeToolError('This repository checkout changed. Start a new analysis for this repository.');
@@ -239,7 +263,7 @@ export class ProjectMemory implements ProjectContextSource {
             const coverage = areas ? contextCoverage(areas, publication.topics) : undefined;
             if (previous && previous.summary === publication.summary && JSON.stringify(previous.topics) === JSON.stringify(publication.topics) && JSON.stringify(previous.sources) === JSON.stringify(sources) && previous.revision === git.revision && previous.statusDigest === git.statusDigest && JSON.stringify(previous.coverage) === JSON.stringify(coverage)) return { repository: previous.repository, generation: previous.generation, topics: previous.topics.map(topic => topic.id), changed: false };
             const generation = randomUUID();
-            const saved: Generation = { ...(coverage ? { coverage } : {}), version: 1, repository: publication.repository, root: target.root, generation, updatedAt: Date.now(), ...git, summary: publication.summary, topics: publication.topics, sources };
+            const saved: Generation = { ...(target.connectionId ? { connectionId: target.connectionId } : {}), ...(coverage ? { coverage } : {}), version: 1, repository: publication.repository, root: target.root, generation, updatedAt: Date.now(), ...git, summary: publication.summary, topics: publication.topics, sources };
             if (Buffer.byteLength(JSON.stringify(saved, undefined, 2)) > ContextLimits.generationBytes) throw new SafeToolError('Repository context exceeds its storage limit. Keep each card focused.');
             const folder = await this.folder(project, ['context', 'memory', 'repositories', publication.repository], true);
             const jsonPath = resolve(folder, `${generation}.json`);
@@ -254,6 +278,6 @@ export class ProjectMemory implements ProjectContextSource {
             for (const file of await readdir(folder)) if (/^[a-f0-9-]{36}\.(json|md)$/.test(file) && !file.startsWith(generation + '.')) await unlink(resolve(folder, file)).catch(() => undefined);
             return { repository: publication.repository, generation, topics: publication.topics.map(topic => topic.id), changed: true };
         });
-        this.writers.set(project, operation); try { return await operation; } finally { if (this.writers.get(project) === operation) this.writers.delete(project); }
+        return this.access ? this.access.withLease(project, candidate.repository, signal, publish) : publish();
     }
 }

@@ -44,3 +44,13 @@ The model chooses actions, arguments, assessments and rework requests from the c
 Acceptance assessments and evidence freshness are separate. Rework marks only evidence depending on invalidated steps stale; the model’s statuses and explanations remain unchanged until the model reassesses them. Automatic execution completion is independent of task-goal completeness: deferred or unverified goals remain recorded when an execution closes, allowing the next scheduled occurrence. Pending interactions, tool approvals, required workflow reviews and lifecycle obligations still prevent premature completion.
 
 Each tool action has a typed execution outcome independent of transport success and progress metrics. Barrier failure and standalone-run failure use that outcome. Scheduling and loop detection derive their own observations without becoming the authority for execution dependencies. Resource lock providers allow shared reads and exclusive mutations under stable canonical keys; repository adapters retain their state rechecks and policy boundaries.
+
+## Repository disconnection
+
+Repository removal uses a registered lifecycle, independently of workflow steps. Modules implement RepositoryLifecycleParticipant: quiesce stops producers and awaits their completion; cleanup removes only module-owned live data. The registry and source link are disconnected only after cleanup succeeds. Failures are reported and can be retried without deleting source checkouts or task history.
+
+A repository write lease prevents new memory publication during removal and waits for in-flight publications before cleanup. Memory index updates and snapshot removal share the same project writer boundary. Only recognized snapshot files in validated real directories are removed; unexpected content or links fail closed. Other repository entries and snapshots remain intact.
+
+Task-local context boundaries retire old overlay updates and source evidence without erasing journal records. Maintenance observations and receipts for the removed repository are cleared; late observations cannot restore them after the lifecycle version changes. New connections receive a new connection identity, so a reconnect cannot reuse an old research execution or context snapshot. Existing unrelated registrations keep their identity.
+
+The checkout stays on disk, including IDE-managed clones. Conversations, full tool results, ChangeSets, workflow results, approvals and execution history remain saved. Historical material is not a substitute for source and context from the current registered connection.

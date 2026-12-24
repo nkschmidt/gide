@@ -1,3 +1,4 @@
+import { RepositoryLifecycle, RepositoryLifecycleParticipant } from '../repositories/lifecycle';
 import { developmentWorkflowFeature, createDevelopmentResultValidators } from './modules/development-workflow-feature';
 import { ChangeSetArtifacts } from './modules/changeset-artifacts';
 import { RepositoryResearch, registerResearchBehavior, isResearchActive } from './modules/repository-research';
@@ -68,14 +69,18 @@ export class TaskServiceImpl implements TaskService {
     private research!:RepositoryResearch;
     private scheduleStore?:SqliteSchedules;
     private scheduleTimer?:ReturnType<typeof setInterval>;
-    private readonly memory = new ProjectMemory();
+    @inject(RepositoryLifecycle) protected readonly repositoryLifecycle: RepositoryLifecycle;
+    @inject(ProjectMemory) private readonly memory: ProjectMemory;
+    private taskMemory?: TaskContextMemory;
+    private maintenance?: ContextMaintenance;
+    repositoryLifecycleParticipants(): readonly RepositoryLifecycleParticipant[] { this.engine(); return [this.research, this.memory, this.taskMemory!, this.maintenance!]; }
     scheduleService():ScheduledTasks{this.engine();return this.schedules;}
     onStart(): void { this.engine(); if(this.scheduleTimer)return;this.scheduleTimer=setInterval(()=>{try{this.store!.recover();void this.schedules.dispatcher.tick().catch(()=>{});}catch{/* Retry recovery on the next timer tick. */}},1000);this.scheduleTimer.unref(); }
     private engine(): TaskRuntime {
         if (!this.runtime) {
             this.store = new SqliteStore(governedDataDirectory('runtime', 'tasks.sqlite'));
             const tools = this.tools; tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(), new ChangeSetArtifacts(), [developmentWorkflowFeature], createDevelopmentResultValidators());
-            const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources); const maintenance = new ContextMaintenance(this.store,sources,taskMemory); tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
+            const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources,this.repositoryLifecycle); const maintenance = new ContextMaintenance(this.store,sources,taskMemory,this.repositoryLifecycle); this.taskMemory = taskMemory; this.maintenance = maintenance; tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
             if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, {list:project=>tools.environments!.profiles(project)}) });
             tools.registerModule({ id: 'builtin.files', version: '1.0.0', register: registry => registry.register(new ReadFilesExecutor()) });
             tools.registerModule({ id: 'builtin.questions', version: '1.0.0', register: registry => registry.register(new AskUserTool()) });
@@ -92,7 +97,7 @@ export class TaskServiceImpl implements TaskService {
             tools.registerModule({id:'builtin.schedules',version:'1.0.0',register:registry=>registerScheduleTools(registry,()=>this.schedules)});
             for (const family of BuiltinFamilies) if (family.methods.every(method => tools.catalog().some(item => item.executor.definition.name === method.source))) tools.registerFamily(family);
             this.runtime = new TaskRuntime(this.store, this.models, tools, this.policies, new OutputSizeLimit(), this.memory, workflows);
-            this.research=new RepositoryResearch(this.runtime,this.store,this.models);
+            this.research=new RepositoryResearch(this.runtime,this.store,this.models,this.repositoryLifecycle);
             this.scheduleStore=new SqliteSchedules(governedDataDirectory('runtime','tasks.sqlite'));
             this.schedules=new ScheduledTasks(this.scheduleStore,this.store,this.runtime,{resolve:async project=>{const root=await realpath(project);await access(join(root,'project.theia-workspace'));return root;},prepare:async project=>{const root=await this.project(project);if(!await this.modelSelections.get(root))throw new Error('Choose a model connection for the scheduled task project.');return root;},workflow:async(project,id)=>{await this.workflows.get(project,id);}},new CalendarTriggers(),new SystemClock());
         }

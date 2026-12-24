@@ -52,7 +52,7 @@ export class ProjectRepositoriesWidget extends ReactWidget {
     protected async disconnect(id: string): Promise<void> {
         const confirmed = await new ConfirmDialog({
             title: `Disconnect ${id}?`,
-            msg: 'The Git checkout stays on disk. Project analysis will restart for the remaining repositories.',
+            msg: 'The Git checkout and task history stay on disk. Saved context for this repository will be removed. Other repositories keep their analysis.',
             ok: 'Disconnect'
         }).open();
         if (!confirmed || this.busy || this.isDisposed) return;
@@ -65,7 +65,7 @@ export class ProjectRepositoriesWidget extends ReactWidget {
             await this.refresh();
             await this.tasks.analyzeProject(this.projectPath);
             if (this.repositories.length) {
-                this.status = 'Analysis restarted for the remaining repositories.';
+                this.status = 'Repository disconnected. Its saved context was removed; other repository analyses were preserved.';
             } else this.status = 'Connect a repository to start a new analysis.';
         } catch (error) { this.showError(error); }
         finally { this.busy = false; this.update(); }

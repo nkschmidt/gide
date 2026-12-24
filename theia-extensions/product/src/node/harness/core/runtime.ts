@@ -39,6 +39,7 @@ export class TaskRuntime {
     private readonly ownerHeartbeat: ReturnType<typeof setInterval>;
     private readonly executions: ToolExecutionLifecycle;
     private readonly middleware: ToolMiddlewarePipeline;
+    private readonly running = new Map<string, Promise<void>>();
     private readonly controllers = new Map<string, AbortController>();
     private readonly context: ContextBuilder;
     private readonly interactions: InteractionManager;
@@ -222,6 +223,9 @@ export class TaskRuntime {
             this.finish(run, 'cancelled');
         });
     }
+    async cancelAndWait(taskId: string): Promise<void> {
+        this.cancel(taskId); await this.running.get(taskId);
+    }
     async respondInteraction(id: string, response: InteractionResponse): Promise<void> {
         const request = this.store.interaction(id);
         if (request.kind === 'tool_proposal' || request.kind === 'workflow_selection' || request.kind === 'workflow_tools') { await this.respondToolInteraction(request, response); return; }
@@ -334,7 +338,8 @@ export class TaskRuntime {
         run.ownerId=this.ownerId;this.store.putRun(run);
         const controller = new AbortController(); this.controllers.set(run.taskId, controller);
         // Run independently of the RPC call and browser connection.
-        void this.drive(run.id, controller.signal).catch(() => { /* drive persists a safe error before returning. */ }).finally(() => { if (this.controllers.get(run.taskId) === controller) this.controllers.delete(run.taskId); });
+        const completion = this.drive(run.id, controller.signal).catch(() => { /* drive persists a safe error before returning. */ }).finally(() => { if (this.controllers.get(run.taskId) === controller) this.controllers.delete(run.taskId); if (this.running.get(run.taskId) === completion) this.running.delete(run.taskId); });
+        this.running.set(run.taskId, completion);
     }
     private current(runId: string, signal: AbortSignal): Run {
         signal.throwIfAborted(); const run = this.store.run(runId); if(run.ownerId!==this.ownerId||run.executionId!==this.store.task(run.taskId).executionId)throw new Error('Execution ownership changed.'); if (!active(run)) throw new Error('Run is no longer active.'); return run;

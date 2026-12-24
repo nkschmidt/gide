@@ -1,18 +1,17 @@
-## GIDE 0.4.10 — modular workflows, faster execution and verified result review
+## GIDE 0.4.11 — repository lifecycle cleanup
 
-- **Verify before approval:** the Development template now runs Implement → Verify → Review result → Commit. Rework invalidates dependent verification and review evidence, so checks and user approval repeat for the updated implementation. New projects receive independent editable copies; existing projects retain their saved definitions.
-- **Modular workflow contracts:** result requirements are explicit step settings backed by installed validators. Tool availability no longer adds hidden ChangeSet requirements. Development constraints and repository state live in feature modules rather than the workflow state machine.
-- **Model-owned assessments:** acceptance statuses and explanations remain intact when rework makes dependent evidence stale. Independent criteria are preserved. Deferred outcomes remain in scheduled execution history without preventing subsequent runs.
-- **Reliable execution outcomes:** typed tool outcomes control barrier dependencies independently from progress metrics. Every call retains policy, revision and approval checks. Shared resource leases allow concurrent reads while conflicting writes wait.
-- **Less repeated work:** context reads scope source observation to selected repositories and share snapshots within an invocation. After-action resource declarations avoid full source scans for task-only changes. Reconciliation checks explicitly selected current evidence, including verified file absence.
-- **Focused tool results:** search accepts files as well as directories. File metadata reads verify digests or absence without sending content. Git diff defaults to a summary with an explicit patch view; ChangeSets provide plan, notes, metadata and full views through one method.
-- **Clearer timing:** history summarization is associated with its run, workflow step and model turn. Timing includes reported provider input, cached-input and output token counts when available.
-- **Continuation and chat fixes:** immutable task bases are distinguished from current HEAD, successful retries supersede historical errors in continuation context, chat editing preserves the native caret, and completed task history has no redundant New task button.
-- **Fewer unnecessary Git prompts:** recognized read-only branch listing and quiet synchronization flags use their configured policies; unknown flags and mandatory approvals retain their existing controls.
+- **Complete disconnection:** removing a repository stops and waits for its active analysis, clears its saved architecture context, index entry and derived context caches, then disconnects its registration.
+- **Preserved work:** source checkouts, conversations, tool results, ChangeSets, approvals and execution history remain saved. Other connected repositories retain their analysis and context.
+- **Safe concurrent operations:** lifecycle leases prevent late context publication from restoring removed data. Reconnecting the same folder creates a fresh connection identity and cannot reuse an old analysis execution or snapshot.
+- **Module-owned cleanup:** repository lifecycle participants stop producers and clean their own data through shared interfaces. Failed cleanup can be retried; unexpected files or links are preserved rather than recursively deleted.
 
 ### Updating
 
-Close the previous IDE instance before replacing the application. No data migration or compatibility implementation is added. Existing history and settings remain saved. Continue requests reassess saved blockers but do not grant permissions or replay completed effects. Model reasoning can still be wrong; current tool evidence remains the source of truth.
+Close the previous IDE instance before replacing the application. No data migration or compatibility implementation is added. Existing history and settings remain saved.
+
+### Kernel verification
+
+All 441 local tests passed, including nine repository lifecycle tests covering active analysis cancellation, concurrent publication, reconnection, cleanup retries and preservation of source files and history. Platform packages additionally run the release checks described below.
 
 ### Downloads
 

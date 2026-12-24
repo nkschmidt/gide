@@ -1,3 +1,4 @@
+import { repositoryContextActions } from './repository-context-actions';
 import { fileReadResults } from '../../../common/file-read-result';
 import { Action, toolOperation } from '../../../common/task-service';
 import { HarnessStore } from '../core/contracts';
@@ -18,7 +19,7 @@ export function observedActionSources(action: Action, repository: string): Obser
 
 export function observedSources(store: HarnessStore, taskId: string, repository: string): Map<string, ObservedSource> {
     const sources = new Map<string, ObservedSource>();
-    for (const run of store.runs(taskId)) for (const action of store.actions(run.id)) {
+    for (const action of repositoryContextActions(store, taskId, repository)) {
         for (const source of observedActionSources(action, repository)) sources.set(source.path, source);
     }
     return sources;

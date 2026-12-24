@@ -12,7 +12,7 @@ import { internalPath, SafeToolError, within } from './file-tools';
 
 const exec = promisify(execFile);
 const ignored = (path: string) => internalPath(path) || path.split('/').some(part => ['node_modules', 'vendor', 'dist', 'build', 'target', 'coverage', '.cache', '.venv', '__pycache__'].includes(part));
-interface Repository { id: string; path: string; source?: string; }
+interface Repository { connectionId?: string; id: string; path: string; source?: string; }
 function subpath(value: unknown): string {
     if (typeof value !== 'string' || !value || value.length > 4096 || isAbsolute(value) || value.includes('\\') || value.includes('\0') || value.split('/').includes('..')) throw new SafeToolError('Use a repository-relative path without parent traversal. Use "." for the repository root.');
     return value.split('/').filter(part => part && part !== '.').join('/');
@@ -26,7 +26,7 @@ async function repositories(context: ToolContext): Promise<Repository[]> {
     if (!Array.isArray(workspace.governedRepositories)) return [];
     return workspace.governedRepositories.filter(item => item && /^[a-z0-9][a-z0-9-]*$/i.test(item.id) && typeof item.path === 'string');
 }
-async function target(args: Record<string, unknown>, context: ToolContext, allowFile = false): Promise<{ root: string; directory: string; id: string; path: string }> {
+async function target(args: Record<string, unknown>, context: ToolContext, allowFile = false): Promise<{ root: string; directory: string; id: string; path: string; connectionId?: string }> {
     if (context.purpose === 'repository-analysis' && context.repository !== args.repository) throw new SafeToolError('Research may inspect only its own connected repository.');
     if (typeof args.repository !== 'string') throw new SafeToolError('Choose a connected repository by its ID.');
     const entry = (await repositories(context)).find(item => item.id === args.repository);
@@ -40,7 +40,7 @@ async function target(args: Record<string, unknown>, context: ToolContext, allow
     const kind = await lstat(directory);
     if (!kind.isDirectory() && !(allowFile && kind.isFile() && kind.nlink === 1)) throw new SafeToolError(allowFile ? 'Use a regular file or directory in this repository.' : 'The requested path is not a directory.');
     if (!Number.isInteger(args.offset) || Number(args.offset) < 0 || Number(args.offset) > 10000) throw new SafeToolError('Offset must be an integer between 0 and 10000.');
-    return { root, directory, id: entry.id, path };
+    return { root, directory, id: entry.id, path, connectionId: entry.connectionId };
 }
 async function inventory(root: string, path: string, context: ToolContext): Promise<string[]> {
     context.signal.throwIfAborted();

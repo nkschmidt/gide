@@ -1,3 +1,5 @@
+import { RepositoryAccess, RepositoryLifecycleParticipant, RepositoryRemoval } from '../../repositories/lifecycle';
+import { repositoryContextActions, invalidateRepositoryContext } from './repository-context-actions';
 import { canonicalContextPath } from './research-draft';
 import { Task, toolOperation } from '../../../common/task-service';
 import { ContextSelection, ProjectContextIndex, RepositoryContext } from '../../../common/project-context';
@@ -8,8 +10,10 @@ import { observedSources } from './observed-sources';
 import { SafeToolError } from './file-tools';
 interface Snapshot { version: ContextSourceVersion; saved?: RepositoryContext; }
 /** One invocation owns its selected resource snapshot; no cross-call freshness cache. */
-export class TaskContextMemory {
-    constructor(readonly memory: ProjectMemory, readonly store: HarnessStore, readonly sources: ContextSourceObserver) {}
+export class TaskContextMemory implements RepositoryLifecycleParticipant {
+    readonly id = 'task-context';
+    async cleanup(event: RepositoryRemoval) { invalidateRepositoryContext(this.store, event); }
+    constructor(readonly memory: ProjectMemory, readonly store: HarnessStore, readonly sources: ContextSourceObserver, private readonly access?: RepositoryAccess) {}
     async version(context: ToolContext, repository: string) {
         if (!context.taskId) throw new SafeToolError('Task context requires a task.');
         const version = (await this.sources.capture(this.store.task(context.taskId), context, [repository]))[repository];
@@ -17,7 +21,7 @@ export class TaskContextMemory {
         return version;
     }
     private updates(task: Task, repository: string) {
-        return this.store.runs(task.id).flatMap(run => this.store.actions(run.id)).filter(action => toolOperation(action) === 'context_update' && action.state === 'succeeded' && action.args.repository === repository)
+        return repositoryContextActions(this.store, task.id, repository).filter(action => toolOperation(action) === 'context_update' && action.state === 'succeeded' && action.args.repository === repository)
             .map(action => ({ value: action.args, update: { expectedGeneration: action.args.expectedGeneration as string | null, retire: action.args.retire as MemoryUpdate['retire'] } }));
     }
     async preview(context: ToolContext, repository: string, extra?: Record<string, unknown>, snapshot?: Snapshot) {
@@ -32,18 +36,22 @@ export class TaskContextMemory {
         return { ...snapshot, value: await this.memory.previewChain(context.projectPath, repository, updates, observedSources(this.store, task.id, repository)) };
     }
     async prepare(args: Record<string, unknown>, context: ToolContext) {
+        this.access?.assertAvailable(context.projectPath, String(args.repository));
         const value = await this.preview(context, String(args.repository), args);
+        this.access?.assertAvailable(context.projectPath, String(args.repository));
         const observed = observedSources(this.store, context.taskId!, String(args.repository));
         return { sourceFingerprint: value.version.fingerprint, topicSources: (args.topics as import('../../../common/project-context').ContextTopic[]).map(topic => ({ id: topic.id, sources: [...new Set([...topic.facts.flatMap(f => f.evidence), ...topic.examples.map(e => e.path)])].map(path => { const canonical = canonicalContextPath(String(args.repository), path); return { path: canonical, digest: observed.get(canonical)?.digest || '' }; }) })) };
     }
     async currentEvidence(context: ToolContext, repository: string) {
         const task = this.store.task(context.taskId!); const latest = new Map<string, { path: string; digest: string }[]>();
-        for (const run of this.store.runs(task.id)) for (const action of this.store.actions(run.id)) if (action.state === 'succeeded' && toolOperation(action) === 'context_update' && action.args.repository === repository)
+        for (const action of repositoryContextActions(this.store, task.id, repository)) if (action.state === 'succeeded' && toolOperation(action) === 'context_update' && action.args.repository === repository)
             for (const topic of action.prepared?.topicSources as { id: string; sources: { path: string; digest: string }[] }[] || []) latest.set(topic.id, topic.sources);
         return this.memory.verifyEvidence(context.projectPath, [...latest.values()].flat(), context);
     }
     async stage(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext) {
+        this.access?.assertAvailable(context.projectPath, String(args.repository));
         const value = await this.preview(context, String(args.repository), args);
+        this.access?.assertAvailable(context.projectPath, String(args.repository));
         if (value.version.fingerprint !== prepared.sourceFingerprint) throw new SafeToolError('Source changed after the task memory proposal. Read and restage the affected topics.');
         return { staged: true, scope: 'task', repository: args.repository, sourceFingerprint: value.version.fingerprint, topics: (args.topics as { id: string }[]).map(t => t.id), message: 'Task-local architecture knowledge. Shared project memory is unchanged until verified on the base branch.' };
     }

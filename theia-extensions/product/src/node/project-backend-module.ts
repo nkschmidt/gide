@@ -1,3 +1,5 @@
+import { RepositoryLifecycle } from './repositories/lifecycle';
+import { ProjectMemory } from './harness/modules/project-memory';
 import { ScheduleService, ScheduleServicePath } from '../common/schedule-service';
 import { SpeechService, SpeechServicePath } from '../common/speech-service';
 import { SpeechRecognition } from './speech/recognition-service';
@@ -49,7 +51,8 @@ import { ToolRegistry } from './harness/core/contracts';
 const execFileAsync = promisify(execFile);
 
 @injectable()
-class ProjectServiceImpl implements ProjectService {
+export class ProjectServiceImpl implements ProjectService {
+    @inject(RepositoryLifecycle) protected readonly repositoryLifecycle: RepositoryLifecycle;
     @inject(ToolPolicies) protected readonly policies: ToolPolicies;
     @inject(WorkflowService) protected readonly workflows: WorkflowService;
     protected checkoutRoot = governedDataDirectory('checkouts');
@@ -91,6 +94,7 @@ class ProjectServiceImpl implements ProjectService {
     }
 
     private async connect(projectPath: string, request: RepositoryRequest): Promise<void> {
+        this.repositoryLifecycle.assertAvailable(projectPath, request.id);
         const repositories = await this.readRepositories(projectPath);
         if (repositories.some(repository => repository.id === request.id)) throw new Error('A repository with this name is already connected.');
         if (request.kind === 'local' && repositories.some(repository => repository.path === resolve(request.source))) throw new Error('This folder is already connected.');
@@ -107,7 +111,7 @@ class ProjectServiceImpl implements ProjectService {
             await execFileAsync('git', ['-c', 'credential.interactive=false', 'clone', '--filter=blob:none', '--', request.source, destination], { timeout: 120000 });
             localPath = destination;
         }
-        repositories.push({ id: request.id, path: localPath, source: request.kind });
+        repositories.push({ id: request.id, path: localPath, source: request.kind, connectionId: randomUUID() });
         await this.saveRepositories(projectPath, repositories);
     }
 
@@ -124,23 +128,19 @@ class ProjectServiceImpl implements ProjectService {
     }
 
     async removeRepository(projectPath: string, id: string): Promise<void> {
+        if (!/^[a-z0-9][a-z0-9-]*$/i.test(id)) throw new Error('Invalid repository ID.');
         projectPath = await realpath(projectPath);
         await projectMutations.run(`repositories:${projectPath}`, async () => {
-            const repositories = await this.readRepositories(projectPath);
-            const repository = repositories.find(item => item.id === id);
-            if (!repository) return;
+            const repositories = await this.readRepositories(projectPath); const repository = repositories.find(item => item.id === id);
             const link = join(projectPath, 'repositories', id);
-            const entry = await lstat(link);
-            if (entry.isSymbolicLink() && resolve(dirname(link), await readlink(link)) !== resolve(repository.path)) {
-                throw new Error('Repository link was changed. No files were removed.');
-            }
-            if (entry.isSymbolicLink()) await unlink(link);
-            try {
-                await this.saveRepositories(projectPath, repositories.filter(item => item.id !== id));
-            } catch (error) {
-                if (entry.isSymbolicLink()) await this.ensureRepositoryLink(projectPath, repository);
-                throw error;
-            }
+            const entry = await lstat(link).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
+            if (repository && entry?.isSymbolicLink() && resolve(dirname(link), await readlink(link)) !== resolve(repository.path)) throw new Error('Repository link was changed. No files were removed.');
+            await this.repositoryLifecycle.remove({ projectPath, repository: id }, async () => {
+                if (!repository) return;
+                if (entry?.isSymbolicLink()) await unlink(link);
+                try { await this.saveRepositories(projectPath, repositories.filter(item => item.id !== id)); }
+                catch (error) { if (entry?.isSymbolicLink()) await this.ensureRepositoryLink(projectPath, repository); throw error; }
+            });
         });
     }
 
@@ -183,6 +183,10 @@ class ProjectServiceImpl implements ProjectService {
 }
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+    bind(RepositoryLifecycle).toDynamicValue(ctx => {
+        const lifecycle = new RepositoryLifecycle(); lifecycle.registerProvider(() => ctx.container.get(TaskServiceImpl).repositoryLifecycleParticipants()); return lifecycle;
+    }).inSingletonScope();
+    bind(ProjectMemory).toDynamicValue(ctx => new ProjectMemory(ctx.container.get(RepositoryLifecycle))).inSingletonScope();
     bind(ProjectMcp).toDynamicValue(() => new ProjectMcp(new McpRepository(governedDataDirectory('runtime','mcp.sqlite')))).inSingletonScope();
     bind(McpService).toService(ProjectMcp);
     bind(BackendApplicationContribution).toService(ProjectMcp);
