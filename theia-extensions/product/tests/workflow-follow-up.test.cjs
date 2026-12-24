@@ -1,3 +1,4 @@
+const {repositoryWork}=require('../lib/node/harness/modules/repository-workflow-state');
 const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
@@ -56,7 +57,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
     source.workflowMode = 'selected';
     source.workflow = {
         ...engine.snapshot(docs.development), phase: 'completed', index: 1,
-        branches: { back: { base: 'main', branch: 'feature/docker', head: 'base-commit' } },
+        state: {'repository-work': { back: { base: 'main', branch: 'feature/docker', head: 'base-commit' } }},
         results: [{ stepId: 'review', revision: 2, inputs: {}, summary: 'Docker was updated and verified.', approvedAt: 1,
             ready: [], done: [], artifacts: [{ path: 'changesets/docker.md', digest: 'approved-plan' }] }]
     };
@@ -88,7 +89,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
     assert.equal(child.workflow.id, 'code-review');
     assert.equal(child.workflow.index, 0);
     assert.equal(child.workflow.phase, 'active');
-    assert.deepEqual(child.workflow.branches, {});
+    assert.deepEqual(repositoryWork(child.workflow), {});
     assert.deepEqual(child.workflow.results, []);
     assert.equal(child.workflow.ready, undefined);
     assert.equal(child.workflowHistory.length, 1);

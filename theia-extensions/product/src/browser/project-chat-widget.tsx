@@ -14,7 +14,7 @@ import { ModelConnectionRecovery } from './model-connection-recovery';
 import { WorkflowSummary } from '../common/workflow-service';
 import { WindowService } from '@theia/core/lib/browser/window/window-service';
 import { ProjectContextIndex } from '../common/project-context';
-import { isTaskClosed, toolOperation } from '../common/task-service';
+import { isTaskClosed, toolOperation, acceptanceUnresolved } from '../common/task-service';
 import * as React from '@theia/core/shared/react';
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
@@ -420,15 +420,15 @@ export class ProjectChatWidget extends ReactWidget {
                 </div>
                 {readOnly && !active?.scheduleId && <div className="chat-composer-area">
                     {this.renderWorkflow(active!)}
-                    {!!active?.acceptance?.criteria.some(item => item.status !== 'met') && <details className="chat-acceptance"><summary>Completed with remaining items</summary><ul>{active.acceptance.criteria.filter(item => item.status !== 'met').map(item => <li key={item.id}>{item.text}: {item.explanation || item.status.replace('_', ' ')}</li>)}</ul></details>}
+                    {!!active?.acceptance?.criteria.some(acceptanceUnresolved) && <details className="chat-acceptance"><summary>Completed with remaining items</summary><ul>{active.acceptance.criteria.filter(acceptanceUnresolved).map(item => <li key={item.id}>{item.text}: {item.evidence?.freshness === 'stale' && 'Evidence needs revalidation. '}{item.explanation || item.status.replace('_', ' ')}</li>)}</ul></details>}
                     {this.followUpError && <div className="chat-runtime-error" role="alert">{this.followUpError}</div>}
                 </div>}
                 {active && !readOnly && <div className="chat-composer-area">
                     {active && this.renderWorkflow(active)}
-                    {!!active.acceptance?.criteria.some(item => item.status !== 'met') && active.workflow?.phase === 'completed' && <details className="chat-acceptance"><summary>Remaining acceptance items ({active.acceptance.criteria.filter(item => item.status !== 'met').length})</summary><ul>{active.acceptance.criteria.filter(item => item.status !== 'met').map(item => <li key={item.id}>{item.text} · {item.status.replace('_', ' ')}{item.explanation ? `: ${item.explanation}` : ''}</li>)}</ul><small>Completing the task acknowledges these remaining items; it does not mark them as verified.</small></details>}
+                    {!!active.acceptance?.criteria.some(acceptanceUnresolved) && active.workflow?.phase === 'completed' && <details className="chat-acceptance"><summary>Remaining acceptance items ({active.acceptance.criteria.filter(acceptanceUnresolved).length})</summary><ul>{active.acceptance.criteria.filter(acceptanceUnresolved).map(item => <li key={item.id}>{item.text} · {item.status.replace('_', ' ')}{item.evidence?.freshness === 'stale' ? ' · Evidence needs revalidation' : ''}{item.explanation ? `: ${item.explanation}` : ''}</li>)}</ul><small>Completing the task acknowledges these remaining items; it does not mark them as verified.</small></details>}
                     {active.workflow?.phase === 'completed' && !running && <div className="chat-completed-actions">
                         {this.followUpOptions.map(workflow => <button key={workflow.id} className="theia-button secondary" disabled={this.busy || !this.contextReady || !!question || !!workflowSelection || !!toolAccess} onClick={() => this.startFollowUp(workflow.id)}>Continue: {workflow.name}</button>)}
-                        <button className="theia-button secondary" disabled={this.busy || !!question || !!workflowSelection} onClick={() => void this.perform(() => this.tasks.complete(active.id, active.acceptance?.revision))}>{active.acceptance?.criteria.some(item => item.status !== 'met') ? 'Complete with remaining items' : 'Complete task'}</button>
+                        <button className="theia-button secondary" disabled={this.busy || !!question || !!workflowSelection} onClick={() => void this.perform(() => this.tasks.complete(active.id, active.acceptance?.revision))}>{active.acceptance?.criteria.some(acceptanceUnresolved) ? 'Complete with remaining items' : 'Complete task'}</button>
                     </div>}
                     {this.followUpError && <div className="chat-runtime-error" role="alert">{this.followUpError}</div>}
                     {latestRun?.error && (latestRun.providerProblem || latestRun.kind === 'model' && latestRun.state === 'failed' && !latestRun.providerId ? <ModelConnectionRecovery key={latestRun.id} problem={latestRun.providerProblem || modelProblem(snapshot?.providerId || '', 'unknown')} service={this.modelConnections} openExternal={url => this.windows.openNewWindow(url, { external: true })} /> : <div className="chat-runtime-error" role="alert">{latestRun.error}</div>)}
@@ -508,7 +508,7 @@ export class ProjectChatWidget extends ReactWidget {
             const assessment = review?.assessment as ToolRiskAssessment | undefined;
             let result: { output?: string; state?: string; exitCode?: number } = {};
             try { result = JSON.parse(action.result || '{}'); } catch { /* No result yet. */ }
-            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} assessment={assessment} title="Shell" target={String(action.args.repository)} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} assessment={assessment} title="Shell" target={String(action.args.repository)} status={stateLabel(action.outcome?.status || result.state || action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
 
                 <ChatDisclosure title="View script"><ChatCodeBlock language="bash" text={String(review?.script || action.args.script || '')} /></ChatDisclosure>
                 {pending && <p className="chat-card-notice">{String(review?.warning || '')}</p>}
@@ -521,7 +521,7 @@ export class ProjectChatWidget extends ReactWidget {
             let result: { state?: string; exitCode?: number; output?: string; truncated?: boolean; sourceChanged?: boolean; endpoint?: string } = {};
             try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted action. */ }
             const review = request?.review;
-            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={`Docker · ${action.method || toolOperation(action).slice(7)}`} target={String(action.args.repository || '')} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Docker action')}>
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={`Docker · ${action.method || toolOperation(action).slice(7)}`} target={String(action.args.repository || '')} status={stateLabel(action.outcome?.status || result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Docker action')}>
                 <ChatDisclosure title="Command arguments"><ChatCodeBlock language="json" text={JSON.stringify(action.args.arguments || [], undefined, 2)} /></ChatDisclosure>
                 {action.error && <p className="chat-runtime-error">{action.error}</p>}
                 {pending && <><p>{String(review?.label)} · <code>{String(review?.endpoint)}</code></p>{Array.isArray(review?.containers) && review.containers.length > 0 && <ul>{(review.containers as { name: string; id: string }[]).map(container => <li key={container.id}>{container.name} · <code>{container.id}</code></li>)}</ul>}<p>Timeout: {String(review?.timeoutSeconds)}s · Output limit: {String(review?.outputLimit)} bytes</p><p className="chat-card-notice">{String(review?.warning)}</p></>}
@@ -534,7 +534,7 @@ export class ProjectChatWidget extends ReactWidget {
             let result: { state?: string; exitCode?: number; output?: string; truncated?: boolean } = {};
             try { result = JSON.parse(action.result || '{}'); } catch { /* Interrupted action. */ }
             const review = request?.review;
-            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title="Git" target={String(action.args.repository)} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Git action')}>
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title="Git" target={String(action.args.repository)} status={stateLabel(action.outcome?.status || result.state || action.state)} expanded={pending || !!action.error} actions={approve('Allow Git action')}>
                 <ChatDisclosure title="Command arguments"><ChatCodeBlock language="json" text={JSON.stringify(action.args.arguments || [], undefined, 2)} /></ChatDisclosure>
                 {action.error && <p className="chat-runtime-error">{action.error}</p>}
                 {pending && <><p>Branch: <strong>{String(review?.branch || 'Detached HEAD')}</strong> · Working tree: {review?.clean ? 'clean' : 'has changes'} · Policy: {String(review?.category)}</p><p className="chat-card-notice">{String(review?.warning)}</p></>}
@@ -545,7 +545,7 @@ export class ProjectChatWidget extends ReactWidget {
             let result: { state?: string; toolName?: string; error?: string; sourceChanged?: boolean } = {};
             try { result = JSON.parse(action.result || '{}'); } catch { /* No result yet. */ }
             const plan = request?.review as unknown as ToolPlan | undefined;
-            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={plan?.tool.name || result.toolName || toolLabel(toolOperation(action))} status={stateLabel(result.state || action.state)} expanded={pending || !!action.error || !!result.error} actions={approve('Allow tool execution')}>
+            return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={plan?.tool.name || result.toolName || toolLabel(toolOperation(action))} status={stateLabel(action.outcome?.status || result.state || action.state)} expanded={pending || !!action.error || !!result.error} actions={approve('Allow tool execution')}>
                 {action.error && <p className="chat-runtime-error">{action.error}</p>}{result.error && <p className="chat-runtime-error">{result.error}</p>}
                 {pending && plan && <ToolRunReview plan={plan} share={true} />}
                 {result.sourceChanged && <p>Source changed during this run. Final source remains unverified.</p>}
@@ -555,7 +555,7 @@ export class ProjectChatWidget extends ReactWidget {
         }
         if (request?.review?.kind === 'capability' || action.review?.kind === 'capability') {
             const review = (request?.review || action.review) as unknown as import('../common/tool-review').CapabilityReview;
-            return <ChatToolCard key={action.id} title={review.title} target={review.target} status={stateLabel(action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
+            return <ChatToolCard key={action.id} title={review.title} target={review.target} status={stateLabel(action.outcome?.status || action.state)} expanded={pending || !!action.error} actions={approve('Approve and run')}>
                 <p>{review.summary}</p>
                 <ChatDisclosure title="Arguments"><ChatCodeBlock language="json" text={JSON.stringify(review.payload, undefined, 2)} /></ChatDisclosure>
                 {review.warning && <p className="chat-card-notice">{review.warning}</p>}
@@ -564,7 +564,7 @@ export class ProjectChatWidget extends ReactWidget {
             </ChatToolCard>;
         }
         const target = Array.isArray(action.args.queries) ? `${action.args.queries.length} ${action.args.queries.length === 1 ? 'query' : 'queries'} · ${[...new Set(action.args.queries.map((query: { repository?: string }) => query.repository).filter(Boolean))].join(', ')}` : toolOperation(action).startsWith('changeset_') ? String(action.args.name || 'changesets') : toolOperation(action).startsWith('workflow_') ? String(action.args.stepId || 'Current step') : toolOperation(action) === 'context_get' ? `${action.args.repository} · ${(action.args.topics as string[] || []).join(', ')}` : ['context_index', 'context_publish', 'repository_analyze'].includes(toolOperation(action)) ? String(action.args.repository || 'Project context') : action.args.repository ? `${action.args.repository} / ${action.args.path || '.'}${action.args.query ? ` · ${action.args.query}` : ''}` : String(action.args.path || action.args.query || action.args.id || action.args.anchor || (toolOperation(action) === 'repositories_list' ? 'Connected repositories' : 'Project'));
-        return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={toolLabel(toolOperation(action))} target={target} status={stateLabel(action.state)} expanded={pending || !!action.error} actions={approve('Approve')}>
+        return <ChatToolCard environment={action.environment?.name} risk={request?.review?.risk as ToolRiskResolution | undefined} key={action.id} title={toolLabel(toolOperation(action))} target={target} status={stateLabel(action.outcome?.status || action.state)} expanded={pending || !!action.error} actions={approve('Approve')}>
             {action.error && <p className="chat-runtime-error">{action.error}</p>}
             {toolOperation(action) === 'context_update' && pending && <><p>This proposal changes durable architecture memory. Task execution notes belong in ChangeSets.</p><ChatCodeBlock language="json" text={JSON.stringify(action.args, undefined, 2)} /></>}
             {action.result && <ChatCodeBlock language="json" text={action.result} />}

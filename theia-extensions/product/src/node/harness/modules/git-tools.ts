@@ -1,3 +1,5 @@
+import { RepositoryWorkflowState } from './repository-workflow-state';
+import { DevelopmentWorkflowAccess } from './development-workflow-feature';
 import { repositoryComparison } from './repository-comparison';
 import { hostGitAuthentication } from './git-authentication';
 import { jsonProgress } from '../core/tool-progress';
@@ -9,8 +11,8 @@ import { promisify } from 'util';
 import { lstat, readdir, readFile, realpath } from 'fs/promises';
 import { resolve } from 'path';
 import { ToolContext, ToolRegistry } from '../core/contracts';
-import { WorkflowEngine } from '../core/workflow-engine';
-import { projectMutations } from '../storage/mutation-queue';
+import { WorkflowOperationAccess } from '../core/workflow-features';
+import { resourceLocks } from '../storage/mutation-queue';
 import { SafeToolError, within } from './file-tools';
 import { resolveRepositoryTarget } from './repository-tools';
 import { hashText, repositoryFilePath } from './changesets';
@@ -43,10 +45,14 @@ export async function git(root: string, args: string[], context: ToolContext, op
     catch { context.signal.throwIfAborted(); throw new SafeToolError('The bounded Git operation failed. Inspect repository state; no arbitrary Git command is accepted.'); }
 }
 export interface GitState { branch: string; head: string; defaultBranch: string; clean: boolean; entries: { status: string; path: string; previousPath?: string }[]; fingerprint: string; remoteFreshness: string; }
-export async function repositoryMutation<T>(repository: unknown, context: ToolContext, action: () => Promise<T>): Promise<T> {
+/** Semantic effects determine lock mode; command names do not. */
+export async function repositoryAccess<T>(repository: unknown, context: ToolContext, operation: import('../../../common/tool-policy').OperationAnalysis, action: () => Promise<T>): Promise<T> {
     const root = await gitRoot(repository, context);
-    // Different projects may register the same physical checkout. Protect both project plans and that checkout.
-    return projectMutations.run(context.projectPath, () => projectMutations.run(`repository:${root}`, action));
+    const mode = operation.effects.length && operation.effects.every(effect => effect === 'read') ? 'read' : 'write';
+    return resourceLocks.run([{ key: context.projectPath, mode }, { key: `repository:${root}`, mode }], context.signal, action);
+}
+export async function repositoryMutation<T>(repository: unknown, context: ToolContext, action: () => Promise<T>): Promise<T> {
+    return repositoryAccess(repository, context, { category: 'mutation', effects: ['write'] }, action);
 }
 export async function gitState(root: string, context: ToolContext): Promise<GitState> {
     const head = (await git(root, ['rev-parse', '--verify', 'HEAD'], context)).trim();
@@ -57,8 +63,8 @@ export async function gitState(root: string, context: ToolContext): Promise<GitS
     for (let index = 0; index < parts.length; index++) { const value = parts[index]; const status = value.slice(0, 2); const path = repositoryFilePath(value.slice(3)); const previousPath = /[RC]/.test(status) ? repositoryFilePath(parts[++index]) : undefined; entries.push({ status, path, ...(previousPath ? { previousPath } : {}) }); }
     return { branch, head, defaultBranch, clean: !raw, entries, fingerprint: hashText(JSON.stringify({ branch, head, raw })), remoteFreshness: 'Local references only; no network fetch or remote freshness claim.' };
 }
-export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine): void {
-    registerGitDelivery(tools, workflow);
+export function registerGitTools(tools: ToolRegistry, workflow: WorkflowOperationAccess): void {
+    registerGitDelivery(tools, workflow); const access = new DevelopmentWorkflowAccess(workflow); const repositories = new RepositoryWorkflowState(workflow.store);
     tools.register({ concurrency: 'parallel-read', progress: jsonProgress, access: scopeAccess({ 'registered-git-read': 'allow' }, undefined, ['read']), definition: { name: 'git_status', description: 'Inspect branch, HEAD, default main/master branch and structured working-tree changes inside one registered repository. No shell, fetch, checkout or commit. Remote freshness is not verified.', parameters: { type: 'object', properties: { repository: { type: 'string' } }, required: ['repository'], additionalProperties: false } }, prepare: async (args, context) => ({ scope: 'registered-git-read', root: await gitRoot(args.repository, context) }), execute: async (args, prepared, context) => { const root = await gitRoot(args.repository, context); if (root !== prepared.root) throw new SafeToolError('Repository registration changed.'); return JSON.stringify({ repository: args.repository, ...await gitState(root, context) }); } });
     tools.register({ concurrency: 'parallel-read', progress: jsonProgress, access: scopeAccess({ 'registered-git-read': 'allow' }, undefined, ['read']), definition: { name: 'git_diff', description: 'Read structured changed-file entries against the recorded task base commit when present, otherwise HEAD, in a registered repository. No external diff/textconv, arbitrary refs or options. Pass a repository-relative file path or empty string for all tracked changes. Default view summary includes statistics. Request view patch for bounded patch content when inspecting code. Untracked file names appear in git_status; read their content with files_read.', parameters: { type: 'object', properties: { repository: { type: 'string' }, path: { type: 'string' }, view: { type: 'string', enum: ['summary', 'patch'] } }, required: ['repository', 'path'], additionalProperties: false } }, prepare: async (args, context) => { if (args.view !== undefined && !['summary', 'patch'].includes(String(args.view))) throw new SafeToolError('Choose summary or patch view.'); if (args.path !== '') repositoryFilePath(args.path); return { scope: 'registered-git-read', root: await gitRoot(args.repository, context) }; }, execute: async (args, prepared, context) => {
         const root = await gitRoot(args.repository, context); if (root !== prepared.root) throw new SafeToolError('Repository registration changed.');
@@ -73,13 +79,13 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         return JSON.stringify({ repository: args.repository, baseCommit: base, targetCommit: comparison?.target, view, files: files.slice(0, 200), ...(view === 'patch' ? { patch: output.slice(0, 60000) } : { statistics: output.slice(0, 8000), next: 'Use view patch with a specific path for source inspection.' }), limited: output.length > (view === 'patch' ? 60000 : 8000) || files.length > 200 });
     } });
     tools.register({ workflowOperations: ['branch-create'], access: resourceAccess(scopeAccess({ 'workflow-branch': 'allow' }, undefined, ['write']), args => [{type:'repository-source',id:String(args.repository),change:'update'}]), definition: { name: 'git_branch_create', description: 'Create and switch HEAD to a new feature branch at the current clean agreed base, or revalidate the recorded task branch on a repeat pass. Revalidation checks the actual branch and reviewed Git snapshot, preserves existing work and never creates another branch. Requires a ready branch-create workflow step and an approved ChangeSet containing this repository. Never resets, stashes, commits, switches an existing base or overwrites a branch. expectedHead and expectedState come from git_status.', parameters: { type: 'object', properties: { repository: { type: 'string' }, baseBranch: { type: 'string' }, branch: { type: 'string' }, expectedHead: { type: 'string' }, expectedState: { type: 'string' } }, required: ['repository', 'baseBranch', 'branch', 'expectedHead', 'expectedState'], additionalProperties: false } }, available: context => context.purpose !== 'repository-analysis', prepare: async (args, context) => {
-        await workflow.authorize(context, 'branch-create', String(args.repository));
+        await access.authorize(context, 'branch-create', String(args.repository));
         if (typeof args.branch !== 'string' || !/^[a-z0-9][a-z0-9._/-]{0,99}$/i.test(args.branch) || args.branch.includes('..') || args.branch.endsWith('/') || args.branch.includes('//') || args.branch.endsWith('.lock') || args.branch === args.baseBranch) throw new SafeToolError('Choose a new feature branch name.');
         return { scope: 'workflow-branch', root: await gitRoot(args.repository, context), branch: args.branch, head: args.expectedHead, state: args.expectedState };
     }, execute: async (args, prepared, context) => repositoryMutation(args.repository, context, async () => {
-        const scopes = await workflow.authorize(context, 'branch-create', String(args.repository)); const root = await gitRoot(args.repository, context); if (root !== prepared.root || args.branch !== prepared.branch || args.expectedHead !== prepared.head || args.expectedState !== prepared.state) throw new SafeToolError('Prepared branch parameters changed.');
+        const scopes = await access.authorize(context, 'branch-create', String(args.repository)); const root = await gitRoot(args.repository, context); if (root !== prepared.root || args.branch !== prepared.branch || args.expectedHead !== prepared.head || args.expectedState !== prepared.state) throw new SafeToolError('Prepared branch parameters changed.');
         const state = await gitState(root, context);
-        const recorded = workflow.branch(context, String(args.repository));
+        const recorded = repositories.branch(context, String(args.repository));
         if (recorded) {
             if (args.branch !== recorded.branch || args.baseBranch !== recorded.base || state.branch !== recorded.branch || state.head !== args.expectedHead || state.fingerprint !== args.expectedState || !scopes.some(scope => (scope.baseBranch || state.defaultBranch) === recorded.base)) throw new SafeToolError('The recorded task branch changed. Reconcile its actual state with the user; no branch was recreated or reset.');
             return JSON.stringify({ repository: args.repository, workBranch: recorded.branch, baseBranch: recorded.base, baseCommit: recorded.head, reused: true });
@@ -89,7 +95,7 @@ export function registerGitTools(tools: ToolRegistry, workflow: WorkflowEngine):
         await git(root, ['branch', '--no-track', String(args.branch), state.head], context);
         // This changes only HEAD at the same commit: no checkout filters, hooks or work-tree writes.
         await git(root, ['symbolic-ref', 'HEAD', `refs/heads/${args.branch}`], context);
-        const result = { branch: String(args.branch), base: state.branch, head: state.head }; workflow.recordBranch(context, String(args.repository), result);
+        const result = { branch: String(args.branch), base: state.branch, head: state.head }; repositories.record(context, String(args.repository), result);
         return JSON.stringify({ repository: args.repository, workBranch: result.branch, baseBranch: result.base, baseCommit: result.head });
     }) });
 }

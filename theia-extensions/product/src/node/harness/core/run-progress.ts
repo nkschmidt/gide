@@ -10,7 +10,7 @@ export class ProgressRunPolicy implements RunProgressPolicy {
         for (const action of actions) {
             if (action.taskId !== task.id || !action.modelTurn || action.runId !== run.id) continue;
             const evidence = action.progress; const request = evidence?.request || requestProgress(action);
-            if (['failed', 'denied', 'cancelled', 'interrupted'].includes(action.state) || evidence?.failed) { failures.set(request, (failures.get(request) || 0) + 1); continue; }
+            if (['failed', 'denied', 'cancelled', 'interrupted'].includes(action.state) || action.outcome && action.outcome.status !== 'succeeded') { failures.set(request, (failures.get(request) || 0) + 1); continue; }
             if (action.state !== 'succeeded' || evidence?.eligible === false) continue;
             let advanced = !requests.has(request); requests.add(request);
             if (evidence?.value) { advanced ||= !values.has(evidence.value); values.add(evidence.value); }

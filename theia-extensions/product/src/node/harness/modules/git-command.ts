@@ -7,7 +7,7 @@ import { commandFlagAccess, ToolAccess } from '../core/tool-access';
 import { isReadOnly } from '../core/command-analysis';
 import { analyzeGitCommand } from './command-profiles';
 import { SafeToolError, within } from './file-tools';
-import { git, gitRoot, gitState, repositoryMutation } from './git-tools';
+import { git, gitRoot, gitState, repositoryAccess } from './git-tools';
 import { sourceIdentity } from './git-snapshot';
 import { runNative, nativeExecutable } from './native-process';
 
@@ -78,13 +78,13 @@ export class GitCommand implements ToolExecutor {
         return { scope: 'registered-git-command', target, review: { kind: 'git', repository: args.repository, ...target, warning: target.category === 'destructive' ? 'Potential loss of local work, branch history or remote changes. Review the exact arguments before allowing.' : 'Runs Git locally with your user permissions. Network commands contact the configured remote. Bounded output is returned to the external model.' } };
     }
     async execute(args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext): Promise<string> {
-        return repositoryMutation(args.repository, context, async () => {
+        return repositoryAccess(args.repository, context, this.access.analyze!(args, prepared), async () => {
             const target = await this.inspect(args, context);
             if (JSON.stringify(target) !== JSON.stringify(prepared.target)) throw new SafeToolError('Repository, source or Git state changed after review. Request this Git action again.');
             const root = String(target.root); const argv = target.arguments as string[];
             const connection=await this.authentication.resolve(root,context.signal,target.authenticationMode as 'host'|'none');
             if(target.authenticationRevision&&connection.revision!==target.authenticationRevision)throw new SafeToolError('Host Git authentication configuration changed after review. Request the operation again.');
-            const environment=connection.environment();
+            const environment={...connection.environment(), GIT_OPTIONAL_LOCKS:'0'};
             const controls = ['--literal-pathspecs', '--no-pager', `--git-dir=${resolve(root, '.git')}`, `--work-tree=${root}`, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'core.editor=false', '-c', 'sequence.editor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'credential.interactive=false', '-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', '-c', 'rebase.instructionFormat=%s', '-c', 'log.showSignature=false', '-c', 'merge.verifySignatures=false'];
             const command = [...argv]; if (['diff', 'show', 'log'].includes(argv[0])) command.splice(1, 0, '--no-ext-diff', '--no-textconv');
             const result = await runNative({ program: (target.executable as { path: string }).path, arguments: [...controls, ...command], cwd: root, environment, environmentMode:'explicit', execution:context.execution, timeoutMs: 120000, outputLimit: 12000 }, context.signal);

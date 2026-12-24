@@ -1,3 +1,4 @@
+const {repositoryWork}=require('../lib/node/harness/modules/repository-workflow-state');
 require('reflect-metadata');
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
@@ -32,8 +33,8 @@ test('explicit workflow lineage pins development diff for review despite later H
  const repo=path.join(root,'repositories','back');await fs.mkdir(repo,{recursive:true});await fs.writeFile(path.join(root,'project.theia-workspace'),JSON.stringify({governedRepositories:[{id:'back',path:'repositories/back'}]}));
  const git=args=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim();git(['init','-b','main']);await fs.writeFile(path.join(repo,'app.txt'),'before\n');git(['add','.']);git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Initial']);const base=git(['rev-parse','HEAD']);
  await fs.writeFile(path.join(repo,'app.txt'),'after\n');git(['add','.']);git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Task']);const target=git(['rev-parse','HEAD']);
- const development={instanceId:'development',phase:'completed',branches:{back:{head:base,branch:'feature/task',base:'main'}},comparisons:[{resource:{type:'repository',id:'back'},baseline:base,target,origin:'development'}]};
- const task={id:'task',projectPath:root,workflowHistory:[development],workflow:{instanceId:'review',branches:{},input:{workflowRunId:'development'}}};const observer=new RepositoryWorkflowObserver();
+ const development={instanceId:'development',phase:'completed',state: {'repository-work': {back:{head:base,branch:'feature/task',base:'main'}}},comparisons:[{resource:{type:'repository',id:'back'},baseline:base,target,origin:'development'}]};
+ const task={id:'task',projectPath:root,workflowHistory:[development],workflow:{instanceId:'review',state: {'repository-work': {}},input:{workflowRunId:'development'}}};const observer=new RepositoryWorkflowObserver();
  assert.equal(repositoryComparison(task,'back').baseline,base);assert.equal(observer.context(task).repositories[0].targetCommit,target);
  let result=await observer.capture(task,new AbortController().signal);assert.equal(result.data.repositories[0].files[0].path,'app.txt');assert.match(result.summary,/app.txt/);
  await fs.writeFile(path.join(repo,'later.txt'),'Unrelated later change');git(['add','.']);git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Later']);result=await observer.capture(task,new AbortController().signal);assert.deepEqual(result.data.repositories[0].files.map(file=>file.path),['app.txt']);
@@ -41,7 +42,7 @@ test('explicit workflow lineage pins development diff for review despite later H
  const read=async args=>JSON.parse(await executor.execute(args,await executor.prepare(args,context),context));const summary=await read({repository:'back',path:''});assert.equal(summary.baseCommit,base);assert.equal(summary.targetCommit,target);assert.equal(summary.patch,undefined);assert.ok(summary.statistics);
  const patch=await read({repository:'back',path:'app.txt',view:'patch'});assert.match(patch.patch,/after/);assert.doesNotMatch(patch.patch,/later/);
  task.workflow.input=undefined;assert.equal(repositoryComparison(task,'back'),undefined,'unrelated history cannot supply a baseline');
- task.workflow.input={workflowRunId:'development'};task.workflow.branches.back={head:target,base:'main',branch:'feature/new'};assert.equal(repositoryComparison(task,'back').baseline,target,'current work has its own baseline');
+ task.workflow.input={workflowRunId:'development'};repositoryWork(task.workflow).back={head:target,base:'main',branch:'feature/new'};assert.equal(repositoryComparison(task,'back').baseline,target,'current work has its own baseline');
 });
 
 test('task acceptance persists across workflow changes, retains omitted goals and requires acknowledgement to close unresolved work',async t=>{
@@ -50,10 +51,10 @@ test('task acceptance persists across workflow changes, retains omitted goals an
  let task=runtime.create(root);store.putMessage({id:'user',taskId:task.id,role:'user',text:'Change the code and verify production.',createdAt:1});
  const item=(id,status)=>({id,text:id,status,explanation:status==='met'?'Verified source result.':'Production was not checked.',references:['user']});
  task.acceptance=updateAcceptance(task,[item('source','met'),item('production','not_verified')],store);store.putTask(task);
- task=store.task(task.id);task.workflow={instanceId:'review',phase:'completed',branches:{}};store.putTask(task);task.acceptance=updateAcceptance(task,[item('source','met')],store);store.putTask(task);assert.equal(store.task(task.id).acceptance.criteria.length,2);
- assert.equal(new ResultCompletionPolicy().closes({...task,completion:'on-result'},{state:'completed'}),false);assert.throws(()=>runtime.complete(task.id),/remaining acceptance/);assert.throws(()=>runtime.complete(task.id,0),/remaining acceptance/);
+ task=store.task(task.id);task.workflow={instanceId:'review',phase:'completed',state: {'repository-work': {}}};store.putTask(task);task.acceptance=updateAcceptance(task,[item('source','met')],store);store.putTask(task);assert.equal(store.task(task.id).acceptance.criteria.length,2);
+ assert.equal(new ResultCompletionPolicy().closes({...task,completion:'on-result'},{state:'completed'}),true);assert.throws(()=>runtime.complete(task.id),/remaining acceptance/);assert.throws(()=>runtime.complete(task.id,0),/remaining acceptance/);
  const before=structuredClone(task.acceptance);assert.throws(()=>updateAcceptance(task,[{...item('source','met'),references:['invented']}],store),/valid/);assert.deepEqual(task.acceptance,before);
- invalidateAcceptance(task,'Implementation requested again');assert.equal(task.acceptance.criteria[0].status,'not_verified');store.putTask(task);
+ invalidateAcceptance(task,['implementation'],'Implementation requested again');assert.equal(task.acceptance.criteria[0].status,'met');store.putTask(task);
  runtime.complete(task.id,task.acceptance.revision);const closed=store.task(task.id);assert.ok(closed.closedAt);assert.equal(closed.acceptance.criteria[1].status,'not_verified');assert.ok(store.events(task.id).some(event=>event.type==='task.closed'&&event.data.remainingAcknowledged));
 });
 

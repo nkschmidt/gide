@@ -173,3 +173,10 @@ test('a fresh project gets executable Git methods from IDE templates without the
  assert.ok(commit.tools.includes('builtin.git#command'));assert.ok(commit.tools.includes('builtin.git#diff'));
  assert.doesNotMatch(JSON.stringify(workflow),/git\.commit_changeset|task-owned edits/);
 });
+
+test('explicit result checks copy from IDE templates, remain editable and validate independently from tools',async t=>{
+ const root=await fixture(t),repository=new WorkflowRepository();let view=await repository.get(root,'development');const plan=view.steps.find(step=>step.id==='changeset');
+ assert.deepEqual(plan.resultChecks,['changeset-plan']);const changes=draft(view);changes.steps.find(step=>step.id==='changeset').resultChecks=[];await repository.save(root,changes);
+ view=await repository.get(root,'development');assert.deepEqual(view.steps.find(step=>step.id==='changeset').resultChecks,[]);assert.deepEqual(DevelopmentWorkflow.steps.find(step=>step.id==='changeset').resultChecks,['changeset-plan']);
+ const invalid=draft(view);invalid.steps[0].resultChecks=['duplicate','duplicate'];await assert.rejects(()=>repository.save(root,invalid),/result checks/);
+});

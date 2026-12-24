@@ -34,7 +34,7 @@ test('ordinary Git stages explicit additions and deletions; PR publishes only th
     await writeFile(join(project, 'project.theia-workspace'), JSON.stringify({ governedRepositories: [{ id: 'back', path: repo }] }));
 
     const registry = new ToolRegistry();
-    registerGitDelivery(registry, { branch: () => branch });
+    registerGitDelivery(registry, { store: { task: () => ({workflow:{state:{'repository-work':{back:branch}}}}) } });
     assert.throws(()=>registry.get('git_commit_changeset'));
     const context = { projectPath: project, signal: new AbortController().signal, taskId: 'task' };
     const command = new (require('../lib/node/harness/modules/git-command').GitCommand)();

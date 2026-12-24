@@ -14,10 +14,10 @@ export function requestProgress(action: Action): string { return progressDigest(
 export function taskProgressCheckpoint(task: Task, observations?: Record<string, unknown>): string | undefined {
     const workflow = task.workflow;
     if (!workflow && !Object.keys(observations || {}).length) return undefined;
-    return progressDigest({ workflow: workflow ? { instance: workflow.instanceId, step: workflow.steps[workflow.index]?.id, index: workflow.index, phase: workflow.phase, ready: workflow.ready?.map(item => [item.index, item.status]), done: workflow.pending?.done.map(item => [item.index, item.status]), branches: workflow.branches } : undefined, observations: Object.keys(observations || {}).length ? observations : undefined });
+    return progressDigest({ workflow: workflow ? { instance: workflow.instanceId, step: workflow.steps[workflow.index]?.id, index: workflow.index, phase: workflow.phase, ready: workflow.ready?.map(item => [item.index, item.status]), done: workflow.pending?.done.map(item => [item.index, item.status]), state: workflow.state } : undefined, observations: Object.keys(observations || {}).length ? observations : undefined });
 }
 export function captureToolProgress(executor: Pick<ToolExecutor, 'progress' | 'turnControl' | 'interaction'>, action: Action, result: string, task: Task, passed = true, humanResponse = false): ActionProgress {
-    if (!passed) return { eligible: false, failed: true, request: requestProgress(action) };
+    if (!passed) return { eligible: false, request: requestProgress(action) };
     try {
         const evidence = humanResponse ? { request: {}, value: result } : executor.progress ? executor.progress.observe(action.args, action.prepared || {}, result) : { request: executor.turnControl || executor.interaction ? {} : action.args };
         if (!evidence) return { eligible: false };

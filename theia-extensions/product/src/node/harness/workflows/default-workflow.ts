@@ -47,6 +47,7 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
         },
         {
             "id": "changeset",
+            "resultChecks": ["changeset-plan"],
             "tools": initialStepTools("development", "changeset"),
             "title": "Prepare the ChangeSet",
             "instructions": "Create a task-specific Markdown file under changesets/ in the project folder, using a unique descriptive filename. Describe the problem, key idea, scope and exclusions, current approach, proposed changes per repository/module/file or symbol, dependencies, data/API impacts, planned base and feature branches, risks and verification plan. State the expected behavior and acceptance criteria precisely. Reference the studied project patterns and source examples. Distinguish confirmed implementation targets from provisional ones; resolve blocking uncertainty rather than inventing file locations. Include a scoped checklist of changes. Show the user a concise summary and a link to the saved Markdown file in chat, then wait for explicit approval of this revision. If scope or approach changes later, revise the ChangeSet and obtain approval again before implementing the deviation.",

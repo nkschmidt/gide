@@ -1,3 +1,4 @@
+const {repositoryWork}=require('../lib/node/harness/modules/repository-workflow-state');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
 require('reflect-metadata');
@@ -39,8 +40,8 @@ test('runtime runs Git reads automatically and pauses a switch until its exact p
  await runtime.respondInteraction(request.id,{approved:true});await until(()=>store.task(task.id).state==='completed');assert.equal(f.git(['branch','--show-current']).trim(),'feature');assert.equal(runtime.snapshot(task.id).actions.length,2);
 });
 test('ordinary Git commands do not depend on workflow branch ownership',async t=>{
- const f=await fixture(t);const task={workflow:{branches:{back:{branch:'main',base:'main',head:f.git(['rev-parse','HEAD']).trim()}}}};
- const guard={store:{task:()=>task},branch:()=>task.workflow.branches.back};const tool=new GitCommand();
+ const f=await fixture(t);const task={workflow:{state: {'repository-work': {back:{branch:'main',base:'main',head:f.git(['rev-parse','HEAD']).trim()}}}}};
+ const guard={store:{task:()=>task},branch:()=>repositoryWork(task.workflow).back};const tool=new GitCommand();
  assert.ok(await tool.prepare({repository:'back',arguments:['switch','feature']},{...f.context,taskId:'bound-task'}));
  assert.ok(await tool.prepare({repository:'back',arguments:['update-ref','refs/heads/main','HEAD']},{...f.context,taskId:'bound-task'}));
 });
@@ -113,7 +114,7 @@ test('read-only Git commands keep their category across the path delimiter and d
     assert.equal(gitCategory(gitArguments(['branch', '--', 'new-branch'])), 'local');
     assert.throws(() => gitArguments(['diff', '--', '../outside']), /Arguments/);
     assert.throws(() => gitArguments(['diff', '--', '.git/config']), /Arguments/);
-    const workflow = { store: { task: () => ({ workflow: { branches: {} } }) }, branch: () => undefined };
+    const workflow = { store: { task: () => ({ workflow: { state: {'repository-work': {}} } }) }, branch: () => undefined };
     const tool = new GitCommand();
     const context = { ...f.context, taskId: 'code-review' };
     await fs.writeFile(path.join(f.repo, 'app.txt'), 'reviewed change\n');
@@ -141,7 +142,7 @@ test('real Git output options cannot hide behind log formatting or merge flags',
 
 test('unknown Git flags are policy controlled even in read-only workflows; hard boundaries remain',async t=>{
  const {DefaultPolicy}=require('../lib/node/harness/core/tool-access');const f=await fixture(t);
- const workflow={store:{task:()=>({workflow:{branches:{}}})},branch:()=>undefined};const tool=new GitCommand();const context={...f.context,taskId:'review'};
+ const workflow={store:{task:()=>({workflow:{state: {'repository-work': {}}}})},branch:()=>undefined};const tool=new GitCommand();const context={...f.context,taskId:'review'};
  const args={repository:'back',arguments:['log','--no-walk=unsorted','HEAD']};
  const prepared=await tool.prepare(args,context);assert.deepEqual(prepared.target.operation.unrecognizedFlags,['--no-walk=unsorted']);
  const policy=new DefaultPolicy();assert.equal(policy.check({args,prepared},tool.access),'approve');
@@ -174,4 +175,11 @@ test('branch listing with multiple patterns is a read and preserves repository r
  const before=f.git(['show-ref']);const prepared=await f.tool.prepare(args,f.context);
  assert.equal(prepared.target.category,'read');assert.equal(prepared.target.operation.unrecognizedFlags,undefined);
  const result=JSON.parse(await f.tool.execute(args,prepared,f.context));assert.equal(result.exitCode,0);assert.match(result.output,/main/);assert.match(result.output,/feature/);assert.equal(f.git(['show-ref']),before);
+});
+
+test('native Git readers overlap and an ordinary writer waits for the shared source lease',async t=>{
+ const f=await fixture(t),native=require('../lib/node/harness/modules/native-process'),original=native.runNative;let entered=0,release;const hold=new Promise(resolve=>{release=resolve;});const events=[];
+ t.mock.method(native,'runNative',async(...args)=>{const write=args[0].arguments.includes('add');events.push(write?'write':'read');if(!write){entered++;await hold;}return original(...args);});
+ const read={repository:'back',arguments:['status','--short']},write={repository:'back',arguments:['add','--','app.txt']};const [one,two,mutation]=await Promise.all([f.tool.prepare(read,f.context),f.tool.prepare(read,f.context),f.tool.prepare(write,f.context)]);
+ const a=f.tool.execute(read,one,f.context),b=f.tool.execute(read,two,f.context);registerCleanup(t,()=>release());await until(()=>entered===2);const c=f.tool.execute(write,mutation,f.context);await sleep(30);assert.deepEqual(events,['read','read']);release();await Promise.all([a,b,c]);assert.deepEqual(events,['read','read','write']);
 });

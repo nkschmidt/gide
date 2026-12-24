@@ -102,7 +102,7 @@ test('versioned tool loader reuses exact revisions, retries races, and fails clo
 
 for (const mode of ['success','failure','unmet','denied']) test('ordered barrier '+mode+' controls dependent operations through executor metadata',async t=>{
  const executed=[];const {SafeToolError}=require('../lib/node/harness/modules/file-tools');
- const f=await fixture(t,[{name:'barrier',parallel:false,turnControl:true,batchControl:'ordered-barrier',decision:mode==='denied'?'deny':'allow',results:{failed:action=>action.result==='unmet'},execute:async()=>{executed.push('barrier');if(mode==='failure')throw new SafeToolError('Prerequisite failed');return mode==='unmet'?'unmet':'ready';}},{name:'dependent',effects:['write'],execute:async()=>{executed.push('dependent');return 'done';}}],['barrier','dependent']);
+ const f=await fixture(t,[{name:'barrier',parallel:false,turnControl:true,batchControl:'ordered-barrier',decision:mode==='denied'?'deny':'allow',results:{outcome:action=>({status:action.result==='unmet'?'failed':'succeeded'})},execute:async()=>{executed.push('barrier');if(mode==='failure')throw new SafeToolError('Prerequisite failed');return mode==='unmet'?'unmet':'ready';}},{name:'dependent',effects:['write'],execute:async()=>{executed.push('dependent');return 'done';}}],['barrier','dependent']);
  await wait(()=>f.store.task(f.task.id).state==='completed');
  assert.deepEqual(executed,mode==='success'?['barrier','dependent']:mode==='denied'?[]:['barrier']);
  assert.equal(f.runtime.snapshot(f.task.id).actions[1].state,mode==='success'?'succeeded':'cancelled');

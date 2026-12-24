@@ -6,10 +6,10 @@ const file='repositories/back/app.ts';
 const action={id:'read',tool:'files',handlerTool:'files_read',args:{paths:[file]},state:'succeeded',prepared:{files:[{inputPath:file,repository:'back',digest:'verified-digest'}]},result:JSON.stringify({files:[{path:file,content:'source',digest:'verified-digest'}]})};
 test('read outcome semantics ignore contradictory UI fields and retain per-file errors',()=>{
  const tool=new ReadFilesExecutor();
- assert.equal(tool.results.failed({...action,readFiles:[{path:file,status:'failed'}]}),false);
+ assert.equal(tool.results.outcome({...action,readFiles:[{path:file,status:'failed'}]}).status,'succeeded');
  const failed={...action,result:JSON.stringify({files:[{path:file,error:'Access denied'}]}),readFiles:[{path:file,status:'read'}]};
- assert.equal(tool.results.failed(failed),true);assert.equal(tool.results.project(failed).readFiles[0].status,'failed');
- assert.equal(tool.results.failed({...action,result:'malformed'}),true);
+ assert.equal(tool.results.outcome(failed).status,'failed');assert.equal(tool.results.project(failed).readFiles[0].status,'failed');
+ assert.equal(tool.results.outcome({...action,result:'malformed'}).status,'failed');
  assert.equal(tool.results.project({...action,state:'failed',result:undefined,error:'Changed after review'}).readFiles[0].error,'Changed after review');
  assert.equal(fileReadResults('{"files":[{"path":"missing-outcome"}]}'),undefined);
 });

@@ -1,6 +1,6 @@
 export const WorkflowService = Symbol('WorkflowService');
 export const WorkflowServicePath = '/services/governed-workflows';
-export interface WorkflowStep { id: string; title: string; instructions: string; definitionOfReady: string[]; definitionOfDone: string[]; tools?: string[]; approval: boolean; enabled: boolean; dependsOn?: string[]; reworkTargets?: string[]; reviewEvidence?: string[]; }
+export interface WorkflowStep { id: string; title: string; instructions: string; definitionOfReady: string[]; definitionOfDone: string[]; tools?: string[]; approval: boolean; enabled: boolean; dependsOn?: string[]; reworkTargets?: string[]; reviewEvidence?: string[]; resultChecks?: string[]; }
 export interface WorkflowEvidenceProvider { id: string; name: string; description: string; }
 export type StepField = Exclude<keyof WorkflowStep, 'id'>;
 export interface WorkflowDefinition { id: string; version: string; name: string; description: string; nextWorkflows?: string[]; steps: WorkflowStep[]; }
@@ -11,6 +11,7 @@ export interface WorkflowSummary { id: string; name: string; description: string
 export interface WorkflowCreate { name: string; description: string; sourceId?: string; }
 export interface WorkflowIssue { stepId?: string; field: string; message: string; }
 export interface WorkflowService {
+    resultValidators(projectPath: string): Promise<WorkflowEvidenceProvider[]>;
     evidenceProviders(projectPath: string): Promise<WorkflowEvidenceProvider[]>;
     initialize(projectPath: string): Promise<void>;
     list(projectPath: string): Promise<WorkflowSummary[]>;
@@ -18,8 +19,8 @@ export interface WorkflowService {
     get(projectPath: string, id?: string): Promise<WorkflowView>;
     save(projectPath: string, draft: WorkflowDraft): Promise<WorkflowView>;
 }
-export const StepFields: StepField[] = ['title', 'instructions', 'definitionOfReady', 'definitionOfDone', 'tools', 'approval', 'enabled', 'dependsOn', 'reworkTargets', 'reviewEvidence'];
-export function editableStep(step: WorkflowStep): WorkflowStep { return { id: step.id, title: step.title, instructions: step.instructions, definitionOfReady: [...step.definitionOfReady], definitionOfDone: [...step.definitionOfDone], ...(step.tools !== undefined ? { tools: [...step.tools] } : {}), ...(step.dependsOn !== undefined ? { dependsOn: [...step.dependsOn] } : {}), ...(step.reworkTargets !== undefined ? { reworkTargets: [...step.reworkTargets] } : {}), ...(step.reviewEvidence !== undefined ? { reviewEvidence: [...step.reviewEvidence] } : {}), approval: step.approval, enabled: step.enabled }; }
+export const StepFields: StepField[] = ['title', 'instructions', 'definitionOfReady', 'definitionOfDone', 'tools', 'approval', 'enabled', 'dependsOn', 'reworkTargets', 'reviewEvidence', 'resultChecks'];
+export function editableStep(step: WorkflowStep): WorkflowStep { return { id: step.id, title: step.title, instructions: step.instructions, definitionOfReady: [...step.definitionOfReady], definitionOfDone: [...step.definitionOfDone], ...(step.tools !== undefined ? { tools: [...step.tools] } : {}), ...(step.dependsOn !== undefined ? { dependsOn: [...step.dependsOn] } : {}), ...(step.reworkTargets !== undefined ? { reworkTargets: [...step.reworkTargets] } : {}), ...(step.resultChecks !== undefined ? { resultChecks: [...step.resultChecks] } : {}), ...(step.reviewEvidence !== undefined ? { reviewEvidence: [...step.reviewEvidence] } : {}), approval: step.approval, enabled: step.enabled }; }
 export function workflowIssues(steps: WorkflowStep[]): WorkflowIssue[] {
     const issues: WorkflowIssue[] = []; const ids = new Set<string>();
     if (!Array.isArray(steps) || steps.length > 30) return [{ field: 'steps', message: 'A workflow can contain up to 30 steps.' }];
@@ -35,6 +36,7 @@ export function workflowIssues(steps: WorkflowStep[]): WorkflowIssue[] {
         }
         if (typeof step.enabled !== 'boolean' || typeof step.approval !== 'boolean') issues.push({ stepId: step.id, field: 'enabled', message: 'Enabled and confirmation settings must be boolean values.' });
         if (step.reviewEvidence !== undefined && (!Array.isArray(step.reviewEvidence) || step.reviewEvidence.length > 20 || new Set(step.reviewEvidence).size !== step.reviewEvidence.length || step.reviewEvidence.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,99}$/.test(id)))) issues.push({ stepId: step.id, field: 'reviewEvidence', message: 'Choose up to 20 unique review safeguards.' });
+        if (step.resultChecks !== undefined && (!Array.isArray(step.resultChecks) || step.resultChecks.length > 20 || new Set(step.resultChecks).size !== step.resultChecks.length || step.resultChecks.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,99}$/.test(id)))) issues.push({ stepId: step.id, field: 'resultChecks', message: 'Choose up to 20 unique result checks.' });
         if (!Array.isArray(step.tools) || step.tools.length > 200 || new Set(step.tools).size !== step.tools.length || step.tools.some(id => typeof id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,99}(?:#[a-z][a-z0-9_]{0,31})?$/.test(id) || id.includes('..'))) issues.push({ stepId: step.id, field: 'tools', message: 'Choose up to 200 unique tool IDs.' });
     }
     for (let index = 0; index < steps.length; index++) {

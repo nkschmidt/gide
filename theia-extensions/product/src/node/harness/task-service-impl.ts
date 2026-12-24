@@ -1,3 +1,4 @@
+import { developmentWorkflowFeature, createDevelopmentResultValidators } from './modules/development-workflow-feature';
 import { ChangeSetArtifacts } from './modules/changeset-artifacts';
 import { RepositoryResearch, registerResearchBehavior, isResearchActive } from './modules/repository-research';
 import { developmentInstructions } from './modules/development-guidance';
@@ -73,7 +74,7 @@ export class TaskServiceImpl implements TaskService {
     private engine(): TaskRuntime {
         if (!this.runtime) {
             this.store = new SqliteStore(governedDataDirectory('runtime', 'tasks.sqlite'));
-            const tools = this.tools; tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(), new ChangeSetArtifacts());
+            const tools = this.tools; tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(), new ChangeSetArtifacts(), [developmentWorkflowFeature], createDevelopmentResultValidators());
             const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources); const maintenance = new ContextMaintenance(this.store,sources,taskMemory); tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
             if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, {list:project=>tools.environments!.profiles(project)}) });
             tools.registerModule({ id: 'builtin.files', version: '1.0.0', register: registry => registry.register(new ReadFilesExecutor()) });

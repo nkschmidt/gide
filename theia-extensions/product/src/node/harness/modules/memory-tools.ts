@@ -13,7 +13,7 @@ import { HarnessStore, ToolContext, ToolDefinition, ToolExecutor, ToolRegistry }
 import { SafeToolError } from './file-tools';
 import { resolveRepositoryTarget } from './repository-tools';
 import { ProjectMemory } from './project-memory';
-import { WorkflowEngine } from '../core/workflow-engine';
+import { WorkflowOperationAccess } from '../core/workflow-features';
 
 function keys(args: Record<string, unknown>, expected: string[]): void {
     if (Object.keys(args).length !== expected.length || expected.some(key => !(key in args))) throw new SafeToolError('Invalid project context parameters.');
@@ -24,7 +24,7 @@ interface Dependencies {
     memory: ProjectMemory; store: HarnessStore; taskMemory?: TaskContextMemory; maintenance?: ContextMaintenance;
     index(project: string, signal: AbortSignal, repositories?: readonly string[]): Promise<ProjectContextIndex>;
     analyze(project: string, repository: string): Promise<Task>;
-    workflow?: WorkflowEngine;
+    workflow?: WorkflowOperationAccess;
 }
 class MemoryExecutor implements ToolExecutor {
     get progress(): ToolProgressReporter | undefined {

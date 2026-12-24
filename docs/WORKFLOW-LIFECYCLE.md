@@ -28,3 +28,13 @@ The final report uses the ordinary step-approval protocol and repository evidenc
 `BuiltinWorkflowTemplates` is the IDE-owned template catalog. Project creation explicitly copies every template into the new project's workflow documents. These are independent editable copies, with no inheritance, locked steps or automatic updates from later IDE templates. Reads never create or restore workflow files. Initializing a project again leaves existing documents intact.
 
 Only current storage formats are supported. The task database uses schema 7; earlier database versions and inline tool-result records are rejected without conversion. Project workspaces must declare their connected repositories explicitly. No runtime migrations, old workspace reconciliation or read-time result normalization are supported.
+
+## Responsibilities and extension contracts
+
+The model chooses actions, arguments, assessments and rework requests from the current step. The engine validates requests, policies, revisions and state transitions; it never chooses a repository operation to fulfill the task. Tool availability describes capability, not a mandatory process.
+
+`StepResultValidator` checks only explicit step `resultChecks`. Missing validators fail closed. `WorkflowFeature` contributes module guidance without selecting model actions. `WorkflowStateStore` persists namespaced feature state that the engine treats as opaque. The development module owns agreed ChangeSet scope constraints and the Git module owns branch records; neither is encoded in the state machine. Artifact providers own document formats, while the engine retains artifact identity and digest for approval checks.
+
+Acceptance assessments and evidence freshness are separate. Rework marks only evidence depending on invalidated steps stale; the model’s statuses and explanations remain unchanged until the model reassesses them. Automatic execution completion is independent of task-goal completeness: deferred or unverified goals remain recorded when an execution closes, allowing the next scheduled occurrence. Pending interactions, tool approvals, required workflow reviews and lifecycle obligations still prevent premature completion.
+
+Each tool action has a typed execution outcome independent of transport success and progress metrics. Barrier failure and standalone-run failure use that outcome. Scheduling and loop detection derive their own observations without becoming the authority for execution dependencies. Resource lock providers allow shared reads and exclusive mutations under stable canonical keys; repository adapters retain their state rechecks and policy boundaries.

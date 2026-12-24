@@ -1,6 +1,6 @@
 import { WorkflowStep } from './workflow-service';
-export const WorkflowOperations = ['changeset-write', 'branch-create', 'repository-edit', 'memory-update', 'repository-publish'] as const;
-export type WorkflowOperation = typeof WorkflowOperations[number];
+/** Capability IDs are owned by installed features, not enumerated by the engine. */
+export type WorkflowOperation = string;
 export interface CriterionResult { index: number; status: 'met' | 'unmet' | 'not_applicable'; explanation: string; references: string[]; }
 export interface WorkflowArtifact { path: string; digest: string; }
 export interface ResourceComparison { resource: { type: string; id: string }; baseline: string; target?: string; origin: string; }
@@ -12,7 +12,7 @@ export interface WorkflowRun {
     id: string; name: string; definitionRevision: number; steps: WorkflowStep[]; index: number;
     phase: 'draft' | 'active' | 'blocked' | 'review' | 'completed'; revision: number;
     ready?: CriterionResult[]; pending?: WorkflowStepResult; results: WorkflowStepResult[];
-    notice?: string; branches: Record<string, { branch: string; base: string; head: string }>;
+    notice?: string; state: Record<string, unknown>;
     waitingFor?: string;
     history?: { result: WorkflowStepResult; invalidatedAt: number; reason: string }[];
     discussion?: boolean;

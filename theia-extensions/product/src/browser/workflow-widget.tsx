@@ -16,6 +16,7 @@ export class WorkflowWidget extends ReactWidget {
     @inject(WorkflowService) protected readonly workflows: WorkflowService;
     @inject(ProjectToolService) protected readonly projectTools: ProjectToolService;
     protected evidenceProviders: WorkflowEvidenceProvider[] = [];
+    protected resultValidators: WorkflowEvidenceProvider[] = [];
     protected tools: SavedTool[] = []; protected unavailableTools: ToolProblem[] = [];
     @inject(WorkspaceService) protected readonly workspace: WorkspaceService;
     @inject(CommandService) protected readonly commands: CommandService;
@@ -54,7 +55,7 @@ export class WorkflowWidget extends ReactWidget {
     protected async load(id = this.view?.id || 'development'): Promise<void> {
         if (this.dirty && !await new ConfirmDialog({ title: 'Reload saved workflow', msg: 'Replace your unsaved draft with the saved project workflow?', ok: 'Reload saved', cancel: 'Keep editing' }).open()) return;
         this.busy = true; this.error = ''; this.update();
-        try { this.evidenceProviders = await this.workflows.evidenceProviders(this.project); const catalog = await this.projectTools.list(this.project); this.tools = catalog.tools; this.unavailableTools = catalog.unavailable; this.catalog = await this.workflows.list(this.project); this.accept(await this.workflows.get(this.project, id)); this.screen = 'edit'; this.notice = ''; }
+        try { this.evidenceProviders = await this.workflows.evidenceProviders(this.project); this.resultValidators = await this.workflows.resultValidators(this.project); const catalog = await this.projectTools.list(this.project); this.tools = catalog.tools; this.unavailableTools = catalog.unavailable; this.catalog = await this.workflows.list(this.project); this.accept(await this.workflows.get(this.project, id)); this.screen = 'edit'; this.notice = ''; }
         catch (error) { this.error = error instanceof Error ? error.message : 'Could not load the project workflow.'; }
         finally { this.busy = false; this.update(); }
     }
@@ -170,6 +171,7 @@ export class WorkflowWidget extends ReactWidget {
             {this.renderCriteria('definitionOfDone', 'Definition of Done', 'What must be true for this step to be considered complete. Record evidence when checking these criteria.')}
             {this.renderStepLinks('dependsOn', 'Depends on steps')}
             {this.renderStepLinks('reworkTargets', 'Steps to revisit for changes')}
+            <fieldset className="workflow-tools"><legend>Result checks</legend><p>Explicit requirements for this step result. Available tools do not add requirements.</p><div className="workflow-step-links">{(selected.resultChecks || []).map(id => <button type="button" className="context-secondary" key={id} disabled={this.busy} onClick={() => this.change('resultChecks', selected.resultChecks!.filter(value => value !== id))}>{this.resultValidators.find(item => item.id === id)?.name || id} ×</button>)}</div><label className="workflow-field">Add result check<select aria-label="Add result check" value="" disabled={this.busy} onChange={event => { if (event.currentTarget.value) this.change('resultChecks', [...selected.resultChecks || [], event.currentTarget.value]); }}><option value="">Choose a result check…</option>{this.resultValidators.filter(item => !selected.resultChecks?.includes(item.id)).map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>{this.fieldError('resultChecks')}</fieldset>
             {selected.approval && <fieldset className="workflow-tools"><legend>Review safeguards</legend><p>Capture evidence with the report. Approval and later completion are rejected if the reviewed state changes.</p><div className="workflow-step-links">{(selected.reviewEvidence || []).map(id => <button type="button" className="context-secondary" key={id} disabled={this.busy} onClick={() => this.change('reviewEvidence', selected.reviewEvidence!.filter(value => value !== id))}>{this.evidenceProviders.find(item => item.id === id)?.name || id} ×</button>)}</div><label className="workflow-field">Add safeguard<select aria-label="Add review safeguard" value="" disabled={this.busy} onChange={event => { if (event.currentTarget.value) this.change('reviewEvidence', [...selected.reviewEvidence || [], event.currentTarget.value]); }}><option value="">Choose a safeguard…</option>{this.evidenceProviders.filter(item => !selected.reviewEvidence?.includes(item.id)).map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>{this.fieldError('reviewEvidence')}</fieldset>}
 
             <fieldset className="workflow-tools"><legend>Tools</legend><p>Add tools available to the model during this step. Their access rules and repository checks still apply.</p>

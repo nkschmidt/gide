@@ -4,5 +4,5 @@ export interface TaskCompletionPolicy {
     closes(task: Task, run: Run): boolean;
 }
 export class ResultCompletionPolicy implements TaskCompletionPolicy {
-    closes(task: Task, run: Run): boolean { return !task.acceptance?.criteria.some(item => item.status !== 'met') && task.completion === 'on-result' && run.state === 'completed' && (!task.workflow || task.workflow.phase === 'completed'); }
+    closes(task: Task, run: Run): boolean { return task.completion === 'on-result' && run.state === 'completed' && (!task.workflow || task.workflow.phase === 'completed'); }
 }

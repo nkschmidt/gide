@@ -16,7 +16,7 @@ import { ModelConnectionError } from '../../../common/model-connection';
 import { ModelProviderSource } from './model-providers';
 import { workflowInputOverview } from './workflow-input';
 import { WorkflowToolScope } from './workflow-tool-scope';
-import { isTaskClosed } from '../../../common/task-service';
+import { isTaskClosed, acceptanceUnresolved } from '../../../common/task-service';
 import { randomUUID, createHash } from 'crypto';
 import { Action, Run, Task, TaskSnapshot } from '../../../common/task-service';
 import { HarnessStore, ModelProtocolError, OutputFilter, Policy, ProjectContextSource, ToolContext, ToolRegistry } from './contracts';
@@ -119,11 +119,11 @@ export class TaskRuntime {
         this.ensureIdle(taskId);
         this.tools.lifecycle?.assertSettled(task);
         if (task.workflow && task.workflow.phase !== 'completed') throw new Error('Complete the active workflow before closing the task.');
-        if (task.acceptance?.criteria.some(item => item.status !== 'met') && acceptanceRevision !== task.acceptance.revision) throw new Error('Review the remaining acceptance items before closing this task.');
+        if (task.acceptance?.criteria.some(acceptanceUnresolved) && acceptanceRevision !== task.acceptance.revision) throw new Error('Review the remaining acceptance items before closing this task.');
         this.store.transaction(() => {
             task.closedAt = Date.now(); task.updatedAt = task.closedAt; task.state = 'completed'; task.draft = '';
             this.interactions.invalidate(task.id, () => true); this.store.putTask(task);
-            this.store.event(task.id, undefined, 'task.closed', { ...(task.acceptance ? { acceptance: task.acceptance, remainingAcknowledged: task.acceptance.criteria.some(item => item.status !== 'met') } : {}) });
+            this.store.event(task.id, undefined, 'task.closed', { ...(task.acceptance ? { acceptance: task.acceptance, remainingAcknowledged: task.acceptance.criteria.some(acceptanceUnresolved) } : {}) });
         });
     }
     executionHistory(taskId:string,before?:number){if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new Error('Invalid execution history cursor.');const items=this.store.executions(taskId,before).map(({context,...execution})=>({...execution,state:context.state,closedAt:context.closedAt}));return{items,nextBefore:items.length===50&&items[0].number>1?items[0].number:undefined};}
@@ -324,6 +324,7 @@ export class TaskRuntime {
     private putAction(action:Action):void {
         let results:import('./tool-results').ToolResultSemantics|undefined;
         try{results=this.tools.registration(action.tool,this.store.task(action.taskId).projectPath,action.method).executor.results;}catch{/* Persist terminal state even if the capability was removed. */}
+        if (!action.outcome && ['succeeded','failed','denied','cancelled','interrupted'].includes(action.state)) action.outcome = { status: action.state === 'succeeded' ? 'succeeded' : ['cancelled','interrupted'].includes(action.state) ? 'cancelled' : 'failed' };
         if(results?.project)action.presentation=results.project(action);
         if(action.state==='succeeded'&&results?.handoff)action.handoff=results.handoff(action);
         this.store.putAction(action);
@@ -443,7 +444,11 @@ export class TaskRuntime {
                 }); return false;
             }
             const result = this.filter.filter(raw);
-            action.progress = captureToolProgress(executor, action, result, this.store.task(task.id), this.executions.get(task.projectPath, execution.id)?.state === 'passed' && !executor.results?.failed?.({...action,result}));
+            const nativeState = this.executions.get(task.projectPath, execution.id)?.state;
+            const semantic = executor.results?.outcome?.({ ...action, result });
+            if (semantic && !['succeeded','failed','cancelled'].includes(semantic.status)) throw new SafeToolError('Installed executor returned an invalid execution outcome.');
+            action.outcome = nativeState !== 'passed' ? { status: nativeState === 'cancelled' ? 'cancelled' : 'failed' } : semantic || { status: 'succeeded' };
+            action.progress = captureToolProgress(executor, action, result, this.store.task(task.id), action.outcome.status === 'succeeded');
             this.store.transaction(() => { action.state = 'succeeded'; action.result = result; action.handoff=executor.results?.handoff?.(action); action.updatedAt = Date.now(); this.putAction(action); publish(result); this.store.event(action.taskId, run.id, 'action.succeeded', { actionId: action.id }); });
             return true;
         } catch (error) {
@@ -453,7 +458,7 @@ export class TaskRuntime {
             const code = (error as NodeJS.ErrnoException)?.code;
             const cancelled = !!action.executionId && this.executions.get(task.projectPath, action.executionId)?.state === 'cancelled';
             const safe = cancelled ? 'Execution cancelled. Completed side effects were not rolled back.' : error instanceof Error && error.name === 'SafeToolError' ? error.message : code === 'ENOENT' ? 'File or directory not found. List the repository to discover existing paths.' : code === 'ENOTDIR' ? 'The requested path is not a directory.' : code === 'EACCES' || code === 'EPERM' ? 'The operating system denied access to this path.' : 'The action could not be completed safely.';
-            this.store.transaction(() => { action.state = cancelled ? 'cancelled' : 'failed'; action.error = safe; action.updatedAt = Date.now(); this.putAction(action); publish(JSON.stringify({ error: safe })); this.store.event(action.taskId, run.id, 'action.failed', { actionId: action.id, error: safe }); });
+            this.store.transaction(() => { action.state = cancelled ? 'cancelled' : 'failed'; action.outcome = { status: cancelled ? 'cancelled' : 'failed' }; action.error = safe; action.updatedAt = Date.now(); this.putAction(action); publish(JSON.stringify({ error: safe })); this.store.event(action.taskId, run.id, 'action.failed', { actionId: action.id, error: safe }); });
             return true;
         }
     }
@@ -481,7 +486,7 @@ export class TaskRuntime {
                         const current = this.store.action(action.id);
                         if (!['requested', 'awaiting_approval'].includes(current.state)) return true;
                         const result = await this.dispatch(current, signal, shared.has(action.id) ? { results: deferred } : {});
-                        if (result && this.tools.registration(action.tool, taskForTools.projectPath, action.method).executor.batchControl === 'ordered-barrier' && (this.store.action(action.id).state !== 'succeeded' || this.store.action(action.id).progress?.failed)) {
+                        if (result && this.tools.registration(action.tool, taskForTools.projectPath, action.method).executor.batchControl === 'ordered-barrier' && (this.store.action(action.id).state !== 'succeeded' || this.store.action(action.id).outcome?.status !== 'succeeded')) {
                             for (const dependent of pending.slice(pending.findIndex(item => item.id === action.id) + 1)) {
                                 const cancelled = this.store.action(dependent.id); cancelled.state = 'cancelled'; cancelled.error = 'Preceding readiness barrier failed; this operation did not run.'; cancelled.updatedAt = Date.now(); this.putAction(cancelled); this.toolResult(cancelled, JSON.stringify({ error: cancelled.error }));
                             }
@@ -507,7 +512,7 @@ export class TaskRuntime {
                     run.outcome = task.workflow.waitingFor ? { kind: 'interaction', interactionId: task.workflow.waitingFor } : { kind: task.workflow.phase === 'blocked' ? 'blocked' : 'step_result' };
                     this.store.transaction(() => this.finish(run, state)); return;
                 }
-                if (run.kind === 'action') { this.store.transaction(() => this.finish(run, this.store.actions(runId).some(action => action.state === 'failed' || action.state === 'denied' || action.progress?.failed) ? 'failed' : 'completed')); return; }
+                if (run.kind === 'action') { this.store.transaction(() => this.finish(run, this.store.actions(runId).some(action => action.state === 'failed' || action.state === 'denied' || action.outcome?.status === 'failed') ? 'failed' : 'completed')); return; }
                 const requiredOutcome=task.workflow?undefined:this.tools.behaviors.forTask(task).beforeModel?.(task,()=>this.store.runs(task.id).flatMap(item=>this.store.actionRecords(item.id)));
                 if(requiredOutcome){if(requiredOutcome.state==='completed')await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{projectPath:task.projectPath,taskId:task.id,runId,signal,purpose:task.kind||'chat'});this.store.transaction(()=>this.finish(run,requiredOutcome.state,requiredOutcome.error));return;}
                 const progressState = this.runProgress.assess(task, run, this.store.actionRecords(run.id));

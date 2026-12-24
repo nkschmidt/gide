@@ -1,3 +1,4 @@
+import { createDevelopmentResultValidators } from '../modules/development-workflow-feature';
 import { injectable } from '@theia/core/shared/inversify';
 import { access, realpath } from 'fs/promises';
 import { resolve } from 'path';
@@ -8,6 +9,7 @@ import { createWorkflowObservers } from '../modules/repository-workflow-observer
 @injectable()
 export class WorkflowServiceImpl implements WorkflowService {
     readonly repository = new WorkflowRepository();
+    async resultValidators(project: string) { await this.project(project); return createDevelopmentResultValidators().map(({ id, name, description }) => ({ id, name, description })); }
     async evidenceProviders(project: string) { await this.project(project); return createWorkflowObservers().map(({ id, name, description }) => ({ id, name, description })); }
     private async project(path: string): Promise<string> {
         if (typeof path !== 'string' || !path || path.length > 4096) throw new Error('Invalid project path.');

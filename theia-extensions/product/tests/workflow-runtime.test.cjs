@@ -1,3 +1,5 @@
+const {DevelopmentWorkflowAccess}=require('../lib/node/harness/modules/development-workflow-feature');
+const {RepositoryWorkflowState}=require('../lib/node/harness/modules/repository-workflow-state');
 const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
@@ -18,7 +20,7 @@ const { registerGitTools, gitRoot, gitState } = require('../lib/node/harness/mod
 const { registerWriteTools } = require('../lib/node/harness/modules/write-tools');
 const { hashText } = require('../lib/node/harness/modules/changesets');
 const { AskUserTool } = require('../lib/node/harness/modules/question-tool');
-const step = (id, operations = [], approval = false) => ({ id, title: id, instructions: `Perform ${id}.`, definitionOfReady: [], definitionOfDone: [], enabled: true, operations, approval });
+const step = (id, operations = [], approval = false) => ({ id, title: id, instructions: `Perform ${id}.`, definitionOfReady: [], definitionOfDone: [], enabled: true, operations, ...(operations.includes('changeset-write') ? {resultChecks:['changeset-plan']} : {}), approval });
 function call(tool, args) { const id = randomUUID(); return { text: '', calls: [{ id, tool, args }], continuation: [{ type: 'function_call', call_id: id, name: tool, arguments: JSON.stringify(args) }] }; }
 const report = (summary = 'Step result.', criteria = [], artifacts = []) => ({ status: 'completed', summary, criteria, artifacts });
 async function until(check) { for (let i = 0; i < 300; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } assert.fail('Expected state was not reached'); }
@@ -231,7 +233,7 @@ test('registered Git tools create a clean scoped branch and edits compare origin
     const read = await f.execute('changeset_read', { name: 'feature.md' });
     const notes = await f.execute('changeset_notes', { name: 'feature.md', notes: 'Implementation updated app.ts. Tests were not run.', expectedDigest: read.digest });
     assert.equal(notes.planDigest, read.planDigest); assert.notEqual(notes.digest, read.digest);
-    await f.engine.authorize(f.context, 'repository-edit', 'back', 'app.ts');
+    await new DevelopmentWorkflowAccess(f.engine).authorize(f.context, 'repository-edit', 'back', 'app.ts');
 });
 
 test('dirty/unexpected Git state is blocked without stashing, resetting or discarding user changes', async t => {
@@ -252,7 +254,7 @@ test('changed review documents invalidate approvals; changed plans invalidate mu
     f.engine.feedback(f.task.id); f.engine.ready({criteria:[]},f.context); await f.engine.report(report('Approve the changed plan.', [], [doc.path]), f.context);
     await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); f.engine.ready({ criteria: [] }, f.context);
     await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).write(f.project, 'feature.md', '# Changed again', [{ repository: 'back', paths: ['app.ts'] }], changed.digest);
-    await assert.rejects(() => f.engine.authorize(f.context, 'branch-create', 'back'), /approved ChangeSet changed/);
+    await assert.rejects(() => new DevelopmentWorkflowAccess(f.engine).authorize(f.context, 'branch-create', 'back'), /approved ChangeSet changed/);
     f.engine.revise({ stepId: 'plan', reason: 'The plan changed.' }, f.context); assert.equal(f.store.task(f.task.id).workflow.results.length, 0);
 });
 
@@ -405,14 +407,14 @@ async function commitWithGit(f,message) {
 }
 test('ordinary Git commits support rework while the original task base and reports are preserved',async t=>{
  const f=await fixture(t,[...editSteps(),step('commit',['repository-commit']),step('later')]);await approvedPlan(f);await branch(f);
- const base=structuredClone(f.engine.branch(f.context,'back'));
+ const base=structuredClone(new RepositoryWorkflowState(f.store).branch(f.context,'back'));
  const replace=value=>f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:`value = ${value-1}`,newText:`value = ${value}`,expectedMatches:1}]});
  await replace(2);await f.engine.report(report('First implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
  const first=await commitWithGit(f,'First task change');
  await f.engine.report(report('Committed first pass.'),f.context);f.engine.revise({stepId:'edit',reason:'User requested a focused follow-up change.'},f.context);f.engine.ready({criteria:[]},f.context);
  await replace(3);await f.engine.report(report('Revised implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
  const second=await commitWithGit(f,'Address requested changes');assert.notEqual(second,first);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first);
- assert.deepEqual(f.engine.branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
+ assert.deepEqual(new RepositoryWorkflowState(f.store).branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
  assert.ok(f.store.task(f.task.id).workflow.history.length);
  const diff=await f.execute('git_diff',{repository:'back',path:'',view:'patch'});assert.equal(diff.baseCommit,base.head);assert.match(diff.patch,/value = 3/);
  const retry=await f.execute('git',{repository:'back',arguments:['commit','-m','Address requested changes']});assert.notEqual(retry.exitCode,0);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),second);

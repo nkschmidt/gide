@@ -1,3 +1,4 @@
+import { DevelopmentWorkflowAccess } from './development-workflow-feature';
 import { ChangeSetStore } from './changesets';
 import { replaceRanges } from './file-ranges';
 import { WorkflowOperation } from '../../../common/workflow-run';
@@ -7,7 +8,7 @@ import { assertRemovableProjectPath } from '../storage/project-protection';
 import { dirname, resolve } from 'path';
 import { randomUUID } from 'crypto';
 import { ToolContext, ToolDefinition, ToolRegistry } from '../core/contracts';
-import { WorkflowEngine } from '../core/workflow-engine';
+import { WorkflowOperationAccess } from '../core/workflow-features';
 import { SafeToolError, within } from './file-tools';
 import { hashText, repositoryFilePath } from './changesets';
 import { gitRoot, repositoryMutation } from './git-tools';
@@ -16,8 +17,8 @@ import { resolveRepositoryTarget } from './repository-tools';
 import { replaceText } from './text-replacements';
 import { fileState } from './repository-file-state';
 
-export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine): void {
-    const documents=new ChangeSetStore();
+export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowOperationAccess): void {
+    const documents=new ChangeSetStore(); const access = new DevelopmentWorkflowAccess(workflow);
     const add = (definition: ToolDefinition, prepare: (args: Record<string, unknown>, context: ToolContext) => Promise<Record<string, unknown>>, execute: (args: Record<string, unknown>, prepared: Record<string, unknown>, context: ToolContext) => Promise<string>, operation?: WorkflowOperation) => tools.register({ results: definition.name==='repository_edit'?{project:action=>{const {content,...args}=action.args;return {args:{...args,edit:content===null?'delete':'write',bytes:typeof content==='string'?Buffer.byteLength(content):0}};}}:definition.name==='repository_replace'?{project:action=>{const {replacements,...args}=action.args;return {args:{...args,replacementCount:Array.isArray(replacements)?replacements.length:0}};}}:undefined, workflowOperations: operation ? [operation] : [], access: resourceAccess(scopeAccess({ [['repository_edit', 'repository_replace', 'repository_replace_range'].includes(definition.name) ? 'workflow-edit' : ['changeset_list', 'changeset_read'].includes(definition.name) ? 'changeset-read' : 'workflow-changeset']: 'allow' }, undefined, ['changeset_list', 'changeset_read'].includes(definition.name) ? ['read'] : ['write']), args => [{ type: ['repository_edit', 'repository_replace', 'repository_replace_range'].includes(definition.name) ? 'repository-source' : 'project-artifact', id: String(args.repository || args.name || 'changesets'), change: ['changeset_list', 'changeset_read'].includes(definition.name) ? 'read' : 'update' }]), definition, available: context => context.purpose !== 'repository-analysis', prepare, execute });
     const definition = (name: string, description: string, properties: Record<string, unknown>): ToolDefinition => ({ name, description, parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } });
     add(definition('changeset_list', 'List saved Markdown ChangeSets in this project. No recursive search or external paths.', {}), async () => ({ scope: 'changeset-read' }), async (_args, _prepared, context) => JSON.stringify({ files: await documents.list(context.projectPath) }));
@@ -26,7 +27,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
         const view = args.view || 'plan'; if (!['plan', 'notes', 'metadata', 'all'].includes(String(view))) throw new SafeToolError('Choose a ChangeSet view.');
         return JSON.stringify({ ...metadata, ...(view === 'plan' || view === 'all' ? { plan } : {}), ...(view === 'notes' || view === 'all' ? { executionNotes } : {}) });
     });
-    add(definition('changeset_write', 'Create/update a Markdown plan only inside changesets/. Requires an active ready changeset-write step. Scope lists registered repository IDs and exact files that may later be edited. expectedDigest is null for creation, otherwise the digest from changeset_read. Plan edits invalidate prior plan approval. Use changeset_notes for execution history.', { name: { type: 'string' }, body: { type: 'string' }, scope: { type: 'array', items: { type: 'object', properties: { repository: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } }, baseBranch: { type: 'string', description: 'Agreed base branch, or empty string to use detected default.' } }, required: ['repository', 'paths', 'baseBranch'], additionalProperties: false } }, expectedDigest: { type: ['string', 'null'] } }), async (args, context) => { await workflow.authorize(context, 'changeset-write'); const scope = documents.scope(args.scope); for (const target of scope) await resolveRepositoryTarget({ repository: target.repository, path: '.', offset: 0 }, context); documents.name(args.name); return { scope: 'workflow-changeset' }; }, async (args, _prepared, context) => { await workflow.authorize(context, 'changeset-write'); for (const target of documents.scope(args.scope)) await resolveRepositoryTarget({ repository: target.repository, path: '.', offset: 0 }, context); return JSON.stringify(await documents.write(context.projectPath, args.name, args.body, args.scope, args.expectedDigest)); }, 'changeset-write');
+    add(definition('changeset_write', 'Create/update a Markdown plan only inside changesets/. Requires an active ready changeset-write step. Scope lists registered repository IDs and exact files that may later be edited. expectedDigest is null for creation, otherwise the digest from changeset_read. Plan edits invalidate prior plan approval. Use changeset_notes for execution history.', { name: { type: 'string' }, body: { type: 'string' }, scope: { type: 'array', items: { type: 'object', properties: { repository: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } }, baseBranch: { type: 'string', description: 'Agreed base branch, or empty string to use detected default.' } }, required: ['repository', 'paths', 'baseBranch'], additionalProperties: false } }, expectedDigest: { type: ['string', 'null'] } }), async (args, context) => { await access.authorize(context, 'changeset-write'); const scope = documents.scope(args.scope); for (const target of scope) await resolveRepositoryTarget({ repository: target.repository, path: '.', offset: 0 }, context); documents.name(args.name); return { scope: 'workflow-changeset' }; }, async (args, _prepared, context) => { await access.authorize(context, 'changeset-write'); for (const target of documents.scope(args.scope)) await resolveRepositoryTarget({ repository: target.repository, path: '.', offset: 0 }, context); return JSON.stringify(await documents.write(context.projectPath, args.name, args.body, args.scope, args.expectedDigest)); }, 'changeset-write');
     const notePermission = async (args: Record<string, unknown>, context: ToolContext) => {
         const task = context.taskId && workflow.store.task(context.taskId); const run = task && task.workflow;
         if (!run || run.phase !== 'active' || !run.ready) throw new SafeToolError('Execution notes require an active ready step.');
@@ -35,7 +36,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
     };
     add(definition('changeset_notes', 'Replace final execution/verification notes in an approved ChangeSet without changing its approved plan or file scope. Read the current digest first. Notes are task history, never architecture memory.', { name: { type: 'string' }, notes: { type: 'string' }, expectedDigest: { type: 'string' } }), async (args, context) => { await notePermission(args, context); return { scope: 'workflow-changeset' }; }, async (args, _prepared, context) => { await notePermission(args, context); return JSON.stringify(await documents.notes(context.projectPath, args.name, args.notes, args.expectedDigest)); });
     const inspect = async (args: Record<string, unknown>, context: ToolContext) => {
-        const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
+        const path = repositoryFilePath(args.path); await access.authorize(context, 'repository-edit', String(args.repository), path);
         if ((args.expectedDigest !== null && (typeof args.expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedDigest))) || (args.content !== null && (typeof args.content !== 'string' || Buffer.byteLength(args.content) > 131072 || args.content.includes('\0')))) throw new SafeToolError('Pass UTF-8 content (or null to delete) and the exact current SHA-256 digest (or null to create).');
         const root = await gitRoot(args.repository, context);
         const file = await fileState(root, path);
@@ -66,7 +67,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
     add(definition('repository_edit', 'Atomically create, replace or delete ONE UTF-8 file in a registered repository. Requires the exact file in the user-approved ChangeSet, a ready repository-edit step. expectedDigest is SHA-256 of the current file, null only for creation. content null deletes. No external, linked, hard-linked, binary or .git paths. No shell execution.', { repository: { type: 'string' }, path: { type: 'string' }, expectedDigest: { type: ['string', 'null'] }, content: { type: ['string', 'null'] } }), prepareEdit, executeEdit, 'repository-edit');
     const expand = async (args: Record<string, unknown>, context: ToolContext) => {
         if (Object.keys(args).sort().join(',') !== 'path,replacements,repository') throw new SafeToolError('Pass repository, path and replacements only.');
-        const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
+        const path = repositoryFilePath(args.path); await access.authorize(context, 'repository-edit', String(args.repository), path);
         const root = await gitRoot(args.repository, context); const source = await fileState(root, path);
         if (source.digest === null || source.content === undefined) throw new SafeToolError('Target file does not exist. Use files.edit to create files.');
         const replacement = replaceText(source.content, args.replacements);
@@ -81,7 +82,7 @@ export function registerWriteTools(tools: ToolRegistry, workflow: WorkflowEngine
     }, 'repository-edit');
     const expandRange = async (args: Record<string, unknown>, context: ToolContext) => {
         if (Object.keys(args).sort().join(',') !== 'edits,expectedDigest,path,repository' || typeof args.expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedDigest)) throw new SafeToolError('Provide repository, path, expectedDigest from files.find and edits.');
-        const path = repositoryFilePath(args.path); await workflow.authorize(context, 'repository-edit', String(args.repository), path);
+        const path = repositoryFilePath(args.path); await access.authorize(context, 'repository-edit', String(args.repository), path);
         const root = await gitRoot(args.repository, context); const file = await fileState(root, path);
         if (file.content === undefined || file.digest !== args.expectedDigest) throw new SafeToolError('File changed since the range search. Search again before editing.');
         const result = replaceRanges(file.content, args.edits);

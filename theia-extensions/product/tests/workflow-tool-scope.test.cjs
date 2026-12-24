@@ -1,3 +1,4 @@
+const {DevelopmentWorkflowAccess}=require('../lib/node/harness/modules/development-workflow-feature');
 const {workflowEngine}=require('./workflow-fixture.cjs');
 const {registerCleanup}=require('./test-cleanup.cjs');
 const { ModelProviderRegistry } = require('../lib/node/harness/core/model-providers');
@@ -35,11 +36,11 @@ test('selected handler capabilities replace duplicate step permissions while Rea
  const f=await fixture(t,[step('edit',['tool_1'])],async()=>call('workflow_report',report));
  f.registry.get('tool_1').workflowOperations=['memory-update','repository-edit'];f.engine.start(f.task.id);
  const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal,purpose:'chat'};
- await assert.rejects(()=>f.engine.authorize(context,'memory-update'),/ready workflow step/);
- await f.engine.ready({criteria:[]},context);assert.deepEqual(await f.engine.authorize(context,'memory-update'),[]);
- await assert.rejects(()=>f.engine.authorize(context,'repository-edit','back','app.ts'),/approved ChangeSet scope/);
+ await assert.rejects(()=>new DevelopmentWorkflowAccess(f.engine).authorize(context,'memory-update'),/ready workflow step/);
+ await f.engine.ready({criteria:[]},context);assert.deepEqual(await new DevelopmentWorkflowAccess(f.engine).authorize(context,'memory-update'),[]);
+ await assert.rejects(()=>new DevelopmentWorkflowAccess(f.engine).authorize(context,'repository-edit','back','app.ts'),/approved ChangeSet scope/);
  const task=f.store.task(f.task.id);assert.equal(task.workflow.steps[0].operations,undefined);task.workflow.steps[0].tools=[];f.store.putTask(task);
- await assert.rejects(()=>f.engine.authorize(context,'memory-update'),/not enabled/);
+ await assert.rejects(()=>new DevelopmentWorkflowAccess(f.engine).authorize(context,'memory-update'),/not enabled/);
 });
 
 test('an approval cannot move to another step even when the same tool remains selected',async t=>{

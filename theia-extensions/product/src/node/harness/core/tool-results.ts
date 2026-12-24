@@ -2,7 +2,7 @@ import { Action, ActionPresentation } from '../../../common/task-service';
 /** Implementations own transport presentation and structured outcome semantics. */
 export interface ToolResultSemantics {
     project?(action:Action):ActionPresentation;
-    failed?(action:Action):boolean;
+    outcome?(action:Action):import('../../../common/task-service').ExecutionOutcome;
     handoff?(action:Action):Record<string,unknown>|undefined;
 }
 export function presentAction(action:Action):Action {

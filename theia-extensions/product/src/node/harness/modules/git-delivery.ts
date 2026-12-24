@@ -1,9 +1,10 @@
+import { RepositoryWorkflowState } from './repository-workflow-state';
 import { ToolResultSemantics } from '../core/tool-results';
 import { readFile, lstat } from 'fs/promises';
 import { resolve } from 'path';
 import { ToolContext, ToolRegistry } from '../core/contracts';
 import { scopeAccess } from '../core/tool-access';
-import { WorkflowEngine } from '../core/workflow-engine';
+import { WorkflowOperationAccess } from '../core/workflow-features';
 import { SafeToolError } from './file-tools';
 import { git, gitRoot, gitState, repositoryMutation } from './git-tools';
 import { githubRequest, parseGitRemote, publicationPage, pushTaskBranch } from './git-forge';
@@ -20,11 +21,12 @@ function input(value: unknown, max: number, multiline = false): string {
     return value.trim();
 }
 
-export function registerGitDelivery(registry: ToolRegistry, workflow: WorkflowEngine): void {
+export function registerGitDelivery(registry: ToolRegistry, workflow: WorkflowOperationAccess): void {
+    const repositories = new RepositoryWorkflowState(workflow.store);
     const inspect = async (args: Record<string, unknown>, context: ToolContext) => {
         const root = await gitRoot(args.repository, context);
         const state = await gitState(root, context);
-        const base = workflow.branch(context, String(args.repository))?.base || state.defaultBranch;
+        const base = repositories.branch(context, String(args.repository))?.base || state.defaultBranch;
         if (!state.branch || state.branch === 'HEAD' || !base || state.branch === base) throw new SafeToolError('Check out a feature branch and identify its base before publishing.');
         for (const entry of ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
             const exists = await lstat(resolve(root, '.git', entry)).then(() => true, error => {

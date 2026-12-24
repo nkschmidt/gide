@@ -44,7 +44,7 @@ test('reads reject inline tool results instead of converting stored records', as
 
 test('checkpoints preserve full history, pin the original request, survive recovery, and do not rerun tools', async t => {
  const f = await fixture(t); history(f); const original = f.store.messages(f.task.id); let calls = 0;
- const state = { ...f.task, workflow: { id: 'fixture', index: 3, phase: 'active', revision: 7, branches: { back: { branch: 'feature/existing', base: 'main', head: 'recorded-head' } }, results: [{ approvedAt: 1, artifacts: [{ path: 'changesets/approved.md', digest: 'approved-digest' }] }], steps: [] } }; f.store.putTask(state);
+ const state = { ...f.task, workflow: { id: 'fixture', index: 3, phase: 'active', revision: 7, state: {'repository-work': { back: { branch: 'feature/existing', base: 'main', head: 'recorded-head' } }}, results: [{ approvedAt: 1, artifacts: [{ path: 'changesets/approved.md', digest: 'approved-digest' }] }], steps: [] } }; f.store.putTask(state);
  const manager = new TaskContextManager(f.store, { summarize: async (_previous, sources) => { calls++; return summary(sources); } }, counter, budget);
  const projected = await manager.prepare(f.task, [], 'Instructions', new AbortController().signal); const checkpoint = f.store.checkpoint(f.task.id);
  assert.ok(checkpoint); assert.ok(calls > 0); assert.equal(projected[0].id, 'm0'); assert.ok(projected.some(message => message.id === checkpoint.id));
@@ -113,7 +113,7 @@ test('memory tools provide paged exact data, search, and neighborhoods inside th
  const near = await invoke('task_memory_read_range', { anchor: 'decision', before: 0, after: 1 }); assert.equal(near.messages.length, 2);
  const step = { id: 'study', title: 'Study', instructions: 'Study the project.', definitionOfReady: [], definitionOfDone: [], tools: [], approval: false, enabled: true };
  const previousReport = { stepId: 'study', revision: 2, summary: 'Detailed historical architecture findings retained on demand.', ready: [], done: [], artifacts: [] };
- f.task.workflow = { id: 'test', name: 'Test', index: 1, phase: 'active', revision: 3, steps: [step, { ...step, id: 'implement' }], results: [previousReport], branches: {} };
+ f.task.workflow = { id: 'test', name: 'Test', index: 1, phase: 'active', revision: 3, steps: [step, { ...step, id: 'implement' }], results: [previousReport], state: {'repository-work': {}} };
  f.store.putTask(f.task);
  const report = await invoke('task_memory_read_step', { id: 'study', offset: 0, limit: 12000 });
  assert.equal(JSON.parse(report.text).summary, previousReport.summary);
@@ -250,7 +250,7 @@ test('summary provider gets the selected budget instead of a fixed limit',async(
 
 test('linked workflow message retrieval resolves late references with a bounded journal scan',async t=>{
  const f=await fixture(t);for(let n=0;n<100;n++)f.message(crypto.randomUUID(),'user','Original message '+n);
- const current=f.store.task(f.task.id);current.workflowHistory=[{instanceId:'source-run',phase:'completed',name:'Development',steps:[],results:[],branches:{},index:0}];current.workflow={instanceId:'review-run',phase:'active',name:'Review',steps:[],results:[],branches:{},index:0,input:{workflowRunId:'source-run'}};f.store.putTask(current);
+ const current=f.store.task(f.task.id);current.workflowHistory=[{instanceId:'source-run',phase:'completed',name:'Development',steps:[],results:[],state: {'repository-work': {}},index:0}];current.workflow={instanceId:'review-run',phase:'active',name:'Review',steps:[],results:[],state: {'repository-work': {}},index:0,input:{workflowRunId:'source-run'}};f.store.putTask(current);
  let reads=0;const observed=new Proxy(f.store,{get(target,key){const value=target[key];return key==='messageRecords'?(...args)=>{reads++;return value.apply(target,args);}:typeof value==='function'?value.bind(target):value;}});
  const tools=new ToolRegistry();registerTaskMemoryTools(tools,observed);const reader=tools.get('task_memory_read_source');const args={resource:'message',id:'@m100',offset:0,limit:1000};const context={projectPath:f.root,taskId:f.task.id,signal:new AbortController().signal};
  const value=JSON.parse(await reader.execute(args,await reader.prepare(args,context),context));assert.equal(value.text,'Original message 99');assert.ok(reads<=2,'Resolving a late message must not reload the journal for every candidate');

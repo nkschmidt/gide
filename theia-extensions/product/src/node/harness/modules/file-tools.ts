@@ -23,7 +23,7 @@ export const internalPath = (path: string): boolean => path.split(/[\\/]/).some(
 export class ReadFilesExecutor implements ToolExecutor {
     readonly results: ToolResultSemantics = {
         project: action => ({ omitResult: true, readFiles: fileReadSummaries(action) }),
-        failed: action => { const files = fileReadResults(action.result); return !files?.length || files.some(file => !!file.error); }
+        outcome: action => { const files = fileReadResults(action.result); return { status: !files?.length || files.some(file => !!file.error) ? 'failed' : 'succeeded' }; }
     };
     readonly concurrency = 'parallel-read' as const;
     readonly progress: ToolProgressReporter = { observe: (_args, _prepared, result) => {
