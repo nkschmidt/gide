@@ -78,7 +78,12 @@ test('every copied step can be moved, disabled, changed or deleted, including th
     assert.equal(canMoveWorkflowStep(view.steps, 1, 1), true);
     assert.equal(canMoveWorkflowStep(view.steps, 0, -1), false);
     const changes = draft(view); const [moved] = changes.steps.splice(changes.steps.findIndex(step => step.id === 'complete'), 1); moved.definitionOfDone = ['Document the result.']; moved.enabled = false; changes.steps.unshift(moved);
-    changes.steps = changes.steps.filter(step => step.id !== 'verify');
+    const removed = changes.steps.find(step => step.id === 'verify');
+    changes.steps = changes.steps.filter(step => step.id !== removed.id);
+    for (const step of changes.steps) {
+        if (step.dependsOn) step.dependsOn = [...new Set(step.dependsOn.flatMap(id => id === removed.id ? removed.dependsOn : [id]))];
+        if (step.reworkTargets) step.reworkTargets = step.reworkTargets.filter(id => id !== removed.id);
+    }
     const saved = await repository.save(root, changes);
     assert.equal(saved.steps[0].id, 'complete'); assert.equal(saved.steps[0].enabled, false); assert.deepEqual(saved.steps[0].definitionOfDone, ['Document the result.']);
     assert.ok(!saved.steps.some(step => step.id === 'verify'));
@@ -132,7 +137,7 @@ test('completion actions persist, validate target workflows and initialize edita
 });
 
 test('result dependencies, configured rework and review safeguards persist in independent workflow copies',async t=>{
- const root=await fixture(t);const repository=new WorkflowRepository();const view=await repository.get(root);const next=draft(view);const review=next.steps.find(step=>step.id==='review-implementation');assert.ok(review);assert.equal(review.approval,true);assert.deepEqual(review.dependsOn,['implement']);assert.deepEqual(review.reviewEvidence,['repository-source']);
+ const root=await fixture(t);const repository=new WorkflowRepository();const view=await repository.get(root);const next=draft(view);const review=next.steps.find(step=>step.id==='review-implementation');assert.ok(review);assert.equal(review.approval,true);assert.deepEqual(review.dependsOn,['verify']);assert.deepEqual(review.reviewEvidence,['repository-source']);
  review.reworkTargets=['implement'];await repository.save(root,next);const loaded=await repository.get(root);assert.deepEqual(loaded.steps.find(step=>step.id===review.id).reworkTargets,['implement']);const copied=await repository.create(root,{name:'Alternative process',description:'Independent graph.',sourceId:view.id});assert.deepEqual(copied.steps.find(step=>step.id===review.id).reviewEvidence,['repository-source']);
 });
 
@@ -179,4 +184,19 @@ test('explicit result checks copy from IDE templates, remain editable and valida
  assert.deepEqual(plan.resultChecks,['changeset-plan']);const changes=draft(view);changes.steps.find(step=>step.id==='changeset').resultChecks=[];await repository.save(root,changes);
  view=await repository.get(root,'development');assert.deepEqual(view.steps.find(step=>step.id==='changeset').resultChecks,[]);assert.deepEqual(DevelopmentWorkflow.steps.find(step=>step.id==='changeset').resultChecks,['changeset-plan']);
  const invalid=draft(view);invalid.steps[0].resultChecks=['duplicate','duplicate'];await assert.rejects(()=>repository.save(root,invalid),/result checks/);
+});
+
+test('Development verifies before user review and rework repeats dependent checks and approval',async t=>{
+ const {materializeSteps,resultInputs,nextUnresolvedStep,reopenStep}=require('../lib/node/harness/core/workflow-machine');
+ const root=await fixture(t),view=await new WorkflowRepository().get(root,'development');
+ const ids=view.steps.map(step=>step.id);assert.ok(ids.indexOf('implement')<ids.indexOf('verify'));assert.ok(ids.indexOf('verify')<ids.indexOf('review-implementation'));assert.ok(ids.indexOf('review-implementation')<ids.indexOf('commit'));
+ const steps=materializeSteps(view.steps),reviewIndex=steps.findIndex(step=>step.id==='review-implementation');
+ assert.equal(steps[reviewIndex].title,'Review result');assert.deepEqual(steps[reviewIndex].dependsOn,['verify']);assert.ok(steps[reviewIndex].reworkTargets.includes('implement'));assert.ok(steps[reviewIndex].reworkTargets.includes('verify'));assert.equal(steps[reviewIndex].approval,true);
+ assert.deepEqual(steps.find(step=>step.id==='verify').dependsOn,['implement']);assert.deepEqual(steps.find(step=>step.id==='commit').dependsOn,['review-implementation']);
+ const workflow={steps,index:0,phase:'active',revision:1,results:[],state:{}};
+ const finish=approved=>{const step=steps[workflow.index];const result={stepId:step.id,revision:++workflow.revision,inputs:resultInputs(workflow),summary:'Recorded result',ready:[],done:[],artifacts:[],...(approved?{approvedAt:1}:{})};workflow.results.push(result);workflow.index++;return result;};
+ while(workflow.index<reviewIndex)finish(true);
+ workflow.phase='review';workflow.pending={stepId:steps[reviewIndex].id,revision:++workflow.revision,inputs:resultInputs(workflow),summary:'Verified result for approval',ready:[],done:[],artifacts:[]};
+ const changed=reopenStep(workflow,'implement','Adjust the implementation.');assert.ok(changed.invalidated.includes('verify'));assert.ok(changed.invalidated.includes('review-implementation'));assert.ok(!workflow.results.some(result=>['implement','verify','review-implementation'].includes(result.stepId)));
+ finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'verify');finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'review-implementation');const result=finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'review-implementation','approval remains required after new verification');result.approvedAt=1;assert.equal(steps[nextUnresolvedStep(workflow)].id,'commit');
 });

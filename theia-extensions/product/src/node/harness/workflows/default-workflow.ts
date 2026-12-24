@@ -3,9 +3,9 @@ import { WorkflowDefinition } from '../../../common/workflow-service';
 
 export const DevelopmentWorkflow: WorkflowDefinition = {
     "id": "development",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "name": "Development",
-    "description": "Agree on the task, research existing architecture, approve a ChangeSet, prepare clean feature branches, implement and verify focused changes.",
+    "description": "Agree on the task, research existing architecture, approve a ChangeSet, implement and verify focused changes, then review the verified result before committing.",
     nextWorkflows: ["code-review"],
     "steps": [
         {
@@ -97,41 +97,26 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
                 "The approved ChangeSet changes and relevant tests are implemented in the intended repositories.",
                 "The implementation follows the studied architecture and patterns without unrelated changes.",
                 "The ChangeSet checklist records actual changes and any approved deviations.",
-                "Changed files and repository branches are identified; the work is ready for user review."
+                "Changed files and repository branches are identified; the work is ready for verification."
             ],
             "approval": false,
             "enabled": true
         },
         {
-            "id": "review-implementation",
-            "title": "Review implementation",
-            "tools": initialStepTools("development", "review-implementation"),
-            "dependsOn": ["implement"],
-            "reworkTargets": ["understand", "study", "changeset", "implement"],
-            "reviewEvidence": ["repository-source"],
-            "instructions": "Review the actual implementation against the approved ChangeSet and inspect the current Git diff. Present a concise Markdown explanation of what changed, why, any remaining limitations and a link to the ChangeSet. The engine adds the factual changed-file list and pins the reviewed source state. Clearly distinguish implementation from verification: checks come next and must not be claimed as passed yet. Do not edit or execute verification commands here. Submit the result with workflow.report to obtain the user's explicit confirmation. The user can ask questions in chat without leaving this review. For an explicit request to adjust code within the approved scope, use workflow.revise to return to implement; for changed scope reopen the appropriate agreement or ChangeSet step. Never treat an ordinary chat message as approval.",
-            "definitionOfReady": ["The implementation result and approved ChangeSet are available."],
-            "definitionOfDone": [
-                "The actual diff has been inspected against the approved scope.",
-                "The user receives a concise explanation of the implementation, remaining limitations and ChangeSet link.",
-                "Verification is clearly identified as the next stage; no unperformed check is claimed as passed."
-            ],
-            "approval": true,
-            "enabled": true
-        },
-        {
             "id": "verify",
+            "dependsOn": ["implement"],
+            "reworkTargets": ["understand", "study", "changeset", "prepare-git", "implement", "verify"],
             "tools": initialStepTools("development", "verify"),
             "title": "Verify the result",
-            "instructions": "Verify the implementation against each acceptance criterion in the approved ChangeSet. Inspect the final diff for missing changes, unrelated edits and violations of the studied architecture. Run the relevant available tests, type checks, lint and builds; verify user-visible scenarios and cross-repository contracts where affected. For fixes, check the original failure and the corrected behavior when feasible. Record commands or scenarios, actual results and supporting evidence. Distinguish new failures from established baseline problems. Fix failures within the approved scope and rerun affected checks; obtain approval before changing scope. Report checks that failed, were blocked or were not run; never label them as passed. Present a concise verification report in chat and link it from the ChangeSet. Do not automatically commit, push, deploy or merge.",
+            "instructions": "Verify the implementation against each acceptance criterion in the approved ChangeSet. Inspect the final diff for missing changes, unrelated edits and violations of the studied architecture. Run the relevant available tests, type checks, lint and builds; verify user-visible scenarios and cross-repository contracts where affected. For fixes, check the original failure and the corrected behavior when feasible. Record commands or scenarios, actual results and supporting evidence. Distinguish new failures from established baseline problems. If a defect requires implementation changes, use workflow.revise to return to implement; verify the updated implementation again before user review. For changed scope reopen the appropriate agreement or ChangeSet step. For a retry of checks without code changes, remain on verify. Report checks that failed, were blocked or were not run; never label them as passed. Record a concise verification report in chat and the ChangeSet so Review result can present the checked implementation for user confirmation. Do not automatically commit, push, deploy or merge.",
             "definitionOfReady": [
-                "The current implementation has passed the configured user review, and relevant tests are available.",
+                "The implementation result and relevant tests are available; user confirmation of the result follows verification.",
                 "Acceptance criteria and the required verification environment are known."
             ],
             "definitionOfDone": [
                 "Every acceptance criterion has a recorded result and evidence, or an explicit unresolved blocker.",
                 "Relevant tests, static checks, builds and affected interaction scenarios have actual recorded results.",
-                "The final diff is reviewed for scope, architecture consistency and unrelated changes.",
+                "The final diff is reviewed for scope, architecture consistency and unrelated changes; checks reflect the current implementation after any rework.",
                 "Known failures, unperformed checks and residual risks are clearly reported; unresolved acceptance blockers prevent a success claim.",
                 "The ChangeSet includes verification results and the user receives a concise report in chat."
             ],
@@ -139,12 +124,30 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "enabled": true
         },
         {
+            "id": "review-implementation",
+            "title": "Review result",
+            "tools": initialStepTools("development", "review-implementation"),
+            "dependsOn": ["verify"],
+            "reworkTargets": ["understand", "study", "changeset", "implement", "verify"],
+            "reviewEvidence": ["repository-source"],
+            "instructions": "Review the verified implementation against the approved ChangeSet and inspect the current Git diff. Present a concise Markdown summary of what changed, why, the actual verification results, remaining risks or limitations and a link to the ChangeSet. Distinguish passed, failed and not-run checks; never imply that unavailable checks passed. The engine adds the factual changed-file list and pins the reviewed source state. Do not edit code or run verification commands here. Submit the result with workflow.report to obtain the user's explicit confirmation before committing. Questions stay in this review. For requested code changes within the approved scope, use workflow.revise to return to implement; verification and result review must repeat for the changed implementation. For a request to repeat checks without code changes, reopen verify. For changed scope reopen the appropriate agreement or ChangeSet step. Never treat an ordinary chat message as approval.",
+            "definitionOfReady": ["The implementation result and approved ChangeSet are available.", "Verification results for the current implementation are recorded, including failed, blocked or not-run checks."],
+            "definitionOfDone": [
+                "The actual diff has been inspected against the approved scope.",
+                "The user receives a concise explanation of the implementation, actual verification results, remaining limitations and ChangeSet link.",
+                "Passed, failed and not-run checks are clearly distinguished; no unperformed check is claimed as passed."
+            ],
+            "approval": true,
+            "enabled": true
+        },
+        {
             "id": "commit",
+            "dependsOn": ["review-implementation"],
             "tools": initialStepTools("development", "commit"),
             "title": "Commit changes",
-            "instructions": "After implementation and verification, inspect Git status and the actual diff against the recorded task base in every changed repository. Compare the changes with the agreed task, approved ChangeSet and verification results; resolve unexpected changes with the user and preserve unrelated work. Use git.command to stage only the intended paths, inspect the staged diff, and create a local commit with a concise message describing the change. Verify the actual commit hash, committed diff and remaining working-tree state. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
+            "instructions": "After verification and explicit user approval of the result, inspect Git status and the actual diff against the recorded task base in every changed repository. Compare the changes with the agreed task, approved ChangeSet and verification results; resolve unexpected changes with the user and preserve unrelated work. Use git.command to stage only the intended paths, inspect the staged diff, and create a local commit with a concise message describing the change. Verify the actual commit hash, committed diff and remaining working-tree state. If no files changed, record that there is nothing to commit. If repository state is unexpected or Git cannot commit, report the blocker. Record each repository, feature branch and commit hash in the ChangeSet execution notes. Do not publish here.",
             "definitionOfReady": [
-                "Implementation and verification results are recorded."
+                "The current implementation and its verification results have been explicitly approved in Review result."
             ],
             "definitionOfDone": [
                 "Each changed repository has a local commit on its task branch with its hash recorded in the ChangeSet, or there were no changes to commit."

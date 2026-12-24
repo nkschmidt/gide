@@ -12,6 +12,12 @@ Actions and interactions are scoped to workflow instance, step and revision. App
 
 The model receives a compact preceding-workflow overview with artifacts, branch/commit references and report references. Existing task-memory methods retrieve exact historical evidence without duplicating conversations or expanding every prior report. `read_step` accepts `workflowRunId/stepId@revision`; `read_source` reads the directly preceding workflow's evidence. Existing bounded task-memory summarization remains responsible for long conversations.
 
+## Development verification and result approval
+
+Development runs Implement → Verify → Review result → Commit. Verify explicitly depends on Implement; Review result depends on Verify; Commit depends on the approved Review result. The internal review step ID remains stable when its displayed title changes.
+
+Verification records actual passed, failed and not-run checks before the user reviews the outcome. Code changes requested during verification or result review reopen Implement. The existing dependency graph then invalidates dependent verification and review results; the updated implementation must pass through Verify and another user review. A request to repeat checks without code changes may reopen Verify. These choices and dependencies belong to the workflow definition; the engine contains no Development-specific transitions.
+
 ## Code Review
 
 The editable template has four steps:
