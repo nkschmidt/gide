@@ -1,3 +1,5 @@
+import { observeSharedWork } from './harness/core/async-work';
+import { OpenAiResponseSessions } from './harness/modules/openai-response-session';
 import { ModelConnectionError, ModelProblem, modelProblem } from '../common/model-connection';
 import { providerHttpError } from './model-provider-errors';
 import { governedDataDirectory } from './data-directory';
@@ -20,8 +22,36 @@ interface Attempt {
     clientId?: string; subject?: string; used: boolean; server: Server; timer: ReturnType<typeof setTimeout>;
 }
 
+export interface ResponseModel { slug: string; context_window?: number; max_output_tokens?: number; supported_reasoning_efforts?: string[]; }
+export interface ResponseRequestOptions { sessionId?: string; purpose?: 'task' | 'summary'; timing?: import('./harness/core/performance').ExecutionTiming; }
 @injectable()
 export class ChatGptService {
+    protected readonly responseSessions = new OpenAiResponseSessions();
+    private readonly stopped = new AbortController();
+    private modelCatalog?: { owner: string; expires: number; model: ResponseModel };
+    private catalogRequest?: { owner: string; promise: Promise<ResponseModel> };
+    async selectedModel(signal: AbortSignal, timing?: import('./harness/core/performance').ExecutionTiming, currentToken?: string): Promise<ResponseModel> {
+        this.stopped.signal.throwIfAborted(); signal.throwIfAborted();
+        const token = currentToken || await this.accessToken();
+        const owner = createHash('sha256').update(token).digest('hex');
+        if (this.modelCatalog?.owner === owner && this.modelCatalog.expires > Date.now()) { timing?.metric?.('provider.catalog', { decision: 'reused' }); return this.modelCatalog.model; }
+        const load = async () => {
+            const response = await this.request(`${resource}/models`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.any([this.stopped.signal,AbortSignal.timeout(15000)]), redirect: 'error' });
+            if (!response.ok) throw await providerHttpError('openai-chatgpt', response);
+            const catalog = await response.json() as { models?: (ResponseModel & { visibility: string })[] };
+            const model = Array.isArray(catalog.models) ? catalog.models.find(item => item && item.visibility === 'list' && typeof item.slug === 'string' && !!item.slug) : undefined;
+            if (!model?.slug) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'access'));
+            this.stopped.signal.throwIfAborted();
+            this.modelCatalog = { owner, expires: Date.now() + 300000, model }; return model;
+        };
+        if (this.catalogRequest?.owner !== owner) {
+            const promise = timing ? timing.measure('provider.catalog', load) : load();
+            const pending = { owner, promise }; this.catalogRequest = pending;
+            void promise.finally(() => { if (this.catalogRequest === pending) this.catalogRequest = undefined; }).catch(() => undefined);
+        }
+        signal.throwIfAborted();
+        return observeSharedWork(this.catalogRequest!.promise, signal);
+    }
     protected directory = governedDataDirectory('auth', 'openai');
     protected attempt?: Attempt;
     protected lastError?: string;
@@ -68,7 +98,7 @@ export class ChatGptService {
         const pending = this.attempt; this.attempt = undefined;
         if (pending) { clearTimeout(pending.timer); pending.server.close(); }
     }
-    onStop(): void { void this.cancel(); }
+    onStop(): void { this.stopped.abort(); this.modelCatalog = undefined; this.responseSessions.close(); void this.cancel(); }
 
     async startLogin(): Promise<{ authUrl: string }> {
         await this.cancel(); this.lastError = undefined; this.lastProblem = undefined;
@@ -168,17 +198,22 @@ export class ChatGptService {
         if (token.id_token) { const identity = await this.validateIdentity(token.id_token, previous.clientId); if (identity.subject !== previous.subject) throw new Error('OpenAI refreshed a different account. Sign in again.'); }
         const credentials = this.credentialsFromToken(token, previous, previous); await this.atomicWrite('credentials.json', credentials); return credentials;
     }
-    async streamResponse(input: unknown[], instructions: string, tools: unknown[] = [], abort?: AbortSignal, toolChoice: 'auto' | 'required' = 'auto', maxToolCalls = 8): Promise<Response> {
-        const signal = abort ? AbortSignal.any([abort, AbortSignal.timeout(10 * 60 * 1000)]) : AbortSignal.timeout(10 * 60 * 1000);
+    async streamResponse(input: unknown[], instructions: string, tools: unknown[] = [], abort?: AbortSignal, toolChoice: 'auto' | 'required' = 'auto', maxToolCalls = 8, options: ResponseRequestOptions = {}): Promise<Response> {
+        const signal = AbortSignal.any([this.stopped.signal, ...(abort ? [abort] : []), AbortSignal.timeout(10 * 60 * 1000)]);
         signal.throwIfAborted();
         const accessToken = await this.accessToken();
-        const catalog = await this.request(`${resource}/models`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: 'error' });
-        if (!catalog.ok) throw await providerHttpError('openai-chatgpt', catalog);
-        const available = await catalog.json() as { models?: { slug: string; visibility: string }[] };
-        const model = available.models?.find(item => item.visibility === 'list')?.slug;
-        if (!model) throw new ModelConnectionError(modelProblem('openai-chatgpt', 'access'));
-        const response = await this.request(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: maxToolCalls > 1 } : {}) }), signal, redirect: 'error' });
-        if (!response.ok) throw await providerHttpError('openai-chatgpt', response);
+        const selected = await this.selectedModel(signal, options.timing, accessToken); const model = selected.slug;
+        const tuning = options.purpose === 'summary' && Array.isArray(selected.supported_reasoning_efforts) && selected.supported_reasoning_efforts.includes('low') ? { reasoning: { effort: 'low' } } : {};
+        const cacheKey = options.sessionId ? createHash('sha256').update(options.sessionId).update('\0').update(options.purpose || 'task').digest('hex') : undefined;
+        const body = { model, ...tuning, ...(cacheKey ? { prompt_cache_key: cacheKey } : {}), instructions, input, store: false, stream: true, include: ['reasoning.encrypted_content'], ...(tools.length ? { tools, tool_choice: toolChoice, parallel_tool_calls: maxToolCalls > 1 } : {}) };
+        if (options.sessionId && options.purpose !== 'summary') {
+            const response = await this.responseSessions.stream(options.sessionId,resource.replace('https:','wss:') + '/responses',accessToken,body,signal,options.timing);
+            if (response) return response;
+        }
+        options.timing?.metric?.('provider.transport',{mode:'http',inputItems:input.length,sentItems:input.length,continuation:'full'});
+        const send = () => this.request(`${resource}/responses`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, redirect: 'error' });
+        const response = options.timing ? await options.timing.measure('provider.http_headers',send) : await send();
+        if (!response.ok) { if ([401,403,404].includes(response.status)) this.modelCatalog = undefined; throw await providerHttpError('openai-chatgpt', response); }
         return response;
     }
 }

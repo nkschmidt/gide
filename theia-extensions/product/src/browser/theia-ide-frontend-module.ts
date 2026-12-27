@@ -1,3 +1,5 @@
+import { ConversationService,ConversationServicePath } from '../common/conversation-service';
+import { TelegramService,TelegramServicePath } from '../common/telegram-service';
 import { ScheduleService, ScheduleServicePath } from '../common/schedule-service';
 import { VoiceSettings } from './speech/voice-settings';
 import { SpeechSetup } from './speech/speech-setup';
@@ -79,6 +81,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(ProjectService).toDynamicValue(ctx => WebSocketConnectionProvider.createProxy(ctx.container, ProjectServicePath)).inSingletonScope();
     bind(ModelConnectionService).toDynamicValue(ctx => WebSocketConnectionProvider.createProxy(ctx.container, ModelConnectionServicePath)).inSingletonScope();
     bind(ScheduleService).toDynamicValue(ctx => WebSocketConnectionProvider.createProxy(ctx.container, ScheduleServicePath)).inSingletonScope();
+    bind(ConversationService).toDynamicValue(ctx=>WebSocketConnectionProvider.createProxy(ctx.container,ConversationServicePath)).inSingletonScope();
+    bind(TelegramService).toDynamicValue(ctx=>WebSocketConnectionProvider.createProxy(ctx.container,TelegramServicePath)).inSingletonScope();
     bind(TaskService).toDynamicValue(ctx => WebSocketConnectionProvider.createProxy(ctx.container, TaskServicePath)).inSingletonScope();
     bind(WidgetFactory).toDynamicValue(context => ({
         id: GovernanceWidget.ID,

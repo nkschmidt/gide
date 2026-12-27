@@ -1,30 +1,15 @@
 require('reflect-metadata');
-const { test } = require('node:test');
-const assert = require('node:assert/strict');
-const { LocalModelService } = require('../lib/node/local-model-service');
-
-test('startup and project creation share setup; failed setup can be retried without duplicate downloads', async () => {
-    const service = new LocalModelService();
-    let attempts = 0;
-    let finish;
-    service.installAndPull = async () => {
-        attempts++;
-        await new Promise(resolve => { finish = resolve; });
-        if (attempts === 1) throw new Error('Temporary connection failure');
-        service.job = { state: 'done', phase: 'Ready', completed: 1, total: 1 };
-    };
-    service.onStart();
-    service.ensureSetup();
-    assert.equal(attempts, 1);
-    finish();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(service.job.state, 'error');
-    service.ensureSetup();
-    service.ensureSetup();
-    assert.equal(attempts, 2);
-    finish();
-    await new Promise(resolve => setImmediate(resolve));
-    service.ensureSetup();
-    assert.equal(service.job.state, 'done');
-    assert.equal(attempts, 2);
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {LocalModelService}=require('../lib/node/local-model-service');
+const {LOCAL_MODEL_REQUIREMENTS,DEFAULT_LOCAL_MODEL}=require('../lib/common/project-service');
+test('startup provisions role requirements once, retries failures, and warms only configured roles',async()=>{
+ const service=new LocalModelService(),calls=[],waiting=[];let fail=true;
+ service.installAndPull=async(model,warm)=>{calls.push({model,warm});await new Promise(resolve=>waiting.push(resolve));if(fail){fail=false;throw Error('Temporary failure');}};
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ service.onStart();service.ensureSetup();assert.equal(calls.length,1);waiting.shift()();await tick();assert.equal(service.job.state,'error');
+ service.ensureSetup();service.ensureSetup();assert.equal(calls.length,2);
+ for(let n=0;n<LOCAL_MODEL_REQUIREMENTS.length;n++){assert.equal(service.job.state,'running');waiting.shift()();await tick();}
+ assert.equal(service.job.state,'done');service.ensureSetup();assert.equal(calls.length,LOCAL_MODEL_REQUIREMENTS.length+1);
+ assert.deepEqual(calls.slice(1),LOCAL_MODEL_REQUIREMENTS.map(r=>({model:r.model,warm:r.warmOnStartup})));
+ assert.ok(calls.some(c=>c.model===DEFAULT_LOCAL_MODEL&&c.warm));assert.deepEqual(LOCAL_MODEL_REQUIREMENTS.map(r=>r.model),[DEFAULT_LOCAL_MODEL]);
 });

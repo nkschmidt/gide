@@ -2,11 +2,14 @@ import { performance } from 'perf_hooks';
 import { HarnessStore } from './contracts';
 /** Durations use a monotonic clock. Metadata contains identifiers, never prompts or output. */
 export interface ExecutionTiming {
+    metric?(name: string, values: Record<string, string | number>): void;
+    record?(stage: string, durationMs: number): void;
     usage?(usage: import('../../../common/task-service').ModelTokenUsage | undefined): void;
     measure<T>(stage: string, operation: () => Promise<T>): Promise<T>;
 }
 export class TaskTiming implements ExecutionTiming {
     constructor(private readonly store: HarnessStore, private readonly taskId: string, private readonly runId?: string, private readonly metadata: Record<string, string> = {}) { }
+    metric(name: string, values: Record<string, string | number>): void { this.store.event(this.taskId, this.runId, 'performance.metric', { ...this.metadata, metric: name, ...values }); }
     usage(usage: import('../../../common/task-service').ModelTokenUsage | undefined): void {
         if (!usage) return;
         const keys = ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const;

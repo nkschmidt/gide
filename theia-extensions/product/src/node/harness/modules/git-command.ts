@@ -5,7 +5,7 @@ import { resolve, isAbsolute, dirname } from 'path';
 import { ToolContext, ToolExecutor } from '../core/contracts';
 import { commandFlagAccess, ToolAccess } from '../core/tool-access';
 import { isReadOnly } from '../core/command-analysis';
-import { analyzeGitCommand } from './command-profiles';
+import { analyzeGitCommand, parseGitCommand } from './command-profiles';
 import { SafeToolError, within } from './file-tools';
 import { git, gitRoot, gitState, repositoryAccess } from './git-tools';
 import { sourceIdentity } from './git-snapshot';
@@ -20,14 +20,19 @@ export function gitArguments(value: unknown): string[] {
     const args = value as string[];
     if (['verify-commit', 'verify-tag', 'interpret-trailers'].includes(args[0]) || (args[0] === 'bisect' && args[1] === 'run')) throw new SafeToolError('External handler execution is unavailable through this Git tool.');
     if (boundaryCommands.has(args[0])) throw new SafeToolError('This Git command changes repository/configuration boundaries or starts an external handler and is outside this tool boundary.');
+    const parsed = parseGitCommand(args);
+    if (parsed.parsed.options.some(option => option.effects?.includes('execute'))) throw new SafeToolError('External handlers and interactive editors are unavailable through this Git tool.');
     let pathsOnly = false;
     for (const arg of args.slice(1)) {
         if (arg === '--' && !pathsOnly) { pathsOnly = true; continue; }
         const part = !pathsOnly && arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : arg;
         const option = arg.split('=')[0];
-        if (isAbsolute(part) || /^[a-z]:[\\/]/i.test(part) || /(^|[\\/])\.\.([\\/]|$)/.test(part) || part.split(/[\\/]/).includes('.git') || arg.includes('::') || /^file:/i.test(part) || (!pathsOnly && option.startsWith('--') && option.length > 2 && handlerOptions.some(name => name.startsWith(option))) || (!pathsOnly && args[0] === 'rebase' && /^-x/.test(arg)) || (!pathsOnly && ['merge', 'rebase', 'pull'].includes(args[0]) && /^-s/.test(arg)) || (!pathsOnly && ['commit', 'merge', 'rebase', 'pull', 'tag'].includes(args[0]) && /^-S/.test(arg)) || (!pathsOnly && args[0] === 'tag' && (/^-[sv]/.test(arg) || (arg.startsWith('--') && '--verify'.startsWith(option)))) || (!pathsOnly && args[0] === 'grep' && /^-O/.test(arg))) throw new SafeToolError('Arguments may not override repository/configuration paths, select external handlers, execute commands or address files outside the registered repository.');
+        if (isAbsolute(part) || /^[a-z]:[\\/]/i.test(part) || /(^|[\\/])\.\.([\\/]|$)/.test(part) || part.split(/[\\/]/).includes('.git') || arg.includes('::') || /^file:/i.test(part) || (!pathsOnly && option.startsWith('--') && option.length > 2 && handlerOptions.some(name => name.startsWith(option)))) throw new SafeToolError('Arguments may not override repository/configuration paths, select external handlers, execute commands or address files outside the registered repository.');
     }
-    if (args[0] === 'rebase' && args.some(arg => ['-i', '--interactive', '--edit-todo'].includes(arg))) throw new SafeToolError('Interactive editors are unavailable. Use non-interactive Git arguments.');
+    for (const option of parsed.parsed.options) {
+        const value = option.value;
+        if (value && (isAbsolute(value) || /^[a-z]:[\\/]/i.test(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value) || value.split(/[\\/]/).includes('.git'))) throw new SafeToolError('Git option values may not address files outside the registered repository or Git configuration.');
+    }
     return [...args];
 }
 export function gitCategory(args: string[]): string { return analyzeGitCommand(args).category; }
@@ -44,7 +49,7 @@ export class GitCommand implements ToolExecutor {
         if (Object.keys(args).sort().join(',') !== 'arguments,repository') throw new SafeToolError('Pass repository and arguments only.');
         const argv = gitArguments(args.arguments); const root = await gitRoot(args.repository, context); const operation = analyzeGitCommand(argv); const category = operation.category; const readOnly = isReadOnly(operation);
         let pathsOnly = false;
-        for (const arg of argv.slice(1)) {
+        for (const arg of [...argv.slice(1), ...parseGitCommand(argv).parsed.options.flatMap(option => option.value === undefined ? [] : [option.value])]) {
             if (arg === '--' && !pathsOnly) { pathsOnly = true; continue; }
             if (!pathsOnly && arg.startsWith('-') && !arg.includes('=')) continue;
             const value = !pathsOnly && arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : arg;

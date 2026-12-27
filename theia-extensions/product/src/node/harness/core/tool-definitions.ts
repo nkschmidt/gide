@@ -1,12 +1,11 @@
 import { createHash } from 'crypto';
 import { AccessDecision } from '../../../common/tool-policy';
-import { RiskFloors } from '../../../common/tool-risk';
 import { BuiltinTemplate, builtinTemplates } from './tool-families';
 import { ToolRegistry } from './contracts';
 export interface InstalledToolDefinition extends BuiltinTemplate { revision: string; }
 /** Definitions belong to the installed implementation; shared storage cannot replace them. */
 export interface ToolDefinitionSource { list(): InstalledToolDefinition[]; get(id: string): InstalledToolDefinition | undefined; }
-export interface ToolAccessSettings { policy: Record<string, AccessDecision>; minimumRisk?: RiskFloors; }
+export interface ToolAccessSettings { policy: Record<string, AccessDecision>; }
 /** Shared settings contain access rules only, never schemas, descriptions or code bindings. */
 export interface ToolAccessSettingsStore {
     read(scope: string, id: string): Promise<ToolAccessSettings>;

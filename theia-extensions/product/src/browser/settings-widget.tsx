@@ -1,3 +1,5 @@
+import { TelegramService } from '../common/telegram-service';
+import { TelegramSettingsPanel } from './telegram-settings';
 import { VoiceSettings } from './speech/voice-settings';
 import { ToolsSettingsSection } from './tools-settings-section';
 import { EnvironmentsSettingsSection } from './environments-settings-section';
@@ -18,6 +20,7 @@ import { BackLink } from './back-link';
 @injectable()
 export class SettingsWidget extends ReactWidget {
     static readonly ID = 'governed-ide:settings';
+    @inject(TelegramService) protected readonly telegram:TelegramService;
     @inject(McpService) protected readonly mcp: McpService;
     private section: SettingsSectionId = 'model';
     @inject(VoiceSettings) protected readonly voice: VoiceSettings;
@@ -36,10 +39,11 @@ export class SettingsWidget extends ReactWidget {
     protected render(): React.ReactNode {
         const projectPath = this.workspace.workspace?.resource.parent.path.toString();
         return <div className="project-context-root"><div className="project-page"><BackLink destination="Workbench" onClick={() => void this.commands.executeCommand('governed-ide:open-chat')} />
-            <header className="context-page-header"><div><h1>Project settings</h1><p>Model, tools, environments, voice and MCP connections.</p></div></header>
-            <nav className="settings-navigation" aria-label="Settings sections">{([{id:'model',label:'Model'},{id:'mcp',label:'MCP connections'},this.tools,this.environments,this.voice] as {id:SettingsSectionId;label:string}[]).map(section=><button key={section.id} disabled={this.controller()?.isBusy} aria-pressed={this.section===section.id} className={this.section===section.id?'active':''} onClick={()=>void this.selectSection(section.id)}>{section.label}</button>)}</nav>
+            <header className="context-page-header"><div><h1>Project settings</h1><p>Model, tools, environments, voice, Telegram and MCP connections.</p></div></header>
+            <nav className="settings-navigation" aria-label="Settings sections">{([{id:'model',label:'Model'},{id:'mcp',label:'MCP connections'},{id:'telegram',label:'Telegram'},this.tools,this.environments,this.voice] as {id:SettingsSectionId;label:string}[]).map(section=><button key={section.id} disabled={this.controller()?.isBusy} aria-pressed={this.section===section.id} className={this.section===section.id?'active':''} onClick={()=>void this.selectSection(section.id)}>{section.label}</button>)}</nav>
             <div hidden={this.section!=='model'} className="settings-panel"><div className="project-form">{projectPath && <ModelSetup projectPath={projectPath} projects={this.projects} connections={this.connections} openExternal={url => this.windows.openNewWindow(url, { external: true })} onSaved={() => undefined} />}</div></div>
             <div hidden={this.section!=='mcp'} className="settings-panel">{projectPath && <McpSettings project={projectPath} service={this.mcp} openExternal={url => this.windows.openNewWindow(url, { external: true })} />}</div>
+            <div hidden={this.section!=='telegram'} className="settings-panel">{projectPath&&<TelegramSettingsPanel key={projectPath} project={projectPath} service={this.telegram}/>}</div>
             {this.controller() && <div className="settings-panel" key={this.section}>{this.controller()!.render()}</div>}
         </div></div>;
     }

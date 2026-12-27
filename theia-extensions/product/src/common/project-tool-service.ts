@@ -1,4 +1,3 @@
-import { RiskFloors } from './tool-risk';
 export interface LocalProcessConfiguration {
     directory: string; program: string; arguments: string[];
     environment: 'local'; timeoutSeconds: number; outputLimit: number;
@@ -7,9 +6,9 @@ import { AccessCategory, AccessDecision } from './tool-policy';
 export interface ProjectTool {
     schemaVersion: 2; id: string; toolName: string; name: string; description: string;
     implementation: { executor: string; configuration: Record<string, unknown> };
-    policy: Record<string, AccessDecision>; minimumRisk?: RiskFloors;
+    policy: Record<string, AccessDecision>;
 }
-export interface SavedTool { defaultMinimumRisk?: RiskFloors; riskOverrides?: RiskFloors; tool: ProjectTool; revision: string; functionName: string; method?: string; methods?: import('./tool-methods').ToolMethodSummary[]; origin?: 'builtin' | 'ide'; defaultPolicy?: Record<string, AccessDecision>; policyOverrides?: Record<string, AccessDecision>; policyReviewRequired?: boolean; definitionRevision?: string; definitionPath?: string; workflowSupport?: boolean; categories?: AccessCategory[]; }
+export interface SavedTool { tool: ProjectTool; revision: string; functionName: string; method?: string; methods?: import('./tool-methods').ToolMethodSummary[]; origin?: 'builtin' | 'ide'; defaultPolicy?: Record<string, AccessDecision>; policyOverrides?: Record<string, AccessDecision>; policyReviewRequired?: boolean; definitionRevision?: string; definitionPath?: string; workflowSupport?: boolean; categories?: AccessCategory[]; }
 export interface ToolProblem { id: string; name: string; error: string; revision?: string; tool?: ProjectTool; }
 export interface ImplementationChoice { key: string; label: string; executor: string; configuration: Record<string, unknown>; configurationSchema: Record<string, unknown>; categories: AccessCategory[]; }
 export interface ExecutionReview { fields: { label: string; value: string }[]; warning: string; }

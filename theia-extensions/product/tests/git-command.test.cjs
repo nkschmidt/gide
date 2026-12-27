@@ -183,3 +183,13 @@ test('native Git readers overlap and an ordinary writer waits for the shared sou
  const read={repository:'back',arguments:['status','--short']},write={repository:'back',arguments:['add','--','app.txt']};const [one,two,mutation]=await Promise.all([f.tool.prepare(read,f.context),f.tool.prepare(read,f.context),f.tool.prepare(write,f.context)]);
  const a=f.tool.execute(read,one,f.context),b=f.tool.execute(read,two,f.context);registerCleanup(t,()=>release());await until(()=>entered===2);const c=f.tool.execute(write,mutation,f.context);await sleep(30);assert.deepEqual(events,['read','read']);release();await Promise.all([a,b,c]);assert.deepEqual(events,['read','read','write']);
 });
+
+test('Git grep clusters run as reads while attached handler and file arguments retain boundaries',async t=>{
+ const f=await fixture(t);const args={repository:'back',arguments:['grep','-ilE','original|EducationScreen']};
+ const prepared=await f.tool.prepare(args,f.context);assert.equal(prepared.target.category,'read');assert.deepEqual(prepared.target.operation.effects,['read']);assert.equal(prepared.target.operation.unrecognizedFlags,undefined);
+ const result=JSON.parse(await f.tool.execute(args,prepared,f.context));assert.equal(result.exitCode,0);assert.match(result.output,/app.txt/);
+ for(const argv of [['grep','-iOsh','pattern'],['grep','-iOsh','-C'],['rebase','-qi'],['merge','-qshelper'],['commit','-qSkey'],['tag','-av','tag'],['tag','-qukey','tag'],['grep','-f../outside']])assert.throws(()=>gitArguments(argv),/handler|editor|outside/);
+ assert.doesNotThrow(()=>gitArguments(['grep','-e','-iOsh']));assert.doesNotThrow(()=>gitArguments(['commit','-qm','-Skey']));
+ await fs.writeFile(path.join(f.base,'patterns.txt'),'original\n');await fs.symlink(f.base,path.join(f.repo,'outside'),'dir');
+ await assert.rejects(()=>f.tool.prepare({repository:'back',arguments:['grep','-foutside/patterns.txt']},f.context),/link outside/);
+});

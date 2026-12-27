@@ -47,9 +47,13 @@ export async function git(root: string, args: string[], context: ToolContext, op
 export interface GitState { branch: string; head: string; defaultBranch: string; clean: boolean; entries: { status: string; path: string; previousPath?: string }[]; fingerprint: string; remoteFreshness: string; }
 /** Semantic effects determine lock mode; command names do not. */
 export async function repositoryAccess<T>(repository: unknown, context: ToolContext, operation: import('../../../common/tool-policy').OperationAnalysis, action: () => Promise<T>): Promise<T> {
-    const root = await gitRoot(repository, context);
-    const mode = operation.effects.length && operation.effects.every(effect => effect === 'read') ? 'read' : 'write';
-    return resourceLocks.run([{ key: context.projectPath, mode }, { key: `repository:${root}`, mode }], context.signal, action);
+    return repositoriesAccess([repository], context, operation, action);
+}
+/** Acquire a complete resource set once; nested project leases would deadlock. */
+export async function repositoriesAccess<T>(repositories: readonly unknown[], context: ToolContext, operation: import('../../../common/tool-policy').OperationAnalysis, action: () => Promise<T>): Promise<T> {
+    const roots = await Promise.all(repositories.map(repository => gitRoot(repository, context)));
+    const mode = operation.effects.length && operation.effects.every(effect => effect === 'read') ? 'read' as const : 'write' as const;
+    return resourceLocks.run([{ key: context.projectPath, mode }, ...roots.map(root => ({ key: `repository:${root}`, mode }))], context.signal, action);
 }
 export async function repositoryMutation<T>(repository: unknown, context: ToolContext, action: () => Promise<T>): Promise<T> {
     return repositoryAccess(repository, context, { category: 'mutation', effects: ['write'] }, action);

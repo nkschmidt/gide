@@ -6,7 +6,7 @@ import { access, mkdir, open } from 'fs/promises';
 import { spawn, execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash } from 'crypto';
-import { DEFAULT_LOCAL_MODEL, LocalModelStatus } from '../common/project-service';
+import { LOCAL_MODEL_REQUIREMENTS, LocalModelStatus } from '../common/project-service';
 
 const exec = promisify(execFile);
 const endpoint = 'http://127.0.0.1:11434';
@@ -36,12 +36,11 @@ export class LocalModelService {
 
     install(): void {
         if (this.job?.state === 'running') return;
-        const model = DEFAULT_LOCAL_MODEL;
         this.job = { state: 'running', phase: 'Checking Ollama', completed: 0, total: 0 };
-        void this.installAndPull(model).catch(error => { this.job = { state: 'error', phase: 'Installation failed', completed: 0, total: 0, error: error instanceof Error ? error.message : 'Please try again.' }; });
+        void (async()=>{for(const requirement of LOCAL_MODEL_REQUIREMENTS){this.job={state:'running',phase:`Preparing ${requirement.label}: ${requirement.model}`,completed:0,total:0};await this.installAndPull(requirement.model,requirement.warmOnStartup);}this.job={state:'done',phase:'Local models are ready',completed:1,total:1};})().catch(error => { this.job = { state: 'error', phase: 'Installation failed', completed: 0, total: 0, error: error instanceof Error ? error.message : 'Please try again.' }; });
     }
 
-    protected async installAndPull(model: string): Promise<void> {
+    protected async installAndPull(model: string, warmOnStartup:boolean): Promise<void> {
         if (!(await this.status()).running) {
             let binary = join(this.runtimeDirectory, 'ollama');
             try { await access(binary); }
@@ -66,8 +65,8 @@ export class LocalModelService {
             if (!(await this.status()).running) throw new Error('Ollama did not start. Try launching Ollama and then retry.');
         }
         if ((await this.status()).models.includes(model)) {
-            await this.warm(model);
-            this.job = { state: 'done', phase: `${model} already installed`, completed: 1, total: 1 };
+            if(warmOnStartup)await this.warm(model);
+            this.job = { state: 'running', phase: `${model} already installed`, completed: 1, total: 1 };
             return;
         }
         this.job = { state: 'running', phase: `Downloading ${model}`, completed: 0, total: 0 };
@@ -89,8 +88,8 @@ export class LocalModelService {
         if (!success) throw new Error('The download ended before Ollama confirmed success. Retry to resume.');
         const status = await this.status();
         if (!status.models.includes(model)) throw new Error('Model download finished, but the model is not available yet. Retry.');
-        await this.warm(model);
-        this.job = { state: 'done', phase: `${model} installed`, completed: 1, total: 1 };
+        if(warmOnStartup)await this.warm(model);
+        this.job = { state: 'running', phase: `${model} installed`, completed: 1, total: 1 };
     }
 
     protected async warm(model: string): Promise<void> {

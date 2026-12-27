@@ -32,7 +32,7 @@ A task can move from **Development → Code Review → another configured workfl
 | **Keep work moving** | Independent read tools can run in parallel after individual policy and approval checks. ChatGPT text streams into the chat; progress detection pauses repetitive work instead of imposing a fixed model-turn limit. |
 | **Connect models and MCP servers** | Use ChatGPT or Claude through the official Claude CLI. Configure project MCP connections, authentication, and approval policies in Settings. GIDE retains control of its workflow and tool lifecycle. |
 | **Manage environments and secrets** | Give project environments meaningful descriptions so the model can select one for a tool invocation. Secret values use the OS credential store and are filtered from external model output. |
-| **Review shell scripts before running** | A local model reviews a proposed script; the chat shows its assessment and the expandable script for approval. Output passes through local redaction before reaching the external model. |
+| **Review shell scripts before running** | A local model assesses execution effects and potential sensitive output before running. Allow permits ordinary builds, tests and local runs. Only concrete dangerous-operation findings with input evidence require approval; uncertainty alone does not. Shell output has no post-execution AI scan or redaction; known environment secrets remain masked. |
 | **Dictate locally** | Parakeet TDT 0.6B v3 transcribes multilingual speech. Confirmed words and a replaceable tentative tail appear in the composer; you can stop, edit, and send. Silero filters non-speech audio. |
 | **Choose desktop or browser access** | The same installed executable opens an Electron desktop window or serves the web IDE with `--headless`. |
 
@@ -167,6 +167,12 @@ The product suite covers workflow state transitions, approvals, policies, provid
 
 Git operations use `git.command` with the same execution, policy and approval pipeline as other tools. The workflow model reviews actual diffs against the recorded task base before staging and committing. There is no separate per-file ownership ledger or special commit method.
 
+## Telegram task conversations
+
+Connect a private bot in **Settings → Telegram** to use the same project tasks from Telegram. Each task has its own topic, with **Tasks** and **New task** navigation, formatted messages, streamed responses, tool reviews, questions and approval buttons. Voice notes are transcribed locally using the IDE's speech engine. Workflow continuations stay in the same topic, and all tool policies and approvals remain enforced by the task engine.
+
+The bot accepts only the configured personal user ID. Its token stays in the system credential store. The backend must remain running; connections keep working when another project is open, including in headless mode. See [Conversation channels](docs/CONVERSATION-CHANNELS.md) for setup, limits and architecture.
+
 ## Architecture
 
 ```mermaid
@@ -204,7 +210,7 @@ A tool groups related methods under one definition. Implementations and executio
 
 Shared execution interfaces provide observable status, cancellation, bounded results, and durable records. Middleware handles local review and output protection without placing service-specific checks into the kernel. A workflow step selects the methods exposed to the model, reducing context and limiting the available capability set.
 
-Installed executors declare operation effects, affected resources, and optional scheduling capabilities. Independent reads may overlap; mutations and unknown effects remain sequential. An ordered readiness barrier can precede current-step operations in one model response, while reports and user interactions remain separate boundaries. Typed execution outcomes control barrier dependencies; progress metrics do not. A failed barrier cancels dependent operations. A shared resource-lock interface permits concurrent reads and excludes conflicting writes with cancellation and fair ordering. Each call retains its own policy evaluation and approval. Timing includes source observation, after-action work, per-run history summarization, and reported provider input/cache/output token counts. Git diff defaults to a summary with an explicit patch view; ChangeSets expose plan, notes, metadata, or all sections through one method.
+Installed executors declare operation effects, affected resources, and optional scheduling capabilities. Independent reads may overlap; mutations and unknown effects remain sequential. An ordered readiness barrier can precede current-step operations in one model response, while reports and user interactions remain separate boundaries. Typed execution outcomes control barrier dependencies; progress metrics do not. A failed barrier cancels dependent operations. A shared resource-lock interface permits concurrent reads and excludes conflicting writes with cancellation and fair ordering. Each call retains its own policy evaluation and approval. Timing includes source observation, after-action work, foreground/background history summarization, input-component costs, transport continuation, batch counts, and reported provider input/cache/output token counts. Provider adapters reuse model catalogs and sessions where supported; exact-prefix incremental requests retain current policies and store no provider-side history. Git diff defaults to a summary with an explicit patch view; ChangeSets expose plan, notes, metadata, or all sections through one method.
 
 ### Memory is retrieved, not endlessly replayed
 
@@ -216,7 +222,7 @@ Context reads scope work to selected repositories and share one source snapshot 
 
 ### Project boundaries and local processes
 
-Built-in file operations validate repository scopes. This is **not an OS sandbox for arbitrary native code**: shell scripts, command tools, custom handlers, and external services run with their host permissions. Their working directory does not isolate the filesystem or network. Local model review and redaction are safeguards, not guarantees that every dangerous command or secret will be detected.
+Built-in file operations validate repository scopes. This is **not an OS sandbox for arbitrary native code**: shell scripts, command tools, custom handlers, and external services run with their host permissions. Their working directory does not isolate the filesystem or network. Preflight review cannot guarantee safe execution or predict every sensitive value printed by a program. Shell results are not scanned or redacted by AI after execution.
 
 ### Source map
 
@@ -246,7 +252,7 @@ applications/
 - IDE settings, shared tool definitions, connections, local runtime caches, and durable task data live under `~/.governed-ide/`.
 - Project folders contain project metadata, editable workflow copies, context, repository references, and ChangeSets. Tool definitions are shared by the IDE; project tool policies are independent overrides.
 - Secret values use macOS Keychain, Windows Credential Manager, or Linux Secret Service. GIDE does not silently fall back to plaintext secret storage.
-- Remote model requests include the task context and permitted tool results; local review/redaction reduces unintended disclosure but should not be treated as infallible.
+- Remote model requests include the task context and permitted tool results; Shell preflight assesses disclosure risk before execution, but Shell results are not scanned or redacted by AI afterward. Known configured environment secrets remain masked; unexpected sensitive output can still reach the provider.
 - Speech audio is processed on the IDE host and is not saved as a recording or forwarded to the external chat model.
 - User projects, credentials, databases, downloaded models, toolchains, and generated installers are excluded from source control and release source archives.
 
@@ -261,9 +267,10 @@ applications/
 - [TypeScript tool handlers](docs/TYPESCRIPT_TOOLS.md)
 - [Model connections and recovery](docs/MODEL_CONNECTIONS.md)
 - [MCP connections](docs/MCP.md)
-- [Shell review and output filtering](docs/SHELL_TOOL.md)
+- [Shell preflight and output handling](docs/SHELL_TOOL.md)
 - [Environments and secret storage](docs/ENVIRONMENTS.md)
 - [Voice dictation](packaging/speech/README.md)
+- [Conversation channels and Telegram](docs/CONVERSATION-CHANNELS.md)
 - [Desktop/headless launcher](packaging/launcher/README.md)
 
 ## Foundation and license

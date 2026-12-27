@@ -30,14 +30,11 @@ export class ProjectToolRepository {
     }
     private async view(project: string, id: string): Promise<SavedTool> {
         const saved = await this.catalog.get(this.root, id); const document = await this.policies.read(project);
-        const defaultMinimumRisk = saved.tool.minimumRisk || {}; const riskOverrides = { ...document.minimumRisk?.[id] };
         const defaults = saved.tool.policy; const overrides = { ...document.tools[id] };
-        const access = this.implementations.get(saved.tool.implementation.executor).access(saved.tool.implementation.configuration);
-        const policyReviewRequired = Object.keys(overrides).some(key => !Object.prototype.hasOwnProperty.call(defaults, key)) || Object.keys(riskOverrides).some(key => !access.categories.some(category => category.id === key));
-        const minimumRisk = { ...defaultMinimumRisk, ...riskOverrides };
-        const tool = { ...saved.tool, ...(Object.keys(minimumRisk).length ? { minimumRisk } : {}), policy: policyReviewRequired ? Object.fromEntries(Object.keys(defaults).map(key => [key, 'deny' as const])) : { ...defaults, ...overrides } };
-        const revision = toolDigest(JSON.stringify({ definition: saved.revision, overrides, riskOverrides }));
-        const result: SavedTool = { ...saved, tool, revision, origin: this.builtin(id) ? 'builtin' : 'ide', defaultPolicy: { ...defaults }, defaultMinimumRisk, riskOverrides, policyOverrides: overrides, policyReviewRequired, definitionRevision: saved.revision, ...(!this.builtin(id) ? { definitionPath: join(this.root, 'tools', `${id}.json`) } : {}) };
+        const policyReviewRequired = Object.keys(overrides).some(key => !Object.prototype.hasOwnProperty.call(defaults, key));
+        const tool = { ...saved.tool, policy: policyReviewRequired ? Object.fromEntries(Object.keys(defaults).map(key => [key, 'deny' as const])) : { ...defaults, ...overrides } };
+        const revision = toolDigest(JSON.stringify({ definition: saved.revision, overrides }));
+        const result: SavedTool = { ...saved, tool, revision, origin: this.builtin(id) ? 'builtin' : 'ide', defaultPolicy: { ...defaults }, policyOverrides: overrides, policyReviewRequired, definitionRevision: saved.revision, ...(!this.builtin(id) ? { definitionPath: join(this.root, 'tools', `${id}.json`) } : {}) };
         if (tool.implementation.executor === 'methods') result.methods = Object.entries(this.implementations.get('methods').registration(result).executor.methods!).map(([method, entry]) => ({ id: method, name: (tool.implementation.configuration.methods as ToolMethodSpec[]).find(item => item.id === method)!.name, description: entry.executor.definition.description.slice(0, 240), workflowSupport: !!entry.executor.workflowSupport }));
         return result;
     }
@@ -75,19 +72,12 @@ export class ProjectToolRepository {
             const previousDefaults = saved?.defaultPolicy;
             const categories = this.implementations.get(tool.implementation.executor).access(tool.implementation.configuration).categories;
             const defaults = options.policyScope === 'ide' ? tool.policy : Object.fromEntries(categories.map(category => [category.id, previousDefaults?.[category.id] || category.defaultDecision]));
-            const riskDefaults = options.policyScope === 'ide' ? tool.minimumRisk || {} : Object.fromEntries(categories.flatMap(category => {
-                const level = saved?.defaultMinimumRisk?.[category.id] || category.defaultMinimumRisk;
-                return level ? [[category.id, level]] : [];
-            }));
-            const definition = { ...tool, ...(Object.keys(riskDefaults).length || tool.minimumRisk ? { minimumRisk: riskDefaults } : {}), policy: defaults };
-            const changed = !saved || !isDeepStrictEqual({ ...saved.tool, ...(Object.keys(riskDefaults).length || tool.minimumRisk ? { minimumRisk: riskDefaults } : {}), policy: defaults }, definition);
+            const definition = { ...tool, policy: defaults };
+            const changed = !saved || !isDeepStrictEqual({ ...saved.tool, policy: defaults }, definition);
             if (options.policyScope === 'ide' || !this.builtin(tool.id) && (changed || options.approveInstallation)) await this.catalog.save(this.root, definition, saved?.definitionRevision ?? null, { approveInstallation: options.approveInstallation });
             if (options.policyScope !== 'ide') {
                 const document = await this.policies.read(project); const overrides = Object.fromEntries(Object.entries(tool.policy).filter(([key, decision]) => defaults[key] !== decision || saved?.policyOverrides?.[key] === decision && saved.tool.policy[key] === decision));
                 if (Object.keys(overrides).length) document.tools[tool.id] = overrides; else delete document.tools[tool.id];
-                const floors = Object.fromEntries(Object.entries(tool.minimumRisk || {}).filter(([key, level]) => (riskDefaults[key] || 'low') !== level || saved?.riskOverrides?.[key] === level && saved.tool.minimumRisk?.[key] === level));
-                document.minimumRisk ||= {};
-                if (Object.keys(floors).length) document.minimumRisk[tool.id] = floors; else delete document.minimumRisk[tool.id];
                 await this.policies.write(document);
             }
             return this.view(project, tool.id);
@@ -95,6 +85,6 @@ export class ProjectToolRepository {
     }
     async resetPolicy(project: string, id: string, expectedRevision: string): Promise<SavedTool> {
         project = await this.project(project); await this.initialize(project);
-        return projectMutations.run(`tool-view:${this.root}`, async () => { const saved = await this.view(project, id); if (saved.revision !== expectedRevision) throw new SafeToolError('Tool policy changed. Reload before resetting it.'); const document = await this.policies.read(project); delete document.tools[id]; if (document.minimumRisk) delete document.minimumRisk[id]; await this.policies.write(document); return this.view(project, id); });
+        return projectMutations.run(`tool-view:${this.root}`, async () => { const saved = await this.view(project, id); if (saved.revision !== expectedRevision) throw new SafeToolError('Tool policy changed. Reload before resetting it.'); const document = await this.policies.read(project); delete document.tools[id]; await this.policies.write(document); return this.view(project, id); });
     }
 }

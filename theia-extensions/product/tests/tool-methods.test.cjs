@@ -134,3 +134,17 @@ test('built-in tools reject definition edits and accept access rule changes', as
   assert.equal(updated.tool.policy[rule], 'deny');
  }
 });
+
+test('ChangeSet progress uses the common method policies and workflow selection, including Ask and Deny',async t=>{
+ const f=await fixture(t);await f.tools.list(f.project);await f.registry.refreshProject(f.project);
+ const context={projectPath:f.project,taskId:f.task.id,signal:new AbortController().signal,purpose:'chat'};
+ const args={name:'plan.md',expectedDigest:'a'.repeat(64),expectedPlanDigest:'a'.repeat(64),updates:[{id:'item-1',status:'done',evidence:'Verified actual result'}]};
+ for(const decision of ['allow','ask','deny']){
+  const saved=await f.tools.get(f.project,'builtin.changesets');await f.tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'progress--workflow-changeset':decision}},saved.revision);await f.registry.refreshProject(f.project);
+  const entry=f.registry.registration('changesets',f.project,'progress');const verdict=await f.policies.evaluate({tool:'changesets',method:'progress',args,prepared:{scope:'workflow-changeset'}},entry.access,context);assert.equal(verdict.decision,decision);
+ }
+ await f.engine.select(f.task.id,'custom');const scope=new WorkflowToolScope(f.registry);assert.throws(()=>scope.assert('changesets',f.store.task(f.task.id),context,'progress'),/not enabled/);
+ const saved=await f.tools.get(f.project,'builtin.changesets');await f.tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'progress--workflow-changeset':'allow'}},saved.revision);await f.registry.refreshProject(f.project);
+ const task=f.store.task(f.task.id);task.workflow.steps[0].tools.push('builtin.changesets#progress');f.store.putTask(task);scope.assert('changesets',task,context,'progress');
+ const progress=f.registry.registration('changesets',f.project,'progress').executor;await assert.rejects(()=>progress.prepare(args,context),/ready step/);
+});

@@ -2,9 +2,9 @@
 import { OperationAnalysis, ToolEffect } from '../../../common/tool-policy';
 export { OperationAnalysis, ToolEffect } from '../../../common/tool-policy';
 export interface CommandOption { name: string; aliases?: readonly string[]; value?: boolean | 'optional'; effects?: readonly ToolEffect[]; }
-export interface ParsedOption { name: string; value?: string; token: string; known: boolean; }
+export interface ParsedOption { name: string; value?: string; token: string; known: boolean; effects?: readonly ToolEffect[]; }
 export interface ParsedArguments { options: ParsedOption[]; operands: string[]; literalOperands: string[]; errors: string[]; }
-export interface ArgumentSyntax { options?: readonly CommandOption[]; abbreviations?: boolean; stopAtOperand?: boolean; numericOptions?: boolean; }
+export interface ArgumentSyntax { options?: readonly CommandOption[]; abbreviations?: boolean; stopAtOperand?: boolean; numericOptions?: boolean | string; }
 
 /** Parses argv only: no shell expansion, filesystem access or execution. `--` is never an option. */
 export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax = {}): ParsedArguments {
@@ -20,7 +20,7 @@ export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax =
         const token = argv[index];
         if (literal) { result.operands.push(token); result.literalOperands.push(token); continue; }
         if (token === '--') { literal = true; continue; }
-        if (syntax.numericOptions && /^-\d+$/.test(token)) { result.options.push({ name: '-n', value: token.slice(1), token, known: true }); continue; }
+        if (syntax.numericOptions && /^-\d+$/.test(token)) { result.options.push({ name: typeof syntax.numericOptions === 'string' ? syntax.numericOptions : '-n', value: token.slice(1), token, known: true }); continue; }
         if (!token.startsWith('-') || token === '-') { result.operands.push(token); if (syntax.stopAtOperand) literal = true; continue; }
         const equal = token.indexOf('=');
         const names = token.startsWith('--') ? [equal < 0 ? token : token.slice(0, equal)] : token.slice(1).split('').map(letter => '-' + letter);
@@ -31,7 +31,7 @@ export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax =
                 if (!token.startsWith('--') && offset + 1 < names.length) { value = token.slice(offset + 2); offset = names.length; }
                 if (value === undefined && definition.value !== 'optional') { if (index + 1 < argv.length && argv[index + 1] !== '--') value = argv[++index]; else result.errors.push(`Missing value for ${name}.`); }
             } else if (definition && value !== undefined) result.errors.push(`Unexpected value for ${name}.`);
-            result.options.push({ name: definition?.name || name, value, token, known: !!definition });
+            result.options.push({ name: definition?.name || name, value, token, known: !!definition, ...(definition?.effects ? { effects: definition.effects } : {}) });
         }
     }
     return result;
@@ -51,6 +51,6 @@ export function analyzeCommand(profile: CommandProfile, argv: readonly string[])
     const parsed = selected?.parsed || parseArguments(argv.slice(command.length));
     const unrecognizedFlags = [...new Set(parsed.options.filter(option => !option.known).map(option => option.token))];
     const uncertain = !rule || parsed.errors.length > 0 || (!['accept', 'policy'].includes(rule.unknownOptions || '') && unrecognizedFlags.length > 0);
-    const operation = uncertain ? profile.fallback : { category: rule.category, effects: [...new Set([...rule.effects, ...parsed.options.flatMap(option => rule.options?.find(definition => definition.name === option.name)?.effects || []), ...(rule.unknownOptions === 'policy' && unrecognizedFlags.length ? ['unknown' as const] : [])])] };
+    const operation = uncertain ? profile.fallback : { category: rule.category, effects: [...new Set([...rule.effects, ...parsed.options.flatMap(option => option.effects || []), ...(rule.unknownOptions === 'policy' && unrecognizedFlags.length ? ['unknown' as const] : [])])] };
     return { ...operation, ...(unrecognizedFlags.length ? { unrecognizedFlags } : {}), profile: profile.id, command, parsed };
 }

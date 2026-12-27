@@ -434,3 +434,16 @@ test('byte-range editing uses the existing approved write pipeline and rejects s
  const args={repository:'back',path:'app.ts',expectedDigest:hashText(source),edits},tool=f.tools.get('repository_replace_range');const prepared=await tool.prepare(args,f.context);const result=JSON.parse(await tool.execute(args,prepared,f.context));assert.equal(result.changedOccurrences,1);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');await assert.rejects(()=>tool.execute(args,prepared,f.context),/changed since/);
  await assert.rejects(()=>tool.prepare({...args,path:'../outside'},f.context));assert.equal('edits' in f.store.task(f.task.id).workflow,false);
 });
+
+test('checklist progress preserves a real approved result and scope access, but material edits invalidate it',async t=>{
+ const f=await fixture(t,editSteps());await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);
+ let doc=await f.execute('changeset_write',{name:'work.md',body:'- [ ] Implement app.ts\n- [X] Baseline verification',scope:[{repository:'back',paths:['app.ts']}],expectedDigest:null});
+ await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Not approved yet'}],expectedDigest:doc.digest,expectedPlanDigest:doc.digest}),/approved|ready/);
+ await f.engine.report(report('Approve plan',[],[doc.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);f.engine.ready({criteria:[]},f.context);
+ const approved=structuredClone(f.store.task(f.task.id).workflow.results[0]);doc=await f.execute('changeset_read',{name:'work.md'});
+ await f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Actual source and checks inspected'},{id:'item-2',status:'pending',evidence:'Reverification required'}],expectedDigest:doc.digest,expectedPlanDigest:doc.planDigest});
+ assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);await new DevelopmentWorkflowAccess(f.engine).authorize(f.context,'branch-create','back');
+ const after=await f.execute('changeset_read',{name:'work.md'});assert.equal(after.planDigest,doc.planDigest);assert.equal(after.items[1].status,'pending');
+ await new(require('../lib/node/harness/modules/changesets').ChangeSetStore)().write(f.project,'work.md','- [ ] Materially different plan',after.scope,after.digest);
+ await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Old approval'}],expectedDigest:after.digest,expectedPlanDigest:after.planDigest}),/approved, unchanged/);
+});

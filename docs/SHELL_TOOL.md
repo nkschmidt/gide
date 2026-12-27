@@ -1,133 +1,39 @@
-# Shell and filesystem boundaries
+# Shell preflight and output handling
 
-Shell is an IDE-installed handler with the public method `shell.run`. It uses the
-same ToolExecutor contract, method policies, workflow capability selection,
-authorization fingerprint, execution lifecycle and cancellation as other tools.
-There is no Shell-specific branch in the runtime or external provider adapter.
-A workflow can request this method using the existing request-tools interaction;
-its presence in Tools does not automatically grant it to every workflow step.
+Shell is an IDE-installed handler with the public method `shell.run`. It uses the same executor, policy, workflow selection, execution history, cancellation and authorization interfaces as other tools. There is no Shell-specific branch in the runtime. Its installed middleware supplies local preflight assessment and approval escalation.
 
-## Run contract
+## Policy and preflight
 
-Inputs are a registered repository ID and an inline Bash script (maximum 4 KiB).
-The repository, source fingerprint, exact script digest and Bash executable digest
-are pinned before review. Source/registration/script/executable changes invalidate
-approval. Scripts cannot be launched through a manual process-run shortcut: this
-handler requires a task chat.
+Every invocation accepts only `operations[]`, including for a single script, and receives one local structured assessment of the complete batch before any operation starts. There is no single-script input or alternate legacy method. The assessment returns grounded dangerous-operation findings and a compact summary. The local model receives every exact script with its operation ID, declared repository and dependencies, plus a bounded purpose label. Environment labels, identities, variable names and values are excluded from inference to avoid inferring production mutations from profile metadata. The engine still binds the exact environment revision to preparation and authorization. Unavailable code, environment names and variable presence alone are not dangerous-operation findings.
 
-1. The installed local Qwen model reviews the script through loopback Ollama.
-   A bounded structured assessment supplies a low/medium/high risk and a short
-   explanation. Failure or invalid JSON blocks preparation.
-2. The chat shows that assessment and a collapsible exact script, with Approve
-   and Deny visible outside the disclosure. `requiresApproval` prevents an Allow
-   policy from skipping confirmation; Deny still blocks execution.
-3. After approval, local inference readiness is checked again. Bash runs in a
-   separate process with profiles disabled, script supplied through stdin, a
-   private temporary home/cache, no inherited credential environment, and a
-   two-minute process deadline. Output is bounded to 32 KiB.
-4. Raw stdout/stderr are held only in the runner's memory. They are never streamed
-   to the execution observer, persisted as results, or returned to the provider.
-5. Recognizable credentials are masked locally. Overlapping bounded windows then
-   go through the local model, which identifies exact secret substrings. The host
-   replaces those substrings; the model cannot rewrite command output. Invalid,
-   incomplete, cancelled or failed review withholds the entire result. Only the
-   cleaned output enters actions, executions, task memory and external messages.
-   Local review has its own bounded timeout and supports Stop.
+- Deny blocks execution.
+- Ask requires approval for every exact Shell invocation, including executions with broader tool preauthorization.
+- Allow runs ordinary builds, tests, application launches and local implementation work automatically. Only concrete findings of dangerous operations require approval: production mutation, destructive actions, secret extraction, sensitive data transfer/disclosure or privilege escalation.
 
-If cleaning fails after execution, the error explicitly says effects may already
-have occurred. The system never retries a script automatically. Stop terminates
-the process group; completed filesystem/network effects are not rolled back.
+Mandatory checks return a decision and specific reasons: production mutations, destructive actions, secret extraction, sensitive data transfer/disclosure or privilege escalation. Each finding must quote an exact fragment of the reviewed input and explain the dangerous operation. General possibilities, unknown effects/output and uncertainty alone never escalate Allow. An exact fragment grounds the finding in the input; it does not prove that the local model interpreted the command correctly. The generic middleware contract composes those decisions with Allow/Ask/Deny; an Allow cannot weaken an independent Ask or Deny. There is no severity scale or configurable minimum score. Reasons participate in the authorization fingerprint and are shown in chat.
 
-macOS uses installed system Bash, Linux uses installed Bash, Windows uses Git for
-Windows/MSYS2 Bash. WSL launchers and PowerShell are not silently substituted.
-Missing Bash produces installation guidance. No new runtime is downloaded by this
-tool. Bash syntax must itself be portable; the availability of commands used by a
-script still depends on the computer.
+Assessments are persisted as typed middleware/version-bound action data, separate from presentation. They participate in the exact authorization fingerprint along with script arguments, repository/source state, executable identity and selected environment revision. The local inference request supplies an exact JSON schema; malformed output gets one bounded correction attempt without executing the script. Proposed dangerous findings receive a separate evidence check which rejects hypotheses about unavailable code, retaining only concretely supported findings with checked categories. A malformed evidence check also has one bounded correction attempt. Missing, still-malformed or outdated assessments fail closed. Model or UI prose cannot grant execution permission. Cancellation during review prevents execution.
 
-## What the boundary does and does not guarantee
+## Execution and output
 
-Files.read now accepts only registered repository paths. Browse/search/find/edit
-use registered roots, realpath checks and regular-file checks, reject external
-links and hardlinked files, and exclude Git metadata. Dedicated Context,
-ChangeSets, Workflow, Tools and Task Memory methods access their own managed
-storage rather than exposing arbitrary project/IDE paths. Explicitly retired
-policy categories are declared by the implementation and ignored safely; unknown
-policy categories still require repair.
+Scripts are inline Bash text up to 4 KiB, executed in a separate process with profiles disabled, a private temporary home/cache, a 120-second deadline and bounded output. The working directory is a registered repository. Source, repository, script, environment or executable changes invalidate preparation.
 
-Git rejects alternate worktrees/config includes, external handler overrides,
-repository-management arguments and escaping path operands. Source fingerprinting
-does not read external links or hardlinked worktree files. Docker's explicit host
-file operands, contexts and bind mounts are checked against the selected repository,
-including existing ancestors of new output files. Host namespaces, devices,
-privileged mode, inherited mounts and recursive plugin/Compose configuration are
-not supported through this bounded adapter. This does not isolate a Docker daemon
-or prove that an existing container/volume contains only repository data. The
-Docker connection intentionally reads the user's Docker configuration through its
-connection adapter; the model cannot choose arbitrary host config paths.
+**Shell has no post-execution AI output scan or AI redaction.** Results can include sensitive values that preflight failed to predict. The approval card discloses this and approving accepts the assessed execution/disclosure risk for that invocation. Preflight is not a guarantee of harmless output.
 
-**A working directory and local AI review are not OS filesystem isolation.** Shell,
-custom native/TS handlers, and code executed by Docker have the permissions of
-their host/daemon. A script can read outside its working directory. AI safety
-review and secret redaction can miss things, including deliberate obfuscation or
-prompt injection in output. The approval card discloses this. Strong isolation
-would require a separately implemented OS/container execution boundary. Existing
-user-installed tools remain the user's responsibility; this change does not add a
-global filter to all tool output.
+The shared deterministic masking of known project environment secrets remains in effect; it does not invoke a model and cannot detect arbitrary personal data or unknown credentials. The same deterministic protection applies to other project tools; there is no built-in post-execution AI filtering. Preflight output mode is declared by installed middleware and scoped to the invocation, never chosen through model arguments.
 
-## Policy minimum risk
+Stop terminates the process group. Completed effects are not rolled back; scripts are not automatically replayed after errors. macOS/Linux use installed Bash; Windows uses Git for Windows/MSYS2 Bash. WSL and PowerShell are not silently substituted. Commands inside a script must be available on the host.
 
-Risk is a typed part of tool policy, independent of Allow/Ask/Deny. Manifests may
-contain `minimumRisk`, mapping access-category IDs to `low`, `medium` or `high`:
+## Scope
 
-```json
-{
-  "policy": { "run--execute": "ask" },
-  "minimumRisk": { "run--execute": "high" }
-}
-```
+A working directory and AI assessment are not filesystem or network isolation. Shell and custom executable handlers run with host-user permissions. Files methods retain registered-root, realpath, regular-file, symlink and hardlink boundaries. Git and Docker retain their technical argument/path boundaries. None of those validations makes arbitrary Bash an OS sandbox.
 
-This is a manifest fragment. Categories for method groups are prefixed with the
-method ID, just like access decisions. Individual method bindings strip the prefix.
-Only tools enrolled in a risk-review middleware expose these settings. The local
-review middleware contributes risk-policy capabilities and their default floor
-to the tool access metadata. Shell opts into that middleware with a high minimum;
-there is no Shell/Kubernetes matcher in the runtime. Normal tools have no local
-review or risk controls.
+Project access overrides remain distinct from IDE defaults. Local review is an opt-in middleware capability rather than a global property of every tool. Full workflow and tool approvals, history and context remain under the engine's control.
 
-The IDE stores the defaults once. Each project stores only its risk overrides,
-with the same scope selector and reset behavior as access decisions. Tools exposes
-Minimum risk selectors only for built-in and custom methods enrolled in local review. Invalid levels, unknown
-categories and invalid project risk documents fail closed. Risk settings participate
-in effective definition revisions, so a change invalidates prior approvals.
+## Batch execution
 
-A tool's review may provide a structured `assessment` (`risk`, `summary`, `model`).
-The generic runtime computes `max(policy minimum, assessment)` before persisting
-an approval. All required categories compose by their highest minimum. Chat cards
-show policy minimum, model assessment, and final risk separately. A model can raise
-the final risk, never lower the configured floor. The engine does not infer a
-universal semantic guarantee from that floor, and risk does not grant permission
-or replace explicit approval requirements. Historical reviews retain their original
-assessment; changing policy requires a fresh reviewed action.
+Each operation declares `id`, `repository`, `script` and `dependsOn` (an empty array means independent). Up to eight operations share a 4 KiB script budget, 120-second whole-batch deadline and 32 KiB process-output budget divided between operations. The generic dependency scheduler runs up to four ready operations concurrently. A failed operation skips dependents while independent operations can finish. Each operation has its own Bash process and temporary home; files in the registered repositories can be shared, but shell variables do not carry between operations.
 
-## Core middleware pipeline
+The local middleware reviews all scripts in one assessment, including combined effects, and maps exact evidence to operation IDs. A malformed assessment may receive one correction; a valid batch does not trigger per-operation inference. All operations share the invocation's selected environment and installed Shell execution policy. Ask requires one approval of the entire batch, Deny blocks all operations, and concrete findings can escalate Allow. The authorization fingerprint includes scripts, dependencies, repositories, source snapshots, middleware and environment revision. All target repositories are resolved before assessment and revalidated under the shared resource lease before execution. External filesystem/network access remains subject to the existing host-process warning; Bash is not an OS isolation boundary.
 
-`ToolMiddlewareRegistry` installs versioned middleware implementations.
-`ToolExecutor.middleware` declares the required bindings; installed handler aliases
-and method groups retain them. Missing or invalid bindings block registration and
-execution. The generic `ToolMiddlewarePipeline` invokes prepare/review hooks before
-approval and execution/result hooks inside the shared execution lifecycle. Binding
-configuration and middleware version participate in authorization revisions.
-
-`LocalModelReviewMiddleware` owns local inference, risk composition, mandatory
-approval, readiness and output redaction. Shell only declares its input argument,
-output field and default floor, validates its execution binding, and runs Bash.
-It contains no inference calls. There are no tool-name checks in the pipeline.
-
-Protected tool output must return through the result contract. Direct lifecycle
-observer output and metadata writes are withheld; only successful result hooks
-can publish data. The local review adapter accepts a declared text output field
-and strictly typed execution metadata, rejecting unknown/free-text metadata fields.
-After cancellation or failed review, raw results/errors are never persisted.
-Trusted host handlers must use this contract rather than writing to storage
-outside the execution context. Custom code still runs with the previously
-disclosed host permissions; this pipeline is not an OS isolation mechanism.
+Dependencies are model decisions, not inferred from script text. The model must order conflicting operations and must not batch across an unresolved user decision or a workflow approval. The scheduler does not waive policy or approvals. Results retain input order and operation IDs, with separate exit codes, output, timeout/cancellation or skipped status. The parent execution reports failure when any operation fails; cancelling it stops active process groups and prevents pending operations from starting. Completed effects are not rolled back. No result is sent to a local model for filtering.

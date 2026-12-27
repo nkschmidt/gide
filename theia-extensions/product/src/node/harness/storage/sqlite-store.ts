@@ -1,3 +1,4 @@
+import { ActionJournal } from '../core/action-journal';
 import { randomUUID } from 'crypto';
 import { TaskExecution, ExecutionState } from '../../../common/task-service';
 import { DatabaseSync } from 'node:sqlite';
@@ -118,6 +119,32 @@ export class SqliteStore implements HarnessStore {
         if (records.some(message => message.role === 'tool' && (!message.resultRef || message.text !== ''))) throw new Error('Unsupported task message format. Only referenced tool results are supported.');
         return records;
     }
+    /** One stable chronological cursor across chat messages, tool cards and interactions. */
+    historyPage(taskId:string,executionId:string|undefined,request:import('../../../common/task-service').TaskHistoryRequest):import('../../../common/task-service').TaskHistorySlice {
+        const execution=executionId||this.task(taskId).executionId!;
+        if(!request||!Number.isInteger(request.limit)||request.limit<1||request.limit>100||Object.keys(request).some(key=>!['limit','before'].includes(key)))throw Error('History page size must be between 1 and 100.');
+        let cursor:{taskId:string;execution:string;time:number;rank:number;sequence:number}|undefined;
+        if(request.before!==undefined){try{if(typeof request.before!=='string'||request.before.length>2000)throw Error();cursor=JSON.parse(Buffer.from(request.before,'base64url').toString('utf8'));if(!cursor||cursor.taskId!==taskId||cursor.execution!==execution||!Number.isSafeInteger(cursor.time)||!Number.isInteger(cursor.rank)||cursor.rank<0||cursor.rank>2||!Number.isSafeInteger(cursor.sequence)||cursor.sequence<1)throw Error();}catch{throw Error('Invalid history cursor for this task execution.');}}
+        const query=`WITH timeline AS (
+            SELECT id,body,json_extract(body,'$.createdAt') AS time,0 AS rank,rowid AS sequence FROM messages WHERE task_id=? AND json_extract(body,'$.executionId')=? AND json_extract(body,'$.role')!='tool' AND COALESCE(json_extract(body,'$.providerOnly'),0)=0 AND length(COALESCE(json_extract(body,'$.text'),''))>0
+            UNION ALL
+            SELECT a.id,a.body,json_extract(a.body,'$.createdAt') AS time,1 AS rank,a.rowid AS sequence FROM actions a JOIN runs r ON r.id=a.run_id WHERE r.task_id=? AND json_extract(r.body,'$.executionId')=? AND COALESCE(json_extract(a.body,'$.handlerTool'),json_extract(a.body,'$.tool')) NOT IN ('workflow_ready','workflow_report','workflow_revise','workflow_route') AND NOT EXISTS(SELECT 1 FROM interactions i WHERE i.task_id=r.task_id AND json_extract(i.body,'$.actionId')=a.id AND json_extract(i.body,'$.kind') IN ('question','workflow_selection','workflow_tools','tool_proposal'))
+            UNION ALL
+            SELECT id,body,json_extract(body,'$.createdAt') AS time,2 AS rank,rowid AS sequence FROM interactions WHERE task_id=? AND json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind') IN ('question','workflow_selection','workflow_tools','workflow_approval','tool_proposal')
+        ) SELECT * FROM timeline ${cursor?'WHERE (time,rank,sequence)<(?,?,?)':''} ORDER BY time DESC,rank DESC,sequence DESC LIMIT ?`;
+        const rows=this.db.prepare(query).all(taskId,execution,taskId,execution,taskId,execution,...(cursor?[cursor.time,cursor.rank,cursor.sequence]:[]),request.limit+1),hasMore=rows.length>request.limit;
+        const selected=rows.slice(0,request.limit).reverse(),messages:Message[]=[],actions:Action[]=[],interactions:InteractionRequest[]=[];
+        for(const row of selected){const body=JSON.parse(String(row.body));if(row.rank===0)messages.push(body);else if(row.rank===1)actions.push(this.hydrateAction(body));else interactions.push(body);}
+        const actionIds=new Set(actions.map(action=>action.id)),interactionIds=new Set(interactions.map(item=>item.id));
+        // Metadata for visible approvals, plus current pending questions even when a review discussion is long.
+        for(const row of this.db.prepare("SELECT body FROM interactions WHERE task_id=? AND json_extract(body,'$.executionId')=? AND (json_extract(body,'$.kind')='action_approval' OR json_extract(body,'$.state')='pending')").all(taskId,execution)){
+            const item=JSON.parse(String(row.body)) as InteractionRequest;
+            if(!interactionIds.has(item.id)&&(item.kind==='action_approval'&&!!item.actionId&&actionIds.has(item.actionId)||!request.before&&item.state==='pending')){interactions.push(item);interactionIds.add(item.id);}
+            if(!request.before&&item.state==='pending'&&item.actionId&&!actionIds.has(item.actionId)){const action=this.action(item.actionId);if(action.taskId===taskId&&this.run(action.runId).executionId===execution){actions.push(action);actionIds.add(action.id);}}
+        }
+        const oldest=selected[0];
+        return{messages,actions,interactions,pendingInteractionIds:this.db.prepare("SELECT id FROM interactions WHERE task_id=? AND json_extract(body,'$.executionId')=? AND json_extract(body,'$.state')='pending'").all(taskId,execution).map(row=>String(row.id)),history:{limit:request.limit,hasMore,...(hasMore&&oldest?{nextBefore:Buffer.from(JSON.stringify({taskId,execution,time:oldest.time,rank:oldest.rank,sequence:oldest.sequence})).toString('base64url')}:{})}};
+    }
     messages(taskId: string, executionId?: string): Message[] { return this.messageRecords(taskId, executionId).map(message => message.resultRef ? { ...message, text: this.result(taskId, message.resultRef).text } : message); }
     putMessage(message: Message): void {
         message.executionId ||= message.runId ? this.run(message.runId).executionId : this.task(message.taskId).executionId;
@@ -164,6 +191,29 @@ export class SqliteStore implements HarnessStore {
         const row = this.db.prepare("SELECT count(*) AS calls, coalesce(sum(json_extract(data,'$.inputTokens')),0) AS inputTokens, coalesce(sum(json_extract(data,'$.cachedInputTokens')),0) AS cachedInputTokens, coalesce(sum(json_extract(data,'$.outputTokens')),0) AS outputTokens FROM events WHERE task_id=? AND execution_id=? AND type='model.usage'").get(taskId, executionId || this.task(taskId).executionId!)!;
         return { calls: Number(row.calls), inputTokens: Number(row.inputTokens), cachedInputTokens: Number(row.cachedInputTokens), outputTokens: Number(row.outputTokens) };
     }
+    contextUsage(taskId: string, executionId?: string): import('../../../common/task-service').TaskContextUsage {
+        const execution = executionId || this.task(taskId).executionId!;
+        const rows = this.db.prepare("SELECT json_extract(data,'$.metric') AS metric, count(*) AS count, sum(CASE WHEN json_extract(data,'$.decision')='reused' THEN 1 ELSE 0 END) AS reused, coalesce(sum(json_extract(data,'$.savedTokens')),0) AS saved FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' GROUP BY json_extract(data,'$.metric')").all(taskId, execution);
+        const prepared = rows.find(row => row.metric === 'context.prepared'), compacted = rows.find(row => row.metric === 'context.compaction');
+        const last = (metric: string) => {
+            const row = this.db.prepare("SELECT data FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND json_extract(data,'$.metric')=? ORDER BY id DESC LIMIT 1").get(taskId, execution, metric);
+            return row ? JSON.parse(String(row.data)) : undefined;
+        };
+        const current = last('context.prepared'), compaction = last('context.compaction'), components = last('context.components'), transport = last('provider.transport');
+        const batches = this.db.prepare("SELECT count(*) AS responses, coalesce(sum(CASE WHEN json_extract(data,'$.calls')>1 THEN 1 ELSE 0 END),0) AS multi, coalesce(sum(json_extract(data,'$.calls')),0) AS calls FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND json_extract(data,'$.metric')='model.batch'").get(taskId,execution)!;
+        const background = this.db.prepare("SELECT coalesce(sum(CASE WHEN json_extract(data,'$.decision')='committed' THEN 1 ELSE 0 END),0) AS committed, coalesce(sum(CASE WHEN json_extract(data,'$.decision')='discarded' THEN 1 ELSE 0 END),0) AS discarded FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND json_extract(data,'$.metric')='context.background'").get(taskId,execution)!;
+        return { ...(components?{components:{stableTokens:components.stableTokens,currentTokens:components.currentTokens,toolTokens:components.toolTokens}}:{}), ...(transport?{transport:{mode:transport.mode,inputItems:transport.inputItems,sentItems:transport.sentItems,continuation:transport.continuation}}:{}), ...(Number(batches.responses)?{batches:{responses:Number(batches.responses),multiCallResponses:Number(batches.multi),calls:Number(batches.calls)}}:{}), ...(Number(background.committed)+Number(background.discarded)?{background:{committed:Number(background.committed),discarded:Number(background.discarded)}}:{}), preparations: Number(prepared?.count || 0), reused: Number(prepared?.reused || 0), compactions: Number(compacted?.count || 0), savedTokens: Number(compacted?.saved || 0),
+            ...(current ? { last: { decision: current.decision, reason: current.reason, afterTokens: current.afterTokens, capacityTokens: current.capacityTokens, fixedTokens: current.fixedTokens, headroomTokens: current.headroomTokens, triggerTokens: current.triggerTokens, targetTokens: current.targetTokens, checkpointVersion: current.checkpointVersion } } : {}),
+            ...(compaction ? { lastCompaction: { reason: compaction.reason, beforeTokens: compaction.beforeTokens, afterTokens: compaction.afterTokens, savedTokens: compaction.savedTokens } } : {}) };
+    }
+    localInferenceUsage(taskId:string,executionId?:string):import('../../../common/task-service').TaskLocalInferenceUsage {
+        const execution=executionId||this.task(taskId).executionId!;
+        const models=this.db.prepare("SELECT data->>'$.model' AS model,count(*) AS requests,sum(CASE WHEN data->>'$.status'!='succeeded' THEN 1 ELSE 0 END) AS failures,coalesce(sum(data->>'$.inputTokens'),0) AS inputTokens,coalesce(sum(data->>'$.outputTokens'),0) AS outputTokens,coalesce(sum(data->>'$.generationMs'),0) AS generationMs FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND data->>'$.metric'='local.inference' GROUP BY data->>'$.model'").all(taskId,execution).map(row=>({id:String(row.model),requests:Number(row.requests),failures:Number(row.failures),inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens),generationMs:Number(row.generationMs)}));
+        const cache=this.db.prepare("SELECT coalesce(sum(CASE WHEN data->>'$.decision'='hit' THEN 1 ELSE 0 END),0) AS hits,coalesce(sum(CASE WHEN data->>'$.decision'='joined' THEN 1 ELSE 0 END),0) AS joined FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND data->>'$.metric'='local.cache'").get(taskId,execution)!;
+        const retries=this.db.prepare("SELECT count(*) AS retries FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND data->>'$.metric'='local.retry'").get(taskId,execution)!;
+        const rejected=this.db.prepare("SELECT data->>'$.reason' reason,count(*) AS count FROM events WHERE task_id=? AND execution_id=? AND type='performance.metric' AND data->>'$.metric'='local.validation' GROUP BY data->>'$.reason'").all(taskId,execution).map(row=>({reason:String(row.reason),count:Number(row.count)}));
+        return{rejected,requests:models.reduce((n,m)=>n+m.requests,0),failures:models.reduce((n,m)=>n+m.failures,0),cacheHits:Number(cache.hits),coalesced:Number(cache.joined),retries:Number(retries.retries),models};
+    }
     timings(taskId: string, executionId?: string): import('../../../common/task-service').TaskTimingSummary[] {
         return this.db.prepare("SELECT json_extract(data,'$.stage') AS stage, count(*) AS count, sum(json_extract(data,'$.durationMs')) AS totalMs, max(json_extract(data,'$.durationMs')) AS maxMs FROM events WHERE task_id=? AND execution_id=? AND type='performance.span' GROUP BY json_extract(data,'$.stage') ORDER BY totalMs DESC").all(taskId, executionId || this.task(taskId).executionId!).map(row => ({ stage: String(row.stage), count: Number(row.count), totalMs: Number(row.totalMs), maxMs: Number(row.maxMs) }));
     }
@@ -180,13 +230,7 @@ export class SqliteStore implements HarnessStore {
                 run.state = 'interrupted'; run.error = 'The application stopped during this run. Review and continue explicitly.'; run.updatedAt = Date.now(); this.putRun(run);
                 const task = this.task(run.taskId); task.state = isTaskClosed(task) ? 'completed' : 'interrupted'; this.putTask(task);
                 for (const request of this.interactions(task.id).filter(item => item.runId === run.id && item.state === 'pending')) { request.state = 'invalidated'; request.resolvedAt = Date.now(); this.putInteraction(request); }
-                for (const action of this.actions(run.id)) {
-                    if (['requested', 'running', 'awaiting_approval'].includes(action.state)) {
-                        action.state = 'interrupted'; action.updatedAt = Date.now(); action.error = 'Execution interrupted; not retried automatically.'; this.putAction(action);
-                        for (const approval of this.approvals(action.id).filter(item => item.state === 'pending')) { approval.state = 'revoked'; this.putApproval(approval); }
-                    }
-                    if (run.kind === 'model' && !this.messages(task.id).some(message => message.callId === action.callId && message.role === 'tool')) this.putMessage({ id: `result:${action.id}`, taskId: task.id, runId: run.id, role: 'tool', callId: action.callId, text: JSON.stringify({ error: action.error || 'Execution interrupted.' }), createdAt: Date.now() });
-                }
+                new ActionJournal(this).interrupt(run);
                 this.event(task.id, run.id, 'run.interrupted');
             }
         });

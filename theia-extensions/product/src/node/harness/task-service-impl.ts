@@ -88,10 +88,10 @@ export class TaskServiceImpl implements TaskService {
             tools.registerModule({ id: 'builtin.repositories', version: '1.0.0', register: registry => registerRepositoryTools(registry) });
             tools.registerModule({ id: 'builtin.tools', version: '1.0.0', register: registry => registerProjectToolManagement(registry, this.projectTools) });
             tools.registerModule({ id: 'builtin.workflow', version: '1.0.0', register: registry => { workflows.register(registry); registerWorkflowTools(registry, this.workflows, this.store); } });
-            tools.registerModule({ id: 'builtin.shell', version: '1.0.0', register: registerShellTools });
+            tools.registerModule({ id: 'builtin.shell', version: '6.0.0', register: registerShellTools });
             tools.registerModule({ id: 'builtin.docker', version: '1.0.0', register: registerDockerTools });
             tools.registerModule({ id: 'builtin.git', version: '1.0.0', register: registry => { registerGitTools(registry, workflows); registry.register(new GitCommand()); } });
-            tools.registerModule({ id: 'builtin.changes', version: '1.0.0', register: registry => registerWriteTools(registry, workflows) });
+            tools.registerModule({ id: 'builtin.changes', version: '2.0.0', register: registry => registerWriteTools(registry, workflows) });
             tools.registerModule({ id: 'builtin.memory', version: '1.0.0', register: registry => registerMemoryTools(registry, { memory: this.memory, store: this.store!, workflow: workflows, taskMemory, maintenance, index: (project, signal, repositories) => this.contextIndex(project, signal, repositories), analyze: (project, repository) => this.analyzeRepository(project, repository) }) });
             registerSchedulePlanning(tools.intents);
             tools.registerModule({id:'builtin.schedules',version:'1.0.0',register:registry=>registerScheduleTools(registry,()=>this.schedules)});
@@ -108,15 +108,15 @@ export class TaskServiceImpl implements TaskService {
         const root = await realpath(path); await access(join(root, 'project.theia-workspace')); await changesetDirectory(root); this.engine(); await this.policies.initialize(root); await this.modelSelections.get(root); return root;
     }
     async list(projectPath: string): Promise<Task[]> { return this.engine().list(await this.project(projectPath)); }
-    async create(projectPath: string, intent?:import('../../common/task-service').TaskIntent): Promise<Task> { return this.engine().create(await this.project(projectPath),intent); }
-    async followUpOptions(taskId: string): Promise<import('../../common/workflow-service').WorkflowSummary[]> { return this.engine().followUpOptions(taskId); }
+    async create(projectPath: string, intent?:import('../../common/task-service').TaskIntent,requestId?:string): Promise<Task> { return this.engine().create(await this.project(projectPath),intent,requestId); }
+    async followUpOptions(taskId: string): Promise<import('../../common/task-continuation').TaskContinuationOption[]> { return this.engine().followUpOptions(taskId); }
     async complete(taskId: string, acceptanceRevision?: number): Promise<void> { this.engine().complete(taskId, acceptanceRevision); }
     async startFollowUp(taskId: string, workflowId: string, requestId: string): Promise<Task> { return this.engine().startFollowUp(taskId, workflowId, requestId); }
     async setWorkflow(taskId: string, choice: string): Promise<void> { await this.engine().setWorkflow(taskId, choice); }
     async executionHistory(taskId:string,before?:number){return this.engine().executionHistory(taskId,before);}
-    async snapshot(taskId: string, executionId?: string): Promise<TaskSnapshot> { return this.engine().snapshot(taskId,executionId); }
+    async snapshot(taskId: string, executionId?: string, history?:import('../../common/task-service').TaskHistoryRequest): Promise<TaskSnapshot> { return this.engine().snapshot(taskId,executionId,history); }
     async saveDraft(taskId: string, text: string): Promise<void> { this.engine().saveDraft(taskId, text); }
-    async send(taskId: string, text: string, requestId: string): Promise<void> { this.engine().send(taskId, text, requestId); }
+    async send(taskId: string, text: string, requestId: string, origin?:import('../../common/task-service').MessageOrigin): Promise<void> { this.engine().send(taskId, text, requestId, origin); }
     async resume(taskId: string): Promise<void> { this.engine().resume(taskId); }
     async cancel(taskId: string): Promise<void> { this.engine().cancel(taskId); }
     async respondInteraction(interactionId: string, response: InteractionResponse): Promise<void> { await this.engine().respondInteraction(interactionId, response); }

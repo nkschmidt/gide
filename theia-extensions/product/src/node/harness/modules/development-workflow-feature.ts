@@ -24,7 +24,7 @@ export class DevelopmentWorkflowAccess {
 }
 export const developmentWorkflowFeature: WorkflowFeature = {
     id: 'development-artifacts',
-    guidance: () => 'DEVELOPMENT CAPABILITIES: Use ChangeSets for agreed development plans and execution notes. Architecture memory stores only durable code-backed knowledge, never task progress, logs or test-run reports. Use context.update for a concrete reviewed memory change; otherwise justify unchanged context through its supplied maintenance protocol. These capability descriptions do not require a tool call when the current step does not need it.'
+    guidance: () => 'DEVELOPMENT CAPABILITIES: Use ChangeSets for agreed plans, execution notes and checklist progress. Read item IDs and both digests before changesets.progress; progress changes preserve plan approval. The model decides status from actual evidence, never from a checkbox alone. Architecture memory stores only durable code-backed knowledge, never task progress, logs or test-run reports. Use context.update for a concrete reviewed memory change; otherwise justify unchanged context through its supplied maintenance protocol. These capability descriptions do not require a tool call when the current step does not need it.'
 };
 export function createDevelopmentResultValidators(): StepResultValidator[] {
     return [{ id: 'changeset-plan', name: 'Saved ChangeSet plan', description: 'Require a saved ChangeSet as a result of this step.', validate: async (result, context) => {

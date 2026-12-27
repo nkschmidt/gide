@@ -117,3 +117,44 @@ test('sync uses existing network permission for quiet pulls and read permission 
  for(const argv of [['branch','--list','--force','main'],['branch','-D','main'],['pull','--force','--quiet']])assert.equal(analyzeGitCommand(argv).category,'destructive');
  const unknown=analyzeGitCommand(['pull','--ff-only','--future-option']);assert.deepEqual(unknown.unrecognizedFlags,['--future-option']);assert.equal(policy.check({args:{arguments:['pull','--ff-only','--future-option']},prepared:{}},access),'approve');
 });
+
+test('Git grep owns its option meanings, clusters and numeric context syntax',()=>{
+ const {parseGitCommand}=require('../lib/node/harness/modules/command-profiles');
+ for(const argv of [['grep','-ilE','account/academy|EducationScreen'],['grep','-nIw','pattern'],['grep','-in','--','pattern'],['grep','-nC3','pattern'],['grep','-e','-Osh'],['grep','-fpatterns.txt'],['grep','--ignore-case','--files-with-matches','--extended-regexp','pattern'],['grep','-3','pattern'],['stash','list','--oneline'],['stash','show','-pz'],['rev-parse','--short=12','HEAD'],['branch','-avv','--contains','HEAD'],['tag','-ln3','v*'],['tag'],['log','-mp'],['ls-files','-co','--exclude-standard'],['status','-suno']]){
+  const result=analyzeGitCommand(argv);assert.equal(result.category,'read',JSON.stringify(argv));assert.equal(isReadOnly(result),true,JSON.stringify(argv));assert.equal(result.unrecognizedFlags,undefined);
+ }
+ assert.equal(parseGitCommand(['grep','-n','pattern']).parsed.operands[0],'pattern');
+ assert.equal(parseGitCommand(['log','-n5']).parsed.options[0].value,'5');
+ assert.equal(parseGitCommand(['grep','-3','pattern']).parsed.options[0].name,'--context');
+ for(const argv of [['grep','-ilY','pattern'],['grep','--future','pattern'],['grep','-e'],['grep','-C']])assert.equal(isReadOnly(analyzeGitCommand(argv)),false,JSON.stringify(argv));
+ assert.equal(analyzeGitCommand(['stash','drop']).category,'local');assert.equal(analyzeGitCommand(['tag','new-tag']).category,'local');assert.equal(analyzeGitCommand(['tag','-a','new-tag','-m','message']).category,'local');
+ assert.equal(analyzeGitCommand(['branch','--contains','HEAD','new-branch']).category,'local');
+});
+
+test('recognized clusters retain declared effects even alongside malformed arguments',()=>{
+ const syntax={options:[{name:'--inspect',aliases:['-i']},{name:'--handler',aliases:['-O'],value:'optional',effects:['execute']},{name:'--limit',aliases:['-n'],value:true}]};
+ const parsed=parseArguments(['-iOhelper','-n'],syntax);assert.equal(parsed.errors.length,1);assert.deepEqual(parsed.options.find(option=>option.name==='--handler').effects,['execute']);assert.equal(parsed.options.find(option=>option.name==='--handler').value,'helper');
+ const payload=parseArguments(['-n','-iOhelper'],syntax);assert.equal(payload.options.length,1);assert.equal(payload.options[0].effects,undefined);
+});
+
+test('grep reads obey explicit read policy, unknown flag policy and normal mutation approvals',()=>{
+ const {GitCommand}=require('../lib/node/harness/modules/git-command');const {DefaultPolicy}=require('../lib/node/harness/core/tool-access');
+ const access=new GitCommand().access;const policy=new DefaultPolicy();const check=(argv,rules=access)=>policy.check({args:{arguments:argv},prepared:{}},rules);
+ assert.equal(check(['grep','-ilE','one|two']),'allow');
+ assert.equal(check(['grep','-ilY','one|two']),'approve');
+ assert.equal(check(['commit','-qm','message']),'approve');assert.equal(check(['branch','-D','old']),'approve');
+ const configured=(category,decision)=>({...access,categories:access.categories.map(item=>item.id===category?{...item,defaultDecision:decision}:item)});
+ assert.equal(check(['grep','-ilE','pattern'],configured('read','ask')),'approve');assert.equal(check(['grep','-ilE','pattern'],configured('read','deny')),'deny');
+ assert.equal(check(['grep','-ilY','pattern'],configured('extra-flags','deny')),'deny');
+ assert.equal(check(['grep','-ilY','pattern'],configured('extra-flags','allow')),'allow');
+});
+
+test('Docker and GitHub profiles parse command-specific short aliases without changing effects',()=>{
+ for(const argv of [['logs','-ft','container'],['container','logs','-ftn10','container'],['ps','-aqf','name=api'],['inspect','-f{{.Id}}','container']]){
+  const result=analyzeDockerCommand(argv);assert.equal(result.category,'read');assert.equal(isReadOnly(result),true,JSON.stringify(argv));assert.equal(result.unrecognizedFlags,undefined);
+ }
+ assert.equal(parseDockerArguments(['logs','-ftn10','container']).options.find(option=>option.name==='--tail').value,'10');
+ assert.equal(analyzeDockerCommand(['build','-qtimage','.']).category,'build');assert.equal(analyzeDockerCommand(['build','-qoout','.']).category,'push');
+ const connection=new DockerConnectionProvider();assert.throws(()=>connection.validateArguments(['run','-itHtcp://other','image']),/overrides/);assert.doesNotThrow(()=>connection.validateArguments(['run','-it','image','-Htcp://payload']));
+ const gh=analyzeCommand(githubCommandProfile,['pr','list','-Rowner/repo','-L5','-sopen']);assert.equal(gh.category,'read');assert.equal(gh.unrecognizedFlags,undefined);assert.deepEqual(gh.effects,['read','network']);
+});

@@ -4,38 +4,13 @@ import { buildSpeechAssets } from '../../packaging/speech/build-assets.cjs';
  * This file can be edited to adjust the ESBuild build process.
  * To reset, delete this file and rerun theia build again.
  */
-import { browserOptions, watch, __dirname, join } from './gen-esbuild.browser.mjs';
+import { browserOptions, watch } from './gen-esbuild.browser.mjs';
 import { nodeOptions } from './gen-esbuild.node.mjs';
-import { copy } from 'esbuild-plugin-copy';
-import fs from 'node:fs';
-import path from 'node:path';
+import { frontendBranding } from '../../packaging/branding/frontend.cjs';
 
 import esbuild from 'esbuild';
 
-// serve favicon from root and inject link tag into index.html
-browserOptions.plugins.push(
-    copy({
-        assets: [{
-            from: join(__dirname, 'ico', '**', '*'),
-            to: join(__dirname, 'lib', 'frontend')
-        }]
-    }),
-    {
-        name: 'favicon-link',
-        setup(build) {
-            build.onEnd(() => {
-                const indexPath = path.join(__dirname, 'lib', 'frontend', 'index.html');
-                if (fs.existsSync(indexPath)) {
-                    let html = fs.readFileSync(indexPath, 'utf8');
-                    if (!html.includes('rel="icon"')) {
-                        html = html.replace('</head>', '  <link rel="icon" type="image/x-icon" href="./favicon.ico">\n</head>');
-                        fs.writeFileSync(indexPath, html);
-                    }
-                }
-            });
-        }
-    }
-);
+browserOptions.plugins.push(frontendBranding(fileURLToPath(new URL('./lib/frontend', import.meta.url))));
 
 await buildSpeechAssets(fileURLToPath(new URL('./lib/frontend', import.meta.url)));
 const browserContext = await esbuild.context(browserOptions);

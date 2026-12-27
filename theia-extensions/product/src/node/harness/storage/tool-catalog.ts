@@ -1,4 +1,3 @@
-import { validRiskFloors } from '../../../common/tool-risk';
 import { RegistryToolDefinitions, ToolDefinitionSource, ToolAccessSettingsStore } from '../core/tool-definitions';
 import { FileToolAccessSettings } from './tool-access-settings';
 import { methodTool } from '../../../common/tool-methods';
@@ -19,24 +18,21 @@ export class ToolCatalogRepository {
     builtin(id: string) { return this.definitions.get(id); }
     validate(value: unknown): ProjectTool {
         const t = value as ProjectTool;
-        if (!t || Object.keys(t).filter(key => key !== 'minimumRisk').sort().join(',') !== 'description,id,implementation,name,policy,schemaVersion,toolName' || t.schemaVersion !== 2 || !validToolId(t.id) || typeof t.toolName !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(t.toolName)) throw new SafeToolError('Use schemaVersion 2, a stable tool ID and a valid function name.');
+        if (!t || Object.keys(t).sort().join(',') !== 'description,id,implementation,name,policy,schemaVersion,toolName' || t.schemaVersion !== 2 || !validToolId(t.id) || typeof t.toolName !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(t.toolName)) throw new SafeToolError('Use schemaVersion 2, a stable tool ID and a valid function name.');
         if (typeof t.name !== 'string' || !t.name.trim() || t.name.length > 160 || typeof t.description !== 'string' || !t.description.trim() || t.description.length > 4000 || !t.implementation || Object.keys(t.implementation).sort().join(',') !== 'configuration,executor') throw new SafeToolError('Provide name, description and an implementation binding.');
         const provider = this.implementations.get(t.implementation.executor); const configuration = provider.validate(t.implementation.configuration); const access = provider.access(configuration); const categories = access.categories;
         const normalized = { ...t.policy };
-        if (t.minimumRisk !== undefined && (!validRiskFloors(t.minimumRisk) || Object.keys(t.minimumRisk).some(key => !categories.some(category => category.id === key && category.riskAssessment)))) throw new SafeToolError('Minimum risk must map declared policy categories to low, medium or high.');
-        const minimumRisk = t.minimumRisk === undefined ? undefined : { ...t.minimumRisk };
-        const { minimumRisk: _risk, ...candidate } = { ...t, policy: normalized };
+        const candidate = { ...t, policy: normalized };
         if (!t.policy || typeof t.policy !== 'object' || Array.isArray(t.policy) || Object.entries(t.policy).some(([id, decision]) => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(id) || !['allow', 'ask', 'deny'].includes(decision)) || categories.some(category => !Object.prototype.hasOwnProperty.call(t.policy, category.id)) || Object.keys(t.policy).some(id => !categories.some(category => category.id === id))) throw new SafeToolError('Set Allow, Ask or Deny for every implementation policy category.');
         const builtin = this.builtin(t.id);
         if (builtin) {
-            const { minimumRisk: _defaultRisk, ...definition } = builtin.tool;
-            if (!isDeepStrictEqual({ ...candidate, policy: builtin.tool.policy }, definition) || Object.keys(normalized).length !== builtin.categories.length) {
+            if (!isDeepStrictEqual({ ...candidate, policy: builtin.tool.policy }, builtin.tool) || Object.keys(normalized).length !== builtin.categories.length) {
                 throw new SafeToolError('Only access rules can be changed for a built-in tool.');
             }
-            return { ...builtin.tool, ...(minimumRisk !== undefined ? { minimumRisk } : {}), policy: normalized };
+            return { ...builtin.tool, policy: normalized };
         }
         if (t.id.startsWith('builtin.') || this.definitions.list().some(item => item.tool.toolName === t.toolName) || this.registry.catalog().some(item => item.executor.definition.name === t.toolName)) throw new SafeToolError('That built-in ID or function name is reserved.');
-        const result: ProjectTool = { schemaVersion: 2, id: t.id, toolName: t.toolName, name: t.name.trim(), description: t.description.trim(), implementation: { executor: t.implementation.executor, configuration }, ...(minimumRisk !== undefined ? { minimumRisk } : {}), policy: normalized };
+        const result: ProjectTool = { schemaVersion: 2, id: t.id, toolName: t.toolName, name: t.name.trim(), description: t.description.trim(), implementation: { executor: t.implementation.executor, configuration }, policy: normalized };
         const limit=t.implementation.executor==='methods'?64000:32000; if (Buffer.byteLength(JSON.stringify(result, null, 2) + '\n') > limit) throw new SafeToolError(`Tool manifest exceeds the ${limit===64000?'64,000':'32,000'}-byte file limit.`); return result;
     }
     async project(project: string): Promise<string> { await mkdir(project, { recursive: true, mode: 0o700 }); const root = await realpath(project); await projectDirectory(root, ['tools'], true); if (!await readProjectText(root, [], 'ide-catalog.json')) await writeProjectText(root, [], 'ide-catalog.json', '{"schemaVersion":1,"kind":"ide-tool-catalog"}\n'); return root; }
@@ -62,8 +58,7 @@ export class ToolCatalogRepository {
             const settings = await this.accessSettings.read(project, id);
             const keys = new Set(installed.categories.map(category => category.id));
             const policy = { ...installed.tool.policy, ...Object.fromEntries(Object.entries(settings.policy).filter(([key]) => keys.has(key))) };
-            const minimumRisk = { ...installed.tool.minimumRisk, ...Object.fromEntries(Object.entries(settings.minimumRisk || {}).filter(([key]) => keys.has(key))) };
-            tool = this.validate({ ...installed.tool, policy, ...(Object.keys(minimumRisk).length ? { minimumRisk } : {}) });
+            tool = this.validate({ ...installed.tool, policy });
             revision = toolDigest(JSON.stringify({ installed: installed.revision, settings }));
         } else {
             if (id.startsWith('builtin.')) throw new SafeToolError('This tool is not installed in this IDE.');
@@ -81,13 +76,11 @@ export class ToolCatalogRepository {
                 const current = await this.get(project, tool.id);
                 if (current.revision !== expectedRevision) throw new SafeToolError('Installed tool or access rules changed. Reload before saving.');
                 const previous = await this.accessSettings.read(project, tool.id);
-                const policy = { ...previous.policy }; const minimumRisk = { ...previous.minimumRisk };
+                const policy = { ...previous.policy };
                 for (const category of installed.categories) {
                     if (tool.policy[category.id] === installed.tool.policy[category.id]) delete policy[category.id]; else policy[category.id] = tool.policy[category.id];
-                    const level = tool.minimumRisk?.[category.id];
-                    if (level === undefined || level === (installed.tool.minimumRisk?.[category.id] || 'low')) delete minimumRisk[category.id]; else minimumRisk[category.id] = level;
                 }
-                const next = { policy, ...(Object.keys(minimumRisk).length ? { minimumRisk } : {}) };
+                const next = { policy };
                 if (!isDeepStrictEqual(previous, next)) await this.accessSettings.write(project, tool.id, next);
                 return this.get(project, tool.id);
             }

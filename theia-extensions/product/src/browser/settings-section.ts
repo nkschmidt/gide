@@ -2,7 +2,7 @@ import { injectable } from '@theia/core/shared/inversify';
 import { Emitter } from '@theia/core/lib/common/event';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import * as React from '@theia/core/shared/react';
-export type SettingsSectionId = 'model' | 'mcp' | 'tools' | 'environments' | 'voice';
+export type SettingsSectionId = 'model' | 'mcp' | 'tools' | 'environments' | 'voice' | 'telegram';
 /** Settings sections own their state; one Settings widget owns navigation and disposal. */
 @injectable()
 export abstract class SettingsSectionController {

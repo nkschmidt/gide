@@ -123,7 +123,7 @@ test('completion actions persist, validate target workflows and initialize edita
     await repository.initialize(root);
     assert.equal((await repository.get(root, 'code-review')).steps.length, 4);
     const development = await repository.get(root);
-    assert.deepEqual(development.nextWorkflows, ['code-review']);
+    assert.deepEqual(development.nextWorkflows, ['development', 'code-review']);
     const saved = await repository.save(root, { ...draft(development), nextWorkflows: [] });
     assert.deepEqual(saved.nextWorkflows, []);
     await assert.rejects(() => repository.save(root, { ...draft(saved), nextWorkflows: ['missing'] }), /not found/);
@@ -199,4 +199,19 @@ test('Development verifies before user review and rework repeats dependent check
  workflow.phase='review';workflow.pending={stepId:steps[reviewIndex].id,revision:++workflow.revision,inputs:resultInputs(workflow),summary:'Verified result for approval',ready:[],done:[],artifacts:[]};
  const changed=reopenStep(workflow,'implement','Adjust the implementation.');assert.ok(changed.invalidated.includes('verify'));assert.ok(changed.invalidated.includes('review-implementation'));assert.ok(!workflow.results.some(result=>['implement','verify','review-implementation'].includes(result.stepId)));
  finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'verify');finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'review-implementation');const result=finish();assert.equal(steps[nextUnresolvedStep(workflow)].id,'review-implementation','approval remains required after new verification');result.approvedAt=1;assert.equal(steps[nextUnresolvedStep(workflow)].id,'commit');
+});
+
+test('new projects receive Development with explicit repeat and review continuations',async t=>{
+ const root=await fixture(t),repository=new WorkflowRepository();const workflow=await repository.get(root,'development');
+ assert.deepEqual(DevelopmentWorkflow.nextWorkflows,['development','code-review']);assert.deepEqual(workflow.nextWorkflows,['development','code-review']);
+ const change=draft(workflow);change.nextWorkflows=['code-review'];await repository.save(root,change);assert.deepEqual((await repository.get(root,'development')).nextWorkflows,['code-review']);assert.deepEqual(DevelopmentWorkflow.nextWorkflows,['development','code-review']);
+});
+
+test('new projects receive batch progress methods only in execution steps and evidence-based guidance',async t=>{
+ const root=await fixture(t);const repo=new WorkflowRepository();const development=await repo.get(root);
+ for(const id of ['prepare-git','implement','verify','commit','pull-request'])assert.ok(development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
+ for(const id of ['changeset','study','review-implementation','complete'])assert.ok(!development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
+ assert.match(development.steps.find(s=>s.id==='implement').instructions,/implemented is not verified done/);
+ assert.match(development.steps.find(s=>s.id==='verify').instructions,/Mark done only with actual evidence/);
+ const review=await repo.get(root,'code-review');assert.ok(review.steps.every(s=>!s.tools.includes('builtin.changesets#progress')));assert.match(review.steps.find(s=>s.id==='review').instructions,/Compare saved checklist statuses/);
 });

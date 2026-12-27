@@ -54,3 +54,57 @@ A repository write lease prevents new memory publication during removal and wait
 Task-local context boundaries retire old overlay updates and source evidence without erasing journal records. Maintenance observations and receipts for the removed repository are cleared; late observations cannot restore them after the lifecycle version changes. New connections receive a new connection identity, so a reconnect cannot reuse an old research execution or context snapshot. Existing unrelated registrations keep their identity.
 
 The checkout stays on disk, including IDE-managed clones. Conversations, full tool results, ChangeSets, workflow results, approvals and execution history remain saved. Historical material is not a substitute for source and context from the current registered connection.
+
+
+## Context allocation and compaction
+
+ContextPlanner is a pure, replaceable allocation contract. It receives measured input costs and protocol-complete history boundaries. Fixed instructions, tool schemas and framing are separated from the history budget; output capacity is reserved before history watermarks are calculated. The target watermark leaves room for subsequent turns. The recent-message count is a preference, while the newest complete exchange and verbatim original/latest user requests are retained. No workflow or tool names influence allocation.
+
+TaskContextManager reuses validated checkpoints and bounded cached token counts. Exact serialized text and counter identity determine cache entries; only digests and scalar counts are retained in the cache. A process-local ResourceLockManager lease serializes preparation per project/task/execution across manager instances. Waiters reread the current journal after acquiring the lease, and cancellation of a waiter does not abort the owner. Checkpoint compare-and-set and source-digest validation remain the durable authority against competing writers or changed history.
+
+Before calling the summarizer, the planner selects an input-bounded prefix with useful estimated savings. A request that fits may reuse its existing context when the target headroom cannot be reached. Hard overflow may require several bounded prefix batches. Each accepted checkpoint must actually reduce the measured active context; ineffective boundaries are excluded from that preparation. Complete source history and full tool results remain in storage and accessible through task-memory references. Summaries cannot grant permissions or replace workflow state, policies or approval receipts.
+
+Timing records context preparation reuse, compaction reason, estimated tokens before/after, savings, fixed context size, remaining capacity and coordination wait. Aggregate metrics are scoped to the task execution and remain available beyond the bounded recent-event view. Token estimates describe the engine's serialized projection, independently of provider-reported input and cached-token usage.
+
+
+## Mandatory tool approval reasons
+
+Allow/Ask/Deny are the only tool access decisions. Installed middleware may add a typed ToolCheckVerdict with bounded, machine-readable reason codes and user-facing explanations. Ask and Deny checks require a reason; Allow checks cannot carry mandatory reasons. The kernel composes decisions monotonically and records the originating middleware ID. It does not interpret tool names, command families or severity scores.
+
+Preflight assessments, reason-bearing authorization, exact arguments, prepared state and environment revision remain bound to the action fingerprint. Presentation cannot rewrite assessment authority. The chat renders explanations supplied by the installed check; tool settings expose access rules without a second score-based control. Storage adapters accept only their current declared fields. Historical action/event payloads stay in the journal and are not rewritten when installed contracts change.
+
+Local preflight distinguishes descriptive uncertainty from mandatory approval findings. Only concrete dangerous-operation findings with exact input evidence escalate Allow; ordinary builds, tests and local runs do not escalate merely because invoked code or output is unknown. Ask and Deny remain authoritative. Finding interpretation belongs to installed middleware, while the core only composes structured decisions and reasons.
+
+## Provider sessions and background preparation
+
+ModelProvider declares optional context-window/output capabilities. Unknown capabilities retain the conservative default budget. The runtime composes stable guidance before the replaceable engine-state snapshot; capability schemas and current permissions remain explicit. It supplies an opaque session identity and request purpose through ModelTurnPolicy, without selecting tools or actions for the model. The adapter owns transports and tuning supported by its selected model.
+
+The ChatGPT adapter shares an identity-scoped model catalog lookup with a five-minute TTL and invalidates it on relevant HTTP authentication/model failures. Prompt cache keys isolate normal task requests from summary requests. Responses WebSocket sessions retain only connection-local response IDs and item hashes; store remains false. An exact unchanged history prefix permits delta input, while changed tool declarations or generation settings, owner, task or compacted history reset the continuation. Current access rules are re-evaluated by the engine for every action independently of connection reuse. Top-level instructions are always replaced by the current snapshot. Unsupported handshakes fall back to HTTP before a generation is sent and are not reprobed each turn. Post-send transport failures are surfaced without automatic replay. An explicit previous_response_not_found before output permits one full-input retry. Connections and caches are bounded and idle connections expire.
+
+Background compaction uses an earlier watermark and a snapshot of a complete history prefix, not tool execution. Fitting foreground requests continue without waiting; a request needing compaction may await pending background work. Publishing checks the execution identity, source digest, checkpoint head and version. Appended messages remain outside the checkpoint and visible verbatim. Cancellation, changed sources, stale heads and failed validation cannot replace the checkpoint. Background telemetry is suppressed after cancellation so shutdown cannot write to closed storage. The full journal, results, approvals and workflow state are never replaced by a model summary.
+
+Timing distinguishes foreground/background summarization, waiting, catalog lookup, connection setup, HTTP header wait, stable instructions/current state/tool-schema costs, batch call counts and full versus incremental input-item counts. Component counts are estimates; provider input/cached/output usage is separate. Background and nested stages overlap and must not be added as wall time.
+
+## Interrupted tool exchanges
+
+The shared action journal pairs every persisted model tool call with a durable result. When a run fails, unstarted actions receive an explicit `interrupted / not_started` result; in-flight actions receive `interrupted / unknown` because their effects may already have occurred. Completed outcomes and results remain intact. Pending approvals are revoked; historical approved/denied decisions remain recorded. No operation is automatically replayed.
+
+Continue and new user input settle unfinished exchanges from earlier stopped runs before creating the next model attempt. This also handles a task that was already stopped before the update, without a database migration or rewriting its messages. The model then decides whether to inspect state or propose a fresh action, which passes through the current scope, policies and approvals. Crash recovery and ordinary run failure use the same journal implementation.
+
+Lifecycle failures preserve a safe participant ID, phase and bounded operating-system error code. Raw exception messages, stack traces and credentials are not copied into model history.
+
+## Continuing without a workflow
+
+Completion leaves a task open. Continuation choices use the shared `TaskContinuationOption` interface: configured workflow successors or a conversation continuation. Every completed workflow offers **Continue without workflow**, including workflows with no configured successors. The same choice is available through the model's workflow recommendation and the channel-neutral conversation controls, so IDE and Telegram use the same guarded transition.
+
+Selecting conversation archives the completed workflow snapshot, including results, evidence, artifacts and feature state, in the same task execution. A durable continuation receipt deduplicates retries. The active workflow is removed and the mode becomes ordinary conversation; no implementation, publication or tool operation is selected by the engine. A direct button selection waits for a new message. Answering a model-proposed continuation resumes that existing request. The model can retrieve archived results through task memory and must inspect current state before further operations.
+
+Task acceptance, project context, execution approval settings and installed tool policies remain independent of the mode. Workflow step restrictions apply only while a workflow is active. Switching modes does not approve any tool action, and a prepared action bound to a previous workflow cannot reuse its permission after the switch. Active or closed workflows reject this continuation. There is no general leave-active-workflow command or migration; the manual cancellation of an unintended repeat is a separate, explicitly authorized local state correction.
+
+## ChangeSet execution progress
+
+The ChangeSet module separates approved plan content from execution progress using a `ChecklistProgressCodec`. The Markdown implementation discovers structural task-list items, assigns item IDs within the plan revision, and updates existing items in a single `changesets.progress` batch. The read result includes statuses and evidence. Only `done` renders as `[x]`; `implemented`, pending, blocked and deferred work stays unchecked. The model decides which status the evidence supports, reopens affected items after rework, and explains actual checks rather than claiming unperformed verification.
+
+Every update compares both the full document digest and the approved plan digest. Progress records retain the original checkbox marks, so the artifact provider can reconstruct the exact approved content for hashing. Existing prechecked items keep their original approval identity. Changing text, scope, order or checklist membership changes the artifact revision and follows normal plan review. Notes and progress preserve each other; plan revisions retain execution notes. Full action arguments and results remain in task history.
+
+This interpretation belongs to the artifact module, behind the existing `WorkflowArtifactSource` contract. The state machine does not parse checkboxes, infer completion, choose checks or advance steps from progress. The new method uses the existing tool policy, step selection and approved-plan access checks. Development templates grant it to branch preparation, implementation, verification, commits and publication; result review and Code Review remain read-only consumers of the original plan. New projects receive these selections through normal template copying.

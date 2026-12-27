@@ -53,13 +53,15 @@ test('checkpoints preserve full history, pin the original request, survive recov
  await next.prepare(f.task, [], 'Instructions', new AbortController().signal); assert.equal(repeated, 0); assert.equal(reopened.checkpoint(f.task.id).id, checkpoint.id); reopened.close();
 });
 
-test('concurrent summary builders cannot overwrite an already committed checkpoint', async t => {
- const f = await fixture(t); history(f); let release; let entered;
+test('concurrent builders reuse one committed checkpoint and independently prepare fresh context', async t => {
+ const f = await fixture(t); history(f); let release; let entered; let duplicate = 0;
  const started = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
  const first = new TaskContextManager(f.store, { summarize: async (_prev, sources) => { entered(); await gate; return summary(sources); } }, counter, budget);
  const pending = first.prepare(f.task, [], '', new AbortController().signal); await started;
- const second = new TaskContextManager(f.store, { summarize: async (_prev, sources) => summary(sources) }, counter, budget); await second.prepare(f.task, [], '', new AbortController().signal); const head = f.store.checkpoint(f.task.id);
- release(); await assert.rejects(() => pending, /changed while preparing/); assert.equal(f.store.checkpoint(f.task.id).id, head.id);
+ const second = new TaskContextManager(f.store, { summarize: async (_prev, sources) => { duplicate++; return summary(sources); } }, counter, budget);
+ const waiting = second.prepare(f.task, [], '', new AbortController().signal); f.message('arrived', 'user', 'Keep the new requirement.'); release();
+ const [one,two] = await Promise.all([pending,waiting]); const head = f.store.checkpoint(f.task.id);
+ assert.equal(duplicate,0);assert.ok(one.some(message=>message.id==='arrived'));assert.ok(two.some(message=>message.id==='arrived'));assert.ok(two.some(message=>message.id===head.id));
 });
 
 test('large execution previews retain real failure status and output ahead of source metadata', () => {
@@ -234,7 +236,7 @@ test('compact result refs retrieve exact history and reject hidden, wrong-kind, 
 test('summary repair receives the actual compact token count and configured budget',async t=>{
  const f=await fixture(t);history(f);let repaired=false;
  const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources,_signal,_task,request)=>{
-  if(request.correction){const issue=request.correction.issues.find(item=>item.code==='token_budget');assert.ok(issue.actualTokens>issue.maximumTokens);assert.equal(issue.maximumTokens,budget.summaryTokens);assert.equal(request.budget.targetTokens,500);repaired=true;return summary(sources);}
+  if(request.correction){const issue=request.correction.issues.find(item=>item.code==='token_budget');assert.ok(issue.actualTokens>issue.maximumTokens);assert.equal(issue.maximumTokens,budget.summaryTokens);assert.equal(request.budget.targetTokens,400);repaired=true;return summary(sources);}
   if(repaired)return summary(sources);
   const fact=()=>({text:'Meaningful long evidence. '.repeat(19),refs:[sources[0].id]});return{goal:fact(),...Object.fromEntries(['requirements','decisions','progress','verification','openQuestions','nextSteps'].map(field=>[field,Array.from({length:4},fact)]))};
  }},counter,budget);
@@ -264,4 +266,96 @@ test('summary timing inherits its owning run, workflow step and model turn',asyn
  await manager.prepare(f.task,[],'Instructions',new AbortController().signal,timing);
  const spans=f.store.events(f.task.id).filter(event=>event.type==='performance.span'&&event.data.stage==='context.summarize');
  assert.ok(spans.length);assert.ok(spans.every(span=>span.runId==='owning-run'&&span.data.workflowRunId==='workflow'&&span.data.stepId==='verify'&&span.data.modelTurn==='4'));
+});
+
+test('large fixed instructions and a formerly protected twelve-message tail leave room for ordinary turns',async t=>{
+ const f=await fixture(t);for(let n=0;n<70;n++)f.message('large-'+n,n%2?'assistant':'user','Evidence and requirements. '.repeat(80));
+ let calls=0;const localBudget={...budget,windowTokens:16000,reserveTokens:2000,recentMessages:12};const instructions='Instruction '.repeat(1600);
+ const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{calls++;return summary(sources);}},counter,localBudget);
+ await manager.prepare(f.task,[],instructions,new AbortController().signal);const initial=calls;assert.ok(initial>0);
+ const checkpoint=f.store.checkpoint(f.task.id);assert.ok(checkpoint);
+ for(let n=0;n<8;n++){f.message('small-'+n,'assistant','Small successful action.');await manager.prepare(f.task,[],instructions,new AbortController().signal);}
+ assert.equal(calls,initial,'Small ordinary turns must reuse the prepared checkpoint');
+ const stats=f.store.contextUsage(f.task.id);assert.equal(stats.preparations,9);assert.equal(stats.reused,8);assert.ok(stats.savedTokens>0);assert.ok(stats.last.headroomTokens>0);assert.ok(['hard_limit','headroom'].includes(stats.lastCompaction.reason));
+ assert.equal(f.store.messages(f.task.id).length,78);assert.ok(f.store.checkpoint(f.task.id).id===checkpoint.id);
+});
+
+test('large fixed overhead below the actual capacity does not fail merely because it exceeds a target ratio',async t=>{
+ const f=await fixture(t);f.message('request','user','Keep the current task.');let calls=0;
+ const manager=new TaskContextManager(f.store,{summarize:async()=>{calls++;throw Error('not needed');}},counter,budget);
+ const projected=await manager.prepare(f.task,[],'I'.repeat(21000),new AbortController().signal);assert.equal(projected[0].id,'request');assert.equal(calls,0);assert.equal(f.store.contextUsage(f.task.id).reused,1);
+});
+
+test('cached token accounting reuses exact wire text, invalidates a changed counter and remains bounded',()=>{
+ const {CachedTokenCounter}=require('../lib/node/harness/core/task-context');let calls=0,id='one';const cached=new CachedTokenCounter({get id(){return id;},count:text=>{calls++;return text.length;}},2);
+ cached.count('a');cached.count('a');assert.equal(calls,1);id='two';cached.count('a');assert.equal(calls,2);cached.count('b');cached.count('c');cached.count('a');assert.equal(calls,5);
+});
+
+test('unchanged preparation avoids recounting and changed instruction/schema inputs are measured afresh',async t=>{
+ const f=await fixture(t);f.message('request','user','Preserve policies.');let counts=0;const measured={id:'measured',count:text=>{counts++;return Math.ceil(text.length/4);}};
+ const manager=new TaskContextManager(f.store,{summarize:async()=>assert.fail('No compaction needed')},measured,budget);
+ const signal=new AbortController().signal;await manager.prepare(f.task,[],'Rules',signal);const initial=counts;await manager.prepare(f.task,[],'Rules',signal);assert.equal(counts,initial);
+ await manager.prepare(f.task,[{name:'read',description:'Read only',parameters:{type:'object',properties:{}}}],'Changed rules',signal);assert.ok(counts>initial);
+});
+
+test('a cancelled context waiter cannot cancel the owner; independent tasks do not share its lease',async t=>{
+ const f=await fixture(t);history(f);let entered,release;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const owner=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{entered();await gate;return summary(sources);}},counter,budget);
+ const pending=owner.prepare(f.task,[],'',new AbortController().signal);await started;
+ const waiter=new TaskContextManager(f.store,{summarize:async()=>assert.fail('No duplicate summary')},counter,budget);const abort=new AbortController();const waiting=waiter.prepare(f.task,[],'',abort.signal);abort.abort();await assert.rejects(()=>waiting,/abort/i);
+ const other={...f.task,id:'independent'};f.store.putTask(other);f.store.putMessage({id:'independent-user',taskId:other.id,role:'user',text:'Independent task',createdAt:1});
+ assert.equal((await waiter.prepare(other,[],'',new AbortController().signal))[0].id,'independent-user');release();await pending;assert.ok(f.store.checkpoint(f.task.id));
+});
+
+test('compaction keeps original and latest user requests verbatim and never splits the latest tool exchange',async t=>{
+ const f=await fixture(t);f.message('initial','user','Original constraints must remain explicit.');
+ for(let n=0;n<60;n++)f.message('old-'+n,'assistant','Observed result. '.repeat(160));f.message('feedback','user','New constraint: do not publish or change external state.');
+ for(let n=0;n<20;n++)f.message('more-'+n,'assistant','Continuing implementation. '.repeat(100));
+ f.message('latest-call','assistant','',{continuation:[{type:'function_call',name:'read',call_id:'last-one',arguments:'{}'},{type:'function_call',name:'read',call_id:'last-two',arguments:'{}'}]});f.message('latest-one','tool','One',{callId:'last-one'});f.message('latest-two','tool','Two',{callId:'last-two'});
+ const original=f.store.messages(f.task.id);const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>summary(sources)},counter,budget);const projected=await manager.prepare(f.task,[],'',new AbortController().signal);
+ for(const id of ['initial','feedback','latest-call','latest-one','latest-two'])assert.ok(projected.some(message=>message.id===id));assert.equal(projected.find(message=>message.id==='feedback').text,original.find(message=>message.id==='feedback').text);assert.deepEqual(f.store.messages(f.task.id),original);
+ assert.ok(historyBoundaries(f.store.messageRecords(f.task.id)).includes(f.store.messageRecords(f.task.id).findIndex(message=>message.id===f.store.checkpoint(f.task.id).throughMessageId)+1));
+});
+
+test('mandatory oversized latest call groups fail explicitly without erasing history or requesting ineffective summaries',async t=>{
+ const f=await fixture(t);f.message('initial','user','Inspect.');f.message('call','assistant','',{continuation:[{type:'function_call',name:'fixture',call_id:'call',arguments:'x'.repeat(50000)}]});f.message('result','tool','Done',{callId:'call'});let calls=0;
+ const original=f.store.messages(f.task.id);const manager=new TaskContextManager(f.store,{summarize:async()=>{calls++;assert.fail('Cannot compact the mandatory group');}},counter,budget);
+ await assert.rejects(()=>manager.prepare(f.task,[],'',new AbortController().signal),/complete tool-call batch/);assert.equal(calls,0);assert.deepEqual(f.store.messages(f.task.id),original);assert.equal(f.store.checkpoint(f.task.id),undefined);
+});
+
+test('context metrics remain scoped and aggregate beyond the bounded event history without prompts or output',async t=>{
+ const {TaskTiming}=require('../lib/node/harness/core/performance');const f=await fixture(t);const timing=new TaskTiming(f.store,f.task.id);
+ for(let n=0;n<120;n++)timing.metric('context.prepared',{decision:'reused',reason:'below_trigger',afterTokens:500,capacityTokens:10000,fixedTokens:200,headroomTokens:9500,triggerTokens:7500,targetTokens:5000,checkpointVersion:1});timing.metric('context.compaction',{reason:'headroom',beforeTokens:9000,afterTokens:500,savedTokens:8500});
+ const metrics=f.store.contextUsage(f.task.id);assert.equal(metrics.preparations,120);assert.equal(metrics.reused,120);assert.equal(metrics.compactions,1);assert.equal(metrics.savedTokens,8500);assert.equal(metrics.last.afterTokens,500);assert.equal(f.store.events(f.task.id).length,100);assert.equal(f.store.contextUsage(f.task.id,'unrelated-execution').preparations,0);assert.doesNotMatch(JSON.stringify(metrics),/text|instructions|sourceHash|PRIVATE/);
+});
+
+test('background compaction does not hold up a fitting foreground request and retains appended input',async t=>{
+ const f=await fixture(t);history(f,20);let entered,release;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);let calls=0;
+ const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{calls++;entered();await gate;return summary(sources);}},counter,budget);t.after(()=>manager.cancelBackground());
+ const controller=new AbortController(),timing={measure:async(_stage,work)=>work()};
+ manager.prefetch(f.task,[],'',controller.signal,timing);await started;
+ let finished=false;const fitting=manager.prepare(f.task,[],'',controller.signal).then(result=>{finished=true;return result;});await new Promise(resolve=>setImmediate(resolve));assert.equal(finished,true,'fitting context must not await the summarizer');
+ f.message('new-requirement','user','Keep the newly appended requirement.');release();await fitting;
+ for(let n=0;n<100&&!f.store.checkpoint(f.task.id);n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(f.store.checkpoint(f.task.id));const result=await manager.prepare(f.task,[],'',controller.signal);assert.equal(result.at(-1).id,'new-requirement');assert.equal(calls,1);assert.equal(f.store.messages(f.task.id).length,21);
+});
+test('background cancellation and stale source rewrites cannot publish a checkpoint',async t=>{
+ for(const mode of ['cancel','rewrite','execution']){
+  const f=await fixture(t);history(f,24);let entered,release;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+  const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{entered();await gate;return summary(sources);}},counter,budget);t.after(()=>manager.cancelBackground());const abort=new AbortController();manager.prefetch(f.task,[],'',abort.signal,{measure:async(_stage,work)=>work()});await started;
+  if(mode==='cancel')abort.abort();else if(mode==='rewrite')f.message('m0','user','Changed source.');else{const task=f.store.task(f.task.id);f.store.beginExecution(f.task.id,{state:'idle',draft:'',updatedAt:Date.now(),providerId:task.providerId},{requestKey:'another-execution',trigger:'manual'});}
+  release();for(let n=0;n<15;n++)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.store.checkpoint(f.task.id),undefined);assert.equal(f.store.messages(f.task.id,f.task.executionId).length,24);
+ }
+});
+test('provider-declared context windows change allocation without changing task history or model decisions',async t=>{
+ const f=await fixture(t);history(f,50);let calls=0;const manager=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{calls++;return summary(sources);}},counter,budget);
+ const original=f.store.messages(f.task.id);await manager.prepare(f.task,[],'',new AbortController().signal,undefined,{windowTokens:64000});assert.equal(calls,0);assert.deepEqual(f.store.messages(f.task.id),original);
+ await manager.prepare(f.task,[],'',new AbortController().signal);assert.ok(calls>0);assert.deepEqual(f.store.messages(f.task.id),original);
+});
+
+test('cancelling a foreground observer does not wait for or cancel another builder background work',async t=>{
+ const f=await fixture(t);history(f,30);let entered,release;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const owner=new TaskContextManager(f.store,{summarize:async(_previous,sources)=>{entered();await gate;return summary(sources);}},counter,budget);t.after(()=>owner.cancelBackground());owner.prefetch(f.task,[],'',new AbortController().signal,{measure:async(_stage,work)=>work()});await started;
+ const waiter=new TaskContextManager(f.store,{summarize:async()=>assert.fail('Must reuse shared work')},counter,budget),abort=new AbortController();const waiting=waiter.prepare(f.task,[],'',abort.signal);await new Promise(resolve=>setImmediate(resolve));abort.abort();await assert.rejects(()=>waiting,/abort/i);
+ assert.equal(f.store.checkpoint(f.task.id),undefined);release();for(let n=0;n<100&&!f.store.checkpoint(f.task.id);n++)await new Promise(resolve=>setImmediate(resolve));assert.ok(f.store.checkpoint(f.task.id));
 });

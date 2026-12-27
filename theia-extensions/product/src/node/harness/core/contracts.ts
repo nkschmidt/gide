@@ -1,7 +1,6 @@
 import { TaskBehaviors } from './task-behaviors';
 import { TaskIntents } from './task-intents';
 import { ToolMiddlewareBinding, ToolMiddlewareRegistry } from './tool-middleware';
-import { isRiskLevel } from '../../../common/tool-risk';
 import { ToolFamily } from './tool-families';
 import { Action, Approval, Message, Run, Task, TaskEvent } from '../../../common/task-service';
 import { InteractionRequest, InteractionResponse, ToolInteraction } from '../../../common/interaction';
@@ -10,13 +9,16 @@ import { TaskCheckpoint, TaskResult } from '../../../common/task-memory';
 
 export interface ModelCall { id: string; tool: string; args: Record<string, unknown>; }
 export interface ModelReply { usage?: import('../../../common/task-service').ModelTokenUsage; outcome: 'message' | 'actions'; text: string; calls: ModelCall[]; continuation?: unknown[]; }
-export interface ModelTurnPolicy { allowMessage: boolean; maxToolCalls?: number; responseStyle?: 'concise' | 'detailed'; }
+export interface ModelCapabilities { contextWindowTokens?: number; maximumOutputTokens?: number; reasoningEfforts?: readonly string[]; }
+export interface ModelRequestContext { sessionId: string; purpose: 'task' | 'summary'; timing?: import('./performance').ExecutionTiming; }
+export interface ModelTurnPolicy { request?: ModelRequestContext;  allowMessage: boolean; maxToolCalls?: number; responseStyle?: 'concise' | 'detailed'; }
 /** Only user-facing text snapshots; no reasoning or partial tool arguments. */
 export interface ModelResponseObserver { onText(text: string): void; }
 export class ModelProtocolError extends Error { constructor(message: string) { super(message); this.name = 'ModelProtocolError'; } }
-export interface ModelProvider { readonly id: string; readonly name?: string; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy, observer?: ModelResponseObserver): Promise<ModelReply>; }
+export interface ModelProvider { readonly id: string; readonly name?: string; capabilities?(signal: AbortSignal): Promise<ModelCapabilities>; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy, observer?: ModelResponseObserver): Promise<ModelReply>; }
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown>; }
-export interface ToolContext { approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals; taskExecutionId?:string; timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: string; repository?: string; }
+export interface ToolActivityReporter { during<T>(activity:import('../../../common/task-service').ActionActivity,operation:()=>Promise<T>):Promise<T>; }
+export interface ToolContext { activity?:ToolActivityReporter; approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals; taskExecutionId?:string; timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: string; repository?: string; }
 export interface ProjectContextSource { overview(projectPath: string, signal: AbortSignal): Promise<string>; }
 export interface ToolExecutor {
     readonly results?: import('./tool-results').ToolResultSemantics;
@@ -56,6 +58,7 @@ export interface HarnessStore {
     putTask(task: Task): void;
     messages(taskId: string, executionId?: string): Message[];
     messageRecords(taskId: string, executionId?: string): Message[];
+    historyPage(taskId:string,executionId:string|undefined,request:import('../../../common/task-service').TaskHistoryRequest):import('../../../common/task-service').TaskHistorySlice;
     result(taskId: string, id: string): TaskResult;
     checkpoint(taskId: string, executionId?: string): TaskCheckpoint | undefined;
     putCheckpoint(checkpoint: TaskCheckpoint, expectedId?: string): void;
@@ -76,6 +79,8 @@ export interface HarnessStore {
     event(taskId: string, runId: string | undefined, type: string, data?: Record<string, unknown>): void;
     events(taskId: string, executionId?: string): TaskEvent[];
     modelUsage?(taskId: string, executionId?: string): import('../../../common/task-service').TaskModelUsage;
+    contextUsage?(taskId: string, executionId?: string): import('../../../common/task-service').TaskContextUsage;
+    localInferenceUsage?(taskId:string,executionId?:string):import('../../../common/task-service').TaskLocalInferenceUsage;
     timings?(taskId: string, executionId?: string): import('../../../common/task-service').TaskTimingSummary[];
     recover(): void;
 }
@@ -111,7 +116,7 @@ export class ToolRegistry {
         if (!/^[a-z][a-z0-9_]{0,79}$/.test(executor.definition.name) || this.executors.has(executor.definition.name)) throw new Error('Invalid or duplicate tool registration.');
         if(executor.approvalScope!==undefined&&!['tools','mcp'].includes(executor.approvalScope)||executor.approvalDelegation!==undefined&&!['allowed','forbidden'].includes(executor.approvalDelegation))throw new Error('Invalid installed approval metadata.');
         const access = this.middleware.access(executor);
-        if (!access.categories.length || access.categories.length > 30 || new Set(access.categories.map(item => item.id)).size !== access.categories.length || access.categories.some(item => !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(item.id) || !['allow', 'ask', 'deny'].includes(item.defaultDecision) || item.defaultMinimumRisk !== undefined && !isRiskLevel(item.defaultMinimumRisk))) throw new Error('Invalid tool access manifest.');
+        if (!access.categories.length || access.categories.length > 30 || new Set(access.categories.map(item => item.id)).size !== access.categories.length || access.categories.some(item => Object.keys(item).some(key => !['id','label','defaultDecision','auxiliary','description'].includes(key)) || !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(item.id) || !['allow', 'ask', 'deny'].includes(item.defaultDecision))) throw new Error('Invalid tool access manifest.');
         this.executors.set(executor.definition.name, executor);
         this.registrations.set(executor.definition.name, { executor, access, module: this.moduleId, version: this.moduleVersion });
         this.registerHandler({ id: `${this.moduleId}/${executor.definition.name}`, apiVersion: this.moduleVersion.split('.')[0], name: executor.definition.name, configurationSchema: { type: 'object', properties: {}, required: [], additionalProperties: false }, defaultConfiguration: {}, validate: configuration => { if (!configuration || typeof configuration !== 'object' || Array.isArray(configuration) || Object.keys(configuration).length) throw new Error('This handler does not accept settings.'); return {}; }, bind: () => executor });

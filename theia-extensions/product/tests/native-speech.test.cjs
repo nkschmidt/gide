@@ -16,7 +16,7 @@ test('recognition boundary rejects malformed, oversized or non-finite audio and 
  await assert.rejects(service.recognize('bad','not base64'),/Invalid speech audio/);
  const invalid=Buffer.alloc(4);invalid.writeFloatLE(NaN);await assert.rejects(service.recognize('nan',invalid.toString('base64')),/sample/);
  const pcm=Buffer.alloc(16);const pending=service.recognize('request-1',pcm.toString('base64'));await new Promise(r=>setImmediate(r));assert.equal(observed.length,16);
- await assert.rejects(service.recognize('request-2',pcm.toString('base64')),/Another dictation/);
+ const queued=service.recognize('request-2',pcm.toString('base64')); const cancelled=assert.rejects(queued);await service.cancelRecognition('request-2');await cancelled;assert.equal(observed.length,16);
  await service.cancelRecognition('request-1');await assert.rejects(pending,/aborted/);service.onStop();
 });
 test('failed native initialization can be retried instead of retaining a rejected preparation',async()=>{

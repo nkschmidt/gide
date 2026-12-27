@@ -3,7 +3,7 @@ import { AbstractDialog } from '@theia/core/lib/browser/dialogs';
 import { StatusBar, StatusBarAlignment } from '@theia/core/lib/browser/status-bar/status-bar';
 import { CommandContribution, CommandRegistry } from '@theia/core/lib/common/command';
 import { inject, injectable } from '@theia/core/shared/inversify';
-import { DEFAULT_LOCAL_MODEL, LocalModelStatus, ProjectService } from '../common/project-service';
+import { LOCAL_MODEL_REQUIREMENTS, LocalModelStatus, ProjectService } from '../common/project-service';
 
 const entryId = 'governed-ide:local-model';
 const statusCommand = { id: 'governed-ide:local-model-status', label: 'Local model status' };
@@ -19,7 +19,7 @@ function setupView(status?: LocalModelStatus, error?: string): SetupView {
         const bytes = (value: number): string => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(1)} MB`;
         return { state: 'running', phase: job.phase, percentage, downloaded: job.total > 1 ? `${bytes(job.completed)} / ${bytes(job.total)}` : undefined };
     }
-    if (job?.state === 'done' && status.running && status.models.includes(DEFAULT_LOCAL_MODEL)) return { state: 'ready', phase: 'Ready for local tool review and output filtering' };
+    if (job?.state === 'done' && status.running && LOCAL_MODEL_REQUIREMENTS.every(requirement=>status.models.includes(requirement.model))) return { state: 'ready', phase: 'Ready for local script review' };
     if (job?.state === 'done') return { state: 'error', phase: 'Local model is unavailable', error: 'The local runtime stopped or the model is missing. Retry setup to restore it.' };
     return { state: 'running', phase: 'Checking local model setup' };
 }
@@ -33,7 +33,7 @@ class LocalModelDialog extends AbstractDialog<void> {
     constructor(retry: () => Promise<void>) {
         super({ title: 'Local model', maxWidth: 520, wordWrap: 'break-word' });
         this.contentNode.classList.add('local-model-setup');
-        const model = document.createElement('strong'); model.textContent = DEFAULT_LOCAL_MODEL;
+        const model = document.createElement('strong'); model.textContent = LOCAL_MODEL_REQUIREMENTS.map(requirement=>`${requirement.label}: ${requirement.model}`).join(' · ');
         this.phase.setAttribute('role', 'status');
         this.progress.max = 100; this.progress.setAttribute('aria-label', 'Local model setup progress');
         this.amount.className = 'local-model-amount';
@@ -119,7 +119,7 @@ export class LocalModelStatusContribution implements FrontendApplicationContribu
             : `$(sync~spin) Local model: ${view.phase}${view.percentage === undefined ? '' : ` ${view.percentage}%`}`;
         await this.statusBar.setElement(entryId, {
             text, alignment: StatusBarAlignment.LEFT, priority: 10,
-            tooltip: `${DEFAULT_LOCAL_MODEL}\n${view.phase}${view.downloaded ? `\n${view.downloaded}` : ''}${view.error ? `\n${view.error}` : ''}\nClick for setup details${view.state === 'error' ? ' and retry' : ''}.`,
+            tooltip: `${LOCAL_MODEL_REQUIREMENTS.map(requirement=>requirement.model).join(' · ')}\n${view.phase}${view.downloaded ? `\n${view.downloaded}` : ''}${view.error ? `\n${view.error}` : ''}\nClick for setup details${view.state === 'error' ? ' and retry' : ''}.`,
             command: statusCommand.id
         });
         this.dialog?.showStatus(view, this.retrying);

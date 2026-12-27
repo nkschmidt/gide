@@ -4,7 +4,11 @@ export interface RecentProject { name: string; path: string; description: string
 export interface CreateProjectRequest { name: string; description: string; parentDirectory: string; }
 export interface RepositoryRequest { projectPath: string; id: string; source: string; kind: 'local' | 'remote'; access: 'read-write' | 'read-only'; }
 export interface ConnectedRepository { connectionId?: string; id: string; path: string; source: 'local' | 'remote'; }
-export const DEFAULT_LOCAL_MODEL = 'qwen3:8b';
+export const DEFAULT_LOCAL_MODEL = 'qwen3:4b-instruct-2507-q4_K_M';
+export interface LocalModelRequirement {model:string;label:string;warmOnStartup:boolean;}
+export const LOCAL_MODEL_REQUIREMENTS:readonly LocalModelRequirement[]=[
+    {model:DEFAULT_LOCAL_MODEL,label:'Script review',warmOnStartup:true}
+];
 export interface ChatGptStatus { signedIn: boolean; planEnabled: boolean; pending: boolean; email?: string; error?: string; problem?: import('./model-connection').ModelProblem; }
 export interface LocalModelStatus { running: boolean; models: string[]; memoryGB: number; cpu: string; credentials: { openai: boolean; anthropic: boolean }; job?: { state: 'running' | 'done' | 'error'; phase: string; completed: number; total: number; error?: string }; }
 

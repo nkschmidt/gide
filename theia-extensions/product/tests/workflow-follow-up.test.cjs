@@ -66,7 +66,7 @@ test('continuation reuses the task, archives exact evidence and starts once with
     const foreign = runtime.create(root);
     store.putMessage({ id: 'foreign-message', taskId: foreign.id, role: 'user', text: 'Other private task', createdAt: 1 });
 
-    assert.deepEqual((await runtime.followUpOptions(source.id)).map(item => item.id), ['code-review']);
+    assert.deepEqual((await runtime.followUpOptions(source.id)).map(item => item.id), ['code-review','chat']);
     await assert.rejects(() => runtime.startFollowUp(foreign.id, 'code-review', 'active-task'), /Complete the current workflow/);
     await assert.rejects(() => runtime.startFollowUp(source.id, 'missing', 'bad-target'), /not configured/);
 
@@ -199,4 +199,28 @@ test('a chat continuation proposal uses the same selection protocol and does not
     await until(() => runtime.snapshot(task.id).interactions.some(item => item.kind === 'question' && item.state === 'pending'));
     assert.equal(store.task(task.id).workflow.id, 'code-review'); assert.equal(store.task(task.id).workflowHistory.length, 1);
     assert.equal(store.interaction(selection.id).state, 'answered'); assert.equal(store.tasks(root).length, 1);
+});
+
+test('explicit continuation refresh enables the same workflow while preserving the task and requiring a real selection',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-repeat-workflow-'));const store=new SqliteStore(path.join(root,'tasks.sqlite'));let runtime;
+ registerCleanup(t,async()=>{runtime?.shutdown();await new Promise(resolve=>setTimeout(resolve,30));store.close();await fs.rm(root,{recursive:true,force:true});});
+ const docs={build:document('build','Build',['review']),review:document('review','Review')};const definitions={get:async(_project,id)=>structuredClone(docs[id])};const tools=new ToolRegistry();const engine=workflowEngine(store,definitions,tools);engine.register(tools);tools.register(new AskUserTool());
+ let calls=0;runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'repeat-fixture',respond:async(_messages,_tools,instructions)=>{calls++;return instructions.includes('WORKFLOW COMPLETED:')?{text:'',calls:[{id:'route',tool:'workflow_route',args:{id:'review',reason:'Previously available process.'}}]}:{text:'',calls:[{id:'question',tool:'ask_user',args:{question:'Which implementation detail comes next?',options:[]}}]};}})]),tools,new DefaultPolicy(),new OutputSizeLimit(),undefined,engine);
+ const task=runtime.create(root);task.workflow={...engine.snapshot(docs.build),phase:'completed',index:1,results:[{stepId:'review',revision:2,inputs:{},summary:'Prototype completed.',approvedAt:1,ready:[],done:[],artifacts:[]}]};task.workflowMode='selected';task.acceptance={revision:1,criteria:[{id:'api',text:'Implement real API',status:'open',explanation:'Still required',references:[]}]};task.approvalSettings={tools:'inherit',mcp:'inherit'};store.putTask(task);store.putMessage({id:'original',taskId:task.id,role:'user',text:'Build a prototype, then integrate the real API.',createdAt:1});
+ runtime.send(task.id,'Continue implementation','continue');await until(()=>store.task(task.id).state==='waiting_input');const selection=runtime.snapshot(task.id).interactions.find(item=>item.kind==='workflow_selection'&&item.state==='pending');
+ const before=store.task(task.id),history=store.messageRecords(task.id),actions=store.actionRecords(selection.runId);docs.build.nextWorkflows=['build','review'];docs.build.revision++;
+ const refreshed=await engine.refreshContinuations(task.id,before.workflow.instanceId);assert.equal(calls,1);assert.deepEqual(refreshed.workflow,{...before.workflow,nextWorkflows:['build','review']});assert.deepEqual(refreshed.approvalSettings,before.approvalSettings);assert.deepEqual(refreshed.acceptance,before.acceptance);assert.deepEqual(store.messageRecords(task.id),history);assert.deepEqual(store.actionRecords(selection.runId),actions);assert.equal(refreshed.executionId,before.executionId);
+ const updated=store.interaction(selection.id);assert.deepEqual(updated.question.options.map(item=>item.id),['build','review','chat']);assert.equal(updated.state,'pending');assert.equal(updated.response,undefined);assert.equal(updated.recommendedId,undefined);assert.equal(store.events(task.id).find(item=>item.type==='workflow.selection_refreshed').data.previousQuestion.question,'Previously available process.');
+ await runtime.respondInteraction(selection.id,{optionId:'build'});await until(()=>runtime.snapshot(task.id).interactions.some(item=>item.kind==='question'&&item.state==='pending'));
+ const next=store.task(task.id);assert.equal(next.id,task.id);assert.equal(store.tasks(root).length,1);assert.equal(next.workflow.id,'build');assert.notEqual(next.workflow.instanceId,before.workflow.instanceId);assert.equal(next.workflow.input.workflowRunId,before.workflow.instanceId);assert.deepEqual(next.workflowHistory[0].results,before.workflow.results);assert.equal(next.workflow.ready,undefined);assert.deepEqual(next.workflow.results,[]);assert.deepEqual(next.acceptance,before.acceptance);assert.equal(next.executionId,before.executionId);assert.equal(store.interaction(selection.id).state,'answered');
+ await assert.rejects(()=>engine.refreshContinuations(task.id,before.workflow.instanceId),/current completed workflow/);
+});
+
+test('continuation refresh rejects stale sources, closed tasks and unavailable targets without changing saved evidence',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-refresh-guard-'));const store=new SqliteStore(path.join(root,'tasks.sqlite'));registerCleanup(t,async()=>{store.close();await fs.rm(root,{recursive:true,force:true});});
+ const definition=document('custom','Custom',['custom']);let changed=false;const definitions={get:async()=>{if(changed){const current=store.task('task');current.workflow.instanceId='replacement';store.putTask(current);}return structuredClone(definition);}};
+ const tools=new ToolRegistry(),engine=workflowEngine(store,definitions,tools);const task={id:'task',projectPath:root,title:'Retain history',providerId:'fixture',state:'idle',draft:'',createdAt:1,updatedAt:1,workflow:{...engine.snapshot({...definition,nextWorkflows:[]}),phase:'completed',index:1}};store.putTask(task);
+ const original=store.task('task');definition.steps[0].enabled=false;await assert.rejects(()=>engine.refreshContinuations('task',task.workflow.instanceId),/at least one enabled step/);assert.deepEqual(store.task('task'),original);
+ definition.steps[0].enabled=true;const closed=store.task('task');closed.closedAt=1;store.putTask(closed);await assert.rejects(()=>engine.refreshContinuations('task',task.workflow.instanceId),/current completed workflow/);assert.deepEqual(store.task('task'),closed);
+ delete closed.closedAt;store.putTask(closed);changed=true;await assert.rejects(()=>engine.refreshContinuations('task',task.workflow.instanceId),/changed during refresh/);assert.deepEqual(store.task('task').workflow.nextWorkflows,[]);
 });

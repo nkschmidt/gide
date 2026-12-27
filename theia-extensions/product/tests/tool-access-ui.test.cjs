@@ -1,0 +1,10 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');const React=require('react');const {renderToStaticMarkup}=require('react-dom/server');
+const {ToolEditor}=require('../lib/browser/tool-editor');const {ChatToolCard}=require('../lib/browser/chat-tool-card');
+test('tool access settings expose Allow Ask Deny for handlers and methods without an additional score control',()=>{
+ const implementation={executor:'handler',configuration:{handler:'fixture/run',version:'1',settings:{}}},choice={key:'fixture',label:'Fixture',executor:'handler',configuration:implementation.configuration,configurationSchema:{},categories:[{id:'execute',label:'Execute',defaultDecision:'ask'}]};
+ for(const methods of [false,true]){const tool={schemaVersion:2,id:'builtin.fixture',toolName:'fixture',name:'Fixture',description:'Fixture operation',implementation:methods?{executor:'methods',configuration:{methods:[{id:'run',name:'Run',description:'Fixture run',implementation}]}}:implementation,policy:methods?{'run--execute':'allow'}:{execute:'allow'}};const html=renderToStaticMarkup(React.createElement(ToolEditor,{tool,builtin:true,implementations:[choice],onSave:()=>{}}));for(const value of ['Allow','Ask','Deny'])assert.ok(html.includes(value));assert.doesNotMatch(html,/Minimum risk|Policy minimum|Final risk|data-risk/);}
+});
+test('chat cards show explicit mandatory approval reasons and the local summary',()=>{
+ const html=renderToStaticMarkup(React.createElement(ChatToolCard,{title:'Fixture',status:'Needs approval',expanded:true,assessment:{summary:'The invoked program is not known.',model:'local'},approvalReasons:[{source:'fixture-review',code:'unknown-output',message:'Output sensitivity could not be established.'}]},React.createElement('p',null,'Exact command')));
+ for(const value of ['Approval reasons','Output sensitivity could not be established.','Local preflight review','The invoked program is not known.'])assert.ok(html.includes(value));assert.doesNotMatch(html,/Policy minimum|Local model:|data-risk/);
+});

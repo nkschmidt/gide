@@ -13,6 +13,7 @@
     "ajv": "^8.18.0",
     "js-tiktoken": "^1.0.21",
     "keytar": "7.9.0",
+    "ogg-opus-decoder": "1.7.5",
     "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
     "typescript": "~5.9.3",
     "zod": "^4.4.3"

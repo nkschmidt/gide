@@ -13,11 +13,15 @@ export class OpenAiProvider implements ModelProvider {
     readonly id = 'openai-chatgpt';
     readonly name = 'ChatGPT';
     constructor(private readonly connection: ChatGptService) { }
+    async capabilities(signal: AbortSignal): Promise<import('../core/contracts').ModelCapabilities> {
+        const model = await this.connection.selectedModel(signal);
+        return { ...(Number.isSafeInteger(model.context_window) && model.context_window! >= 16000 ? { contextWindowTokens: model.context_window } : {}), ...(Number.isSafeInteger(model.max_output_tokens) && model.max_output_tokens! > 0 ? { maximumOutputTokens: model.max_output_tokens } : {}), reasoningEfforts: model.supported_reasoning_efforts };
+    }
     async respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy: ModelTurnPolicy = { allowMessage: true }, observer?: ModelResponseObserver): Promise<ModelReply> {
         if (!policy.allowMessage && !tools.length) throw new ModelProtocolError('This workflow needs tools for its explicit turn outcomes.');
         const input = modelInput(messages);
         let response: Response;
-        try { response = await this.connection.streamResponse(input, instructions, openAiTools(tools), signal, policy.allowMessage ? 'auto' : 'required', policy.maxToolCalls ?? 8); }
+        try { response = await this.connection.streamResponse(input, instructions, openAiTools(tools), signal, policy.allowMessage ? 'auto' : 'required', policy.maxToolCalls ?? 8, policy.request); }
         catch (error) { signal.throwIfAborted(); throw error instanceof ModelConnectionError ? error : new ModelConnectionError(modelProblem(this.id, 'network')); }
         if (!response.body) throw new ProviderError('OpenAI returned an empty response.');
         const reader = response.body.getReader(); const decoder = new TextDecoder();

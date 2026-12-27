@@ -41,7 +41,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.git#command",
         "builtin.git#prepare_branch",
         "builtin.changesets#read",
-        "builtin.changesets#notes"
+        "builtin.changesets#notes",
+        "builtin.changesets#progress"
     ],
     "implement": [
         "builtin.repositories#list",
@@ -56,7 +57,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.files#replace",
         "builtin.files#replace_range",
         "builtin.changesets#read",
-        "builtin.changesets#notes"
+        "builtin.changesets#notes",
+        "builtin.changesets#progress"
     ],
     "review-implementation": [
         "builtin.repositories#list",
@@ -91,21 +93,24 @@ const developmentTools: Record<string, string[]> = {
         "builtin.tools#get_execution",
         "builtin.tools#cancel_execution",
         "builtin.changesets#read",
-        "builtin.changesets#notes"
+        "builtin.changesets#notes",
+        "builtin.changesets#progress"
     ],
     "commit": [
         "builtin.git#status",
         "builtin.git#command",
         "builtin.git#diff",
         "builtin.changesets#read",
-        "builtin.changesets#notes"
+        "builtin.changesets#notes",
+        "builtin.changesets#progress"
     ],
     "pull-request": [
         "builtin.git#status",
         "builtin.git#pull_request",
         "builtin.github#pull_request",
         "builtin.changesets#read",
-        "builtin.changesets#notes"
+        "builtin.changesets#notes",
+        "builtin.changesets#progress"
     ],
     "complete": [
         "builtin.changesets#read"
