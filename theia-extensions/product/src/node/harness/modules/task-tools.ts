@@ -1,0 +1,26 @@
+import { TaskManagement, TaskCreationPlan } from '../core/task-management';
+import { ToolRegistry, ToolDefinition } from '../core/contracts';
+import { resourceAccess, scopeAccess } from '../core/tool-access';
+import { SafeToolError } from '../core/tool-errors';
+import { Action } from '../../../common/task-service';
+function result(action: Action): { id: string; title: string; reused?: boolean } | undefined {
+    if (action.state !== 'succeeded' || !action.result) return undefined;
+    try { const value = JSON.parse(action.result); return typeof value.id === 'string' && typeof value.title === 'string' ? value : undefined; } catch { return undefined; }
+}
+export function registerTaskTools(registry: ToolRegistry, tasks: TaskManagement): void {
+    const available = (context: import('../core/contracts').ToolContext) => !!context.taskId && context.purpose !== 'repository-analysis';
+    const add = (name:string,description:string,properties:Record<string,unknown>,required:string[]):ToolDefinition => ({name,description,parameters:{type:'object',properties,required,additionalProperties:false}});
+    registry.register({
+        workflowAvailability:['between'], available,
+        access:resourceAccess(scopeAccess({'task-create':'ask'},undefined,['write','execute']),(_args,p)=>[{type:'task',id:String(p.requestKey),change:'create'}]),
+        results:{conversation:action=>{const task=result(action);return task?[{kind:'text',text:(task.reused?'Existing related task: ':'Related task created: ')+task.title}]:[];},actions:action=>{const task=result(action);return task?[{id:'open-task:'+task.id,label:'Open task',style:'primary',operation:{kind:'open-task',taskId:task.id}}]:[];}},
+        definition:add('tasks_create','Create and launch a related task in this project with a chosen workflow (use workflow.list) or null for chat. Search first to avoid duplicates. Use a stable key; reuse it with the same request after failure. The child gets a separate workspace, project policies and fresh approvals, never the source grants. Carry a concise historical summary and selected @mN/@rN source refs; no full-history copy. Include relevant branch/commit evidence if the next task needs existing code; uncommitted files are not moved. Creation and launch use the configured tool policy.',{
+            key:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,80}$'}, title:{type:'string',minLength:1,maxLength:120}, prompt:{type:'string',minLength:1,maxLength:12000}, workflowId:{type:['string','null']},
+            context:{type:'object',properties:{summary:{type:'string',maxLength:4000},references:{type:'array',maxItems:12,items:{type:'object',properties:{kind:{type:'string',enum:['message','result']},id:{type:'string'}},required:['kind','id'],additionalProperties:false}}},required:['summary','references'],additionalProperties:false}
+        },['key','title','prompt','workflowId','context']),
+        prepare:async(args,context)=>{const plan=await tasks.prepare(context,args);return{scope:'task-create',requestKey:plan.request.key,plan,review:{kind:'capability',title:'Create related task',target:plan.request.title,summary:plan.origin.summary,payload:{prompt:plan.request.prompt,workflow:plan.origin.workflow||{name:'Chat'},sourceTaskId:plan.origin.taskId,sourceExecutionId:plan.origin.executionId,references:plan.origin.references},warning:'Starts a separate task. Historical context does not grant tool permissions or approve workflow steps.'}};},
+        execute:async(args,prepared,context)=>JSON.stringify(await tasks.create(context,args,prepared.plan as unknown as TaskCreationPlan))
+    });
+    registry.register({workflowSupport:true,workflowAvailability:['selection','between'],available,concurrency:'parallel-read',access:scopeAccess({'task-read':'allow'},undefined,['read']),definition:add('tasks_search','Search user-visible tasks in this project by title and carried context. Empty query lists recent tasks. Results are compact and paginated; inspect a task with tasks.get before creating related work.',{query:{type:'string',maxLength:200},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:20}},['query']),prepare:async()=>({scope:'task-read'}),execute:async(args,_prepared,context)=>{if(Object.keys(args).some(key=>!['query','offset','limit'].includes(key)))throw new SafeToolError('Use task search fields only.');return JSON.stringify(tasks.search(context,args.query,args.offset,args.limit));}});
+    registry.register({workflowSupport:true,workflowAvailability:['selection','between'],available,concurrency:'parallel-read',access:scopeAccess({'task-read':'allow'},undefined,['read']),definition:add('tasks_get','Read a project task overview, its related-task context and current workflow, or a paged historical message/result. Use source executionId and reference from the handoff for exact context; never reuse historical approvals as current permissions. Internal/provider-only records and other projects are unavailable.',{id:{type:'string'},view:{type:'string',enum:['overview','message','result']},executionId:{type:'string'},reference:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:6000}},['id']),prepare:async()=>({scope:'task-read'}),execute:async(args,_p,context)=>{const{id,...input}=args;return JSON.stringify(tasks.get(context,id,input));}});
+}

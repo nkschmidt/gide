@@ -6,7 +6,7 @@ export async function validateDockerHostPaths(root: string, argv: string[]): Pro
     const files = new Set(['--file','-f','--env-file','--label-file','--cidfile','--iidfile','--metadata-file','--output','-o','--input','-i']);
     const option = (raw: string): [string, string | undefined] => raw.includes('=') ? [raw.slice(0, raw.indexOf('=')), raw.slice(raw.indexOf('=') + 1)] : [raw, undefined];
     const fields = (value: string): Record<string,string> => Object.fromEntries(value.split(',').map(part => { const at = part.indexOf('='); return at < 0 ? [part, ''] : [part.slice(0, at), part.slice(at + 1)]; }));
-    // Compose/plugins can recursively load arbitrary host configuration. They need a separately reviewed custom tool.
+    // Compose config is handled by its bounded input-graph adapter. Other plugin modes stay closed here.
     if (['compose','plugin','buildx'].includes(argv[0]) || argv.some(value => /^--privileged(?:=|$)/.test(value)) || argv.some(value => /^--(?:device|device-cgroup-rule)(?:=|$)/.test(value) || /^--(?:pid|ipc|userns)=host$/.test(value))) throw new SafeToolError('This Docker mode exposes host resources beyond the repository boundary. Use a separately reviewed custom tool.');
     const building = argv[0] === 'build' || argv[0] === 'image' && argv[1] === 'build';
     if (building) {

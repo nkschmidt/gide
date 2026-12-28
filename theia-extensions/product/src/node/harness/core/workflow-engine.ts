@@ -252,7 +252,7 @@ export class WorkflowEngine {
         const request = workflow.waitingFor && this.store.interaction(workflow.waitingFor);
         if (workflow.discussion) throw new SafeToolError('Wait for the current discussion to finish before approving.');
         if (!request || request.kind !== 'workflow_approval' || request.workflowRunId !== workflow.instanceId || request.state !== 'pending' || request.revision !== revision) throw new SafeToolError('The approval request changed. Review the current step.');
-        if (workflow.index === workflow.steps.length - 1) await this.tools.lifecycle?.assertCompletion(task, {projectPath:task.projectPath,taskId:task.id,signal:AbortSignal.timeout(60000)});
+        if (workflow.index === workflow.steps.length - 1) await this.tools.lifecycle?.assertCompletion(task, {workspaces:this.tools.workspaces,projectPath:task.projectPath,taskId:task.id,signal:AbortSignal.timeout(60000)});
         for (const artifact of workflow.pending.artifacts) if ((await this.artifacts.read(task.projectPath, artifact.path)).digest !== artifact.digest) throw new SafeToolError('Artifact changed after review was requested. Send feedback to revise and submit it again.');
         for (const [id, observed] of Object.entries(workflow.pending.observations || {})) {
             const observer = this.observers.find(item => item.id === id);

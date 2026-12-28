@@ -1,3 +1,7 @@
+import { ProjectTaskManagement } from './core/task-management';
+import { registerTaskTools } from './modules/task-tools';
+import { pathToFileURL } from 'url';
+import { GitTaskWorkspaces } from './modules/git-task-workspaces';
 import { RepositoryLifecycle, RepositoryLifecycleParticipant } from '../repositories/lifecycle';
 import { developmentWorkflowFeature, createDevelopmentResultValidators } from './modules/development-workflow-feature';
 import { ChangeSetArtifacts } from './modules/changeset-artifacts';
@@ -79,11 +83,13 @@ export class TaskServiceImpl implements TaskService {
     private engine(): TaskRuntime {
         if (!this.runtime) {
             this.store = new SqliteStore(governedDataDirectory('runtime', 'tasks.sqlite'));
-            const tools = this.tools; tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(), new ChangeSetArtifacts(), [developmentWorkflowFeature], createDevelopmentResultValidators());
+            const tools = this.tools; tools.workspaces = new GitTaskWorkspaces(governedDataDirectory('task-workspaces'), this.repositoryLifecycle); tools.guidance=developmentInstructions; registerResearchBehavior(tools); tools.registerModule({ id:'builtin.mcp', version:'1.0.0', register: registry => registerMcpTools(registry, this.mcp) }); tools.middleware.register(new LocalModelReviewMiddleware(this.localReviewer)); const workflows = new WorkflowEngine(this.store, this.workflows, tools, createWorkflowObservers(tools.workspaces), new ChangeSetArtifacts(), [developmentWorkflowFeature], createDevelopmentResultValidators());
             const sources = new GitContextSourceObserver(); const taskMemory = new TaskContextMemory(this.memory,this.store,sources,this.repositoryLifecycle); const maintenance = new ContextMaintenance(this.store,sources,taskMemory,this.repositoryLifecycle); this.taskMemory = taskMemory; this.maintenance = maintenance; tools.lifecycle = new TaskLifecycle(); tools.lifecycle.register(maintenance);
             if (tools.environments) tools.registerModule({ id: 'builtin.environments', version: '1.0.0', register: registry => registerEnvironmentTools(registry, {list:project=>tools.environments!.profiles(project)}) });
             tools.registerModule({ id: 'builtin.files', version: '1.0.0', register: registry => registry.register(new ReadFilesExecutor()) });
             tools.registerModule({ id: 'builtin.questions', version: '1.0.0', register: registry => registry.register(new AskUserTool()) });
+            const relatedTasks = new ProjectTaskManagement(this.store, { launch: input => this.runtime!.launch(input) }, this.workflows, task => tools.behaviors.forTask(task).visibility === 'user');
+            tools.registerModule({id:'builtin.tasks',version:'1.0.0',register:registry=>registerTaskTools(registry,relatedTasks)});
             tools.registerModule({ id: 'builtin.task-memory', version: '1.0.0', register: registry => registerTaskMemoryTools(registry, this.store!) });
             tools.registerModule({ id: 'builtin.repositories', version: '1.0.0', register: registry => registerRepositoryTools(registry) });
             tools.registerModule({ id: 'builtin.tools', version: '1.0.0', register: registry => registerProjectToolManagement(registry, this.projectTools) });
@@ -137,6 +143,11 @@ export class TaskServiceImpl implements TaskService {
             }
         }
         return index;
+    }
+    async repositoryFile(taskId: string, repository: string, path: string): Promise<string> {
+        this.engine(); const task = this.store!.task(taskId);
+        const target = await resolveRepositoryTarget({ repository, path, offset: 0 }, this.tools.context({ projectPath: task.projectPath, taskId, purpose: task.kind || 'chat', repository: task.repository, signal: AbortSignal.timeout(30000) }), true);
+        return pathToFileURL(target.directory).href;
     }
     async projectContext(projectPath: string): Promise<ProjectContextIndex> { return this.contextIndex(await this.project(projectPath), AbortSignal.timeout(20000)); }
     async contextTopics(projectPath: string, repository: string, topics: string[]): Promise<ContextSelection> { return this.memory.get(await this.project(projectPath), repository, topics, AbortSignal.timeout(20000)); }

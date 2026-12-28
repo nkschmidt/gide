@@ -64,8 +64,13 @@ test('grouped routing exposes only choice methods, and an alternate user choice 
 
 test('explicit step tool approval enables notes in the same run without changing the plan, policies or workflow definition',async t=>{
  let turn=0;let digest;let noteResult;
- const f=await fixture(t,async(messages,definitions)=>{
-  if(++turn===1)return call('workflow','request_tools',{tools:['builtin.changesets#notes'],reason:'Record actual branch preparation in the approved ChangeSet.'});
+ const f=await fixture(t,async(messages,definitions,instructions)=>{
+  if(++turn===1){
+   const identities=JSON.parse(/CAPABILITY IDS: ([^\n]+)/.exec(instructions)[1]);
+   assert.ok(identities.find(item=>item.id==='builtin.changesets').references.includes('builtin.changesets#notes'));
+   assert.ok(!definitions.find(item=>item.name==='changesets').parameters.properties.call.anyOf.some(branch=>branch.properties.method.enum[0]==='notes'),'discovery does not grant current-step execution');
+   return call('workflow','request_tools',{tools:['builtin.changesets#notes'],reason:'Record actual branch preparation in the approved ChangeSet.'});
+  }
   if(turn===2){
    const access=JSON.parse(messages.filter(m=>m.role==='tool').at(-1).text);assert.equal(access.approved,true);
    const methods=definitions.find(item=>item.name==='changesets').parameters.properties.call.anyOf.map(branch=>branch.properties.method.enum[0]);assert.ok(methods.includes('notes'));

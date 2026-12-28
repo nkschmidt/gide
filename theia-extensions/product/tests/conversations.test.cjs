@@ -25,6 +25,19 @@ test('closed and historical conversations expose no interactive controls',()=>{
  const s=snapshot();s.interactions=[question()];s.task.closedAt=3;let doc=presentConversation(s);assert.equal(doc.readOnly,true);assert.ok(doc.entries.every(e=>!e.actions.length));assert.equal(doc.actions.length,0);
  delete s.task.closedAt;s.execution={id:'older'};doc=presentConversation(s);assert.equal(doc.readOnly,true);assert.ok(doc.entries.every(e=>!e.actions.length));
 });
+test('related-task navigation remains read-only in archived conversations and cannot cross projects',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gide-task-navigation-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const s=snapshot();s.task.projectPath=await fs.realpath(root);s.task.closedAt=3;
+ const control={id:'open-child',label:'Open task',operation:{kind:'open-task',taskId:'child'}};
+ s.actions=[{id:'created',tool:'tasks',method:'create',state:'succeeded',createdAt:2,args:{},controls:[control,{id:'unsafe',label:'Continue',operation:{kind:'resume'}}]}];
+ const doc=presentConversation(s);assert.equal(doc.readOnly,true);assert.deepEqual(doc.entries.find(entry=>entry.id==='action:created').actions,[control]);
+ const child={...s.task,id:'child'},port=new TaskConversations({snapshot:async()=>s,list:async project=>project===root?[child]:[]});
+ assert.equal((await port.open(root,'child')).id,'child');await assert.rejects(port.open(root,'foreign'),/not found/);
+ await port.dispatch(root,{taskId:s.task.id,executionId:'archived',operation:control.operation});
+ await assert.rejects(port.dispatch(root,{taskId:s.task.id,executionId:'archived',operation:{kind:'open-task',taskId:'foreign'}}),/not found/);
+ await assert.rejects(port.dispatch(os.tmpdir(),{taskId:s.task.id,executionId:'archived',operation:control.operation}),/another project/);
+ assert.equal(s.task.closedAt,3);assert.equal(s.task.state,'idle');
+});
 test('workflow controls and review approval follow the current revision rather than past reports',()=>{
  const s=snapshot();s.task.workflow={id:'development',instanceId:'w',name:'Development',phase:'completed',steps:[],index:0};let doc=presentConversation(s,[{id:'review',name:'Code Review'}]);assert.deepEqual(doc.actions.map(a=>a.label),['Continue: Code Review','Complete task']);
  s.interactions=[{...question(),question:undefined,kind:'workflow_approval',workflowRunId:'w',revision:2}];assert.equal(presentConversation(s).entries[0].actions.length,0);
@@ -90,4 +103,19 @@ test('shared bounded snapshots retain an old pending question without loading ol
  const task={id:'window',projectPath:root,title:'Window',providerId:'fixture',state:'waiting_input',draft:'',createdAt:1,updatedAt:90};store.putTask(task);store.putInteraction({id:'old-question',key:'old-question',taskId:task.id,kind:'question',state:'pending',createdAt:1,question:{question:'Choose before continuing',options:[{id:'yes',label:'Yes'}]}});for(let n=0;n<80;n++)store.putMessage({id:'m'+n,taskId:task.id,role:'assistant',text:'Record '+n,createdAt:n+2});
  let document;const source={list:async()=>[store.task(task.id)],snapshot:async(id,execution,history)=>{assert.deepEqual(history,{limit:20});return{task:store.task(id),...store.historyPage(id,execution,history),runs:[]};},followUps:async()=>[]};await new ConversationPublisher(source).publish(root,{publish:async value=>document=value},new AbortController().signal);
  const messages=document.entries.filter(entry=>entry.kind==='message');assert.equal(messages.length,20);assert.equal(messages[0].blocks[0].text,'Record 60');assert.equal(messages.at(-1).blocks[0].text,'Record 79');assert.ok(document.entries.find(entry=>entry.id==='interaction:old-question').actions.length);assert.ok(document.history.hasMore);assert.ok(document.history.nextBefore);
+});
+test('current decisions and queued work project outside the transcript without changing chronological history',()=>{
+ const {conversationTranscriptEntries}=require('../lib/common/conversation-delivery');const s=snapshot();s.task.state='awaiting_approval';
+ s.actions=Array.from({length:5},(_,i)=>({id:'a'+i,tool:'git',method:'command',args:{repository:'repo'+i,arguments:['status']},createdAt:i+2,state:i?'requested':'awaiting_approval'}));
+ s.interactions=[{id:'approval',taskId:'task',executionId:'execution',kind:'action_approval',actionId:'a0',state:'pending',createdAt:2,review:{warning:'Exact reviewed operation only.'}}];const original=JSON.stringify(s),doc=presentConversation(s);
+ assert.equal(doc.work.pending.length,1);assert.equal(doc.work.pending[0].id,'action:a0');assert.equal(doc.work.pending[0].actions[0].operation.guard,interactionGuard(s.interactions[0]));assert.equal(doc.work.queue.length,4);assert.deepEqual(doc.work.queuedEntryIds,['action:a1','action:a2','action:a3','action:a4']);assert.equal(conversationTranscriptEntries(doc).length,0);assert.equal(doc.entries.length,5);assert.equal(JSON.stringify(s),original,'view placement never changes history or execution state');
+ s.interactions[0].state='answered';s.actions[0].state='succeeded';s.actions[1].state='running';const next=presentConversation(s);assert.equal(next.work.pending.length,0);assert.equal(next.work.queue.length,3);assert.deepEqual(conversationTranscriptEntries(next).map(e=>e.id),['action:a0','action:a1']);
+ s.task.closedAt=100;assert.deepEqual(presentConversation(s).work,{pending:[],queue:[],queuedEntryIds:[]});
+});
+test('free text questions stay in current work even without buttons; stale cached requests do not',()=>{
+ const s=snapshot();s.interactions=[{...question(),question:{question:'Describe the target',options:[]}}];s.pendingInteractionIds=['question'];let doc=presentConversation(s);assert.equal(doc.work.pending[0].blocks[0].text,'Describe the target');assert.equal(doc.work.pending[0].actions.length,0);s.pendingInteractionIds=[];doc=presentConversation(s);assert.equal(doc.work.pending.length,0);
+});
+test('IDE pending panel retains guarded controls next to a collapsed queue and does not render queued cards',()=>{
+ const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),{ConversationWorkPanel}=require('../lib/browser/conversation-work'),{ConversationCard}=require('../lib/browser/conversation-entry');const s=snapshot();s.interactions=[question()];s.actions=[{id:'queued',tool:'git',args:{repository:'back'},state:'requested',createdAt:3}];const doc=presentConversation(s);
+ const html=renderToStaticMarkup(React.createElement(ConversationWorkPanel,{work:doc.work,renderEntry:entry=>React.createElement(ConversationCard,{entry:{...entry,blocks:entry.blocks.map(block=>block.kind==='markdown'?{...block,kind:'text'}:block)},busy:false,onAction:()=>{},onLink:()=>{}})}));assert.match(html,/Needs your attention/);assert.match(html,/Which environment/);assert.match(html,/1 action queued/);assert.ok(html.indexOf('Development')<html.indexOf('1 action queued'));assert.doesNotMatch(html,/<details[^>]*open[^>]*class="chat-work-queue"/);assert.equal((html.match(/chat-tool-card/g)||[]).length,0);assert.equal((html.match(/<button/g)||[]).length,1);
 });

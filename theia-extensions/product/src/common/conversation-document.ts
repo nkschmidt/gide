@@ -26,18 +26,20 @@ export const conversationPending=(snapshot:TaskSnapshot,request:InteractionReque
 /** Pure shared projection. No HTML, Telegram syntax, credentials or channel state. */
 export function presentConversation(snapshot:TaskSnapshot,followUps:TaskContinuationOption[]=[]):ConversationDocument {
     const task=snapshot.task,closed=isTaskClosed(task),historical=snapshot.currentExecutionId!==undefined?task.executionId!==snapshot.currentExecutionId:!!snapshot.execution&&snapshot.execution.id!==task.executionId;
-    const entries:ConversationEntry[]=[];
+    const entries:ConversationEntry[]=[], queuedEntryIds:string[]=[];
     const pendingCurrent=(request:InteractionRequest)=>conversationPending(snapshot,request);
+    const queued=(action:import('./task-service').Action)=>action.state==='requested'&&(!snapshot.queuedActionIds||snapshot.queuedActionIds.includes(action.id));
     for(const entry of buildTaskTimeline(snapshot.messages.filter(message=>!message.providerOnly),snapshot.actions,snapshot.interactions)) {
         if(entry.kind==='message'){const m=entry.message;entries.push({...(m.origin?{origin:m.origin}:{}),id:'message:'+m.id,createdAt:m.createdAt,role:m.role==='user'?'user':'assistant',kind:'message',title:m.role==='user'?'You':'Assistant',blocks:[{kind:m.role==='user'?'text':'markdown',text:m.text}],actions:[],...(m.role==='assistant'&&m.runId?{replaces:'preview:'+m.runId}:{})});continue;}
         if(entry.kind==='interaction'){const card=conversationInteraction(entry.request);if(entry.request.state==='pending'&&!pendingCurrent(entry.request)){card.actions=[];card.status='Closed';}if(entry.request.kind==='workflow_approval'&&(task.state==='running'||task.workflow?.phase!=='review'||entry.request.workflowRunId!==task.workflow?.instanceId||task.workflow?.discussion||task.workflow?.waitingFor!==entry.request.id||task.workflow?.pending?.revision!==entry.request.revision))card.actions=[];entries.push(card);continue;}
         const actions=entry.kind==='reads'?entry.actions:[entry.action];const action=actions[0];
+        if(actions.every(queued))queuedEntryIds.push('action:'+action.id);
         const working=actions.find(item=>item.state==='running')||actions.find(item=>item.state==='preparing')||actions.find(item=>item.state==='requested');
         const activity=actions.find(item=>['preparing','running'].includes(item.state)&&item.activity)?.activity;
         if(['workflow_ready','workflow_report','workflow_revise','workflow_route'].includes(toolOperation(action)))continue;
         const pending=snapshot.interactions.find(request=>request.actionId===action.id&&request.kind==='action_approval'&&pendingCurrent(request));
         const approvals=snapshot.interactions.filter(request=>actions.some(item=>item.id===request.actionId)&&request.kind==='action_approval'&&pendingCurrent(request));
-        const controls:ConversationAction[]=approvals.flatMap(request=>[{id:'approve:'+request.id,label:approvals.length>1?'Approve '+request.actionId:'Approve and run',style:'primary' as const,operation:{kind:'interaction' as const,id:request.id,guard:interactionGuard(request),response:{approved:true}}},{id:'deny:'+request.id,label:'Deny',style:'secondary' as const,operation:{kind:'interaction' as const,id:request.id,guard:interactionGuard(request),response:{approved:false}}}]);
+        const controls:ConversationAction[]=[...(action.controls||[]),...approvals.flatMap(request=>[{id:'approve:'+request.id,label:approvals.length>1?'Approve '+request.actionId:'Approve and run',style:'primary' as const,operation:{kind:'interaction' as const,id:request.id,guard:interactionGuard(request),response:{approved:true}}},{id:'deny:'+request.id,label:'Deny',style:'secondary' as const,operation:{kind:'interaction' as const,id:request.id,guard:interactionGuard(request),response:{approved:false}}}])];
         const blocks:ConversationBlock[]=[];
         if(entry.kind==='reads')for(const read of actions.flatMap(summarizeReads))blocks.push({kind:'text',text:read.path+' · '+read.status+(read.error?' · '+read.error:'')});
         else {
@@ -49,9 +51,9 @@ export function presentConversation(snapshot:TaskSnapshot,followUps:TaskContinua
             else {blocks.push({kind:'details',title:'Arguments',blocks:[code(action.presentation?.args||action.args)]});if(action.result&&!action.presentation?.omitResult)blocks.push({kind:'details',title:'Result',blocks:[code(action.result)]});}
             if(review)blocks.push({kind:'details',importance:'diagnostic',title:'Execution review',blocks:[code(review)]});
         }
-        const contains=(values:ConversationBlock[],text:string):boolean=>values.some(block=>block.kind==='details'?contains(block.blocks,text):block.text===text);
+        const contains=(values:ConversationBlock[],text:string):boolean=>values.some(block=>block.kind==='details'?contains(block.blocks,text):block.kind!=='checklist'&&block.text===text);
         for(const item of actions)if(item.error&&!contains(blocks,item.error))blocks.push({kind:'text',text:item.error});
-        entries.push({id:'action:'+action.id,createdAt:action.createdAt,role:'system',kind:'tool',title:entry.kind==='reads'?`Read ${actions.flatMap(summarizeReads).length} files`:action.tool+(action.method?'.'+action.method:''),...(typeof action.args.repository==='string'?{target:action.args.repository}:{}),...(action.environment?.name?{environment:action.environment.name}:{}),...(activity?{activity}:{}),status:entry.kind==='reads'?(approvals.length?'Needs approval':working?conversationActionStatus(working):actions.flatMap(summarizeReads).some(item=>['failed','denied','cancelled'].includes(item.status))?'Has errors':'Completed'):conversationActionStatus(action),blocks,actions:controls});
+        entries.push({id:'action:'+action.id,createdAt:action.createdAt,role:'system',kind:'tool',title:entry.kind==='reads'?`Read ${actions.flatMap(summarizeReads).length} files`:action.tool+(action.method?'.'+action.method:''),...(typeof action.args.repository==='string'?{target:action.args.repository}:{}),...(action.environment?.name?{environment:action.environment.name}:{}),...(activity?{activity}:{}),status:actions.every(item=>item.state==='requested'&&!queued(item))?'No longer queued':action.state==='awaiting_approval'&&!pending&&snapshot.pendingInteractionIds!==undefined?'Closed':entry.kind==='reads'?(approvals.length?'Needs approval':working?conversationActionStatus(working):actions.flatMap(summarizeReads).some(item=>['failed','denied','cancelled'].includes(item.status))?'Has errors':'Completed'):conversationActionStatus(action),blocks,actions:controls});
     }
     if(snapshot.response?.text)entries.push({id:'preview:'+snapshot.response.runId,createdAt:snapshot.response.startedAt,role:'assistant',kind:'preview',title:'Assistant',status:snapshot.response.state,blocks:[{kind:'markdown',text:snapshot.response.text}],actions:[]});
     const workflow=task.workflow;
@@ -64,6 +66,12 @@ export function presentConversation(snapshot:TaskSnapshot,followUps:TaskContinua
         if(['running','awaiting_approval','waiting_input','waiting_review'].includes(task.state))controls.push({id:'cancel',label:'Stop',style:'secondary',operation:{kind:'cancel'}});
         if(workflow?.phase==='completed') {for(const next of followUps)controls.push({id:'followup:'+next.id,label:next.kind==='conversation'?next.name:'Continue: '+next.name,style:'secondary',operation:{kind:'followup',id:next.id,requestId:''}});controls.push({id:'complete',label:task.acceptance?.criteria.some(acceptanceUnresolved)?'Complete with remaining items':'Complete task',style:'secondary',operation:{kind:'complete',acceptanceRevision:task.acceptance?.revision}});}
     }
-    if(closed||historical)for(const entry of entries)entry.actions=[];
-    return{...(snapshot.history?{history:snapshot.history}:{}),taskId:task.id,executionId:snapshot.execution?.id||task.executionId!,title:task.title,state:conversationStateLabel(task.state),readOnly:closed||historical,entries,actions:controls};
+    if(closed||historical)for(const entry of entries)entry.actions=entry.actions.filter(action=>action.operation.kind==='open-task');
+    const waiting = new Set(snapshot.interactions.filter(pendingCurrent).filter(request=>request.kind!=='workflow_approval'||entries.some(entry=>entry.id==='interaction:'+request.id&&entry.actions.length)).map(request=>'interaction:'+request.id));
+    const work:ConversationDocument['work']=closed||historical?{pending:[],queue:[],queuedEntryIds:[]}:{
+        pending:entries.filter(entry=>waiting.has(entry.id)||entry.actions.some(action=>action.operation.kind==='interaction')),
+        queue:snapshot.actions.filter(queued).map(action=>({id:'action:'+action.id,title:action.tool+(action.method?'.'+action.method:''),...(typeof action.args.repository==='string'?{target:action.args.repository}:{}),...(action.environment?.name?{environment:action.environment.name}:{})})),
+        queuedEntryIds
+    };
+    return{work,...(snapshot.history?{history:snapshot.history}:{}),taskId:task.id,executionId:snapshot.execution?.id||task.executionId!,title:task.title,state:conversationStateLabel(task.state),readOnly:closed||historical,entries,actions:controls};
 }

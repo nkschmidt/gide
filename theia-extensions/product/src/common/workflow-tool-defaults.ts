@@ -1,4 +1,5 @@
 export const McpWorkflowTools: readonly string[] = ['builtin.mcp#list', 'builtin.mcp#tools', 'builtin.mcp#call'];
+export const TaskManagementTools: readonly string[] = ['builtin.tasks#search', 'builtin.tasks#get', 'builtin.tasks#create'];
 export const ContextReadTools: readonly string[] = ['builtin.context#index', 'builtin.context#get'];
 
 /** Initial selections for the Development template, not an inherited restriction. */
@@ -10,6 +11,15 @@ const developmentTools: Record<string, string[]> = {
         "builtin.files#find",
         "builtin.files#read",
         "builtin.git#status"
+    ],
+    "verify-base": [
+        "builtin.repositories#list",
+        "builtin.git#status",
+        "builtin.git#diff",
+        "builtin.git#command",
+        "builtin.changesets#list",
+        "builtin.changesets#read",
+        "builtin.workflow#get"
     ],
     "study": [
         "builtin.repositories#list",
@@ -69,9 +79,11 @@ const developmentTools: Record<string, string[]> = {
         "builtin.git#status",
         "builtin.git#diff",
         "builtin.changesets#list",
-        "builtin.changesets#read"
+        "builtin.changesets#read",
+        "builtin.changesets#progress"
     ],
     "verify": [
+        "builtin.shell#run",
         "builtin.docker#connection",
         "builtin.docker#read",
         "builtin.docker#build",
@@ -116,4 +128,4 @@ const developmentTools: Record<string, string[]> = {
         "builtin.changesets#read"
     ]
 };
-export function initialStepTools(workflowId: string, stepId: string): string[] { return workflowId === 'development' && developmentTools[stepId] ? [...ContextReadTools, ...McpWorkflowTools, ...developmentTools[stepId]] : []; }
+export function initialStepTools(workflowId: string, stepId: string): string[] { return workflowId === 'development' && developmentTools[stepId] ? [...ContextReadTools, ...McpWorkflowTools, ...TaskManagementTools, ...developmentTools[stepId]] : []; }

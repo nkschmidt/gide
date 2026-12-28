@@ -1,3 +1,4 @@
+import { composeCommand, composeOptions } from './docker-compose-command';
 import { analyzeCommand, CommandAnalysis, CommandOption, CommandProfile, hasOption, OperationAnalysis, parseArguments } from '../core/command-analysis';
 
 const readGit = ['status', 'log', 'show', 'diff', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'show-ref', 'describe', 'shortlog'];
@@ -131,6 +132,7 @@ for (const rule of dockerRules) {
 }
 /** This parses Docker-owned flags only; a container command's payload is opaque. */
 export function parseDockerArguments(argv: readonly string[]) {
+    if (argv[0] === 'compose') return parseArguments(argv.slice(1), { options: [...composeOptions, ...['--host', '--context', '--config', '--tlscacert', '--tlscert', '--tlskey'].map(name => ({ name, aliases: name === '--host' ? ['-H'] : [], value: true })), {name:'--tls'}, {name:'--tlsverify'}] });
     const nested = ['container', 'image', 'volume', 'network', 'system', 'builder', 'buildx', 'manifest'].includes(argv[0]);
     const command = argv[nested ? 1 : 0];
     const values: CommandOption[] = [
@@ -143,6 +145,7 @@ export function parseDockerArguments(argv: readonly string[]) {
 }
 const dockerProfile: CommandProfile = { id: 'docker', rules: dockerRules, fallback: { category: 'manage', effects: ['unknown'] } };
 export function analyzeDockerCommand(argv: readonly string[]): OperationAnalysis {
+    const compose = composeCommand(argv); if (compose) return compose.analysis;
     const analysis = analyzeCommand(dockerProfile, argv);
     const flags = analysis.unrecognizedFlags?.length ? { unrecognizedFlags: analysis.unrecognizedFlags } : {};
     if (hasOption(analysis.parsed, '--builder')) return { ...flags, category: 'manage', effects: analysis.effects };

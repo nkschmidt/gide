@@ -1,3 +1,4 @@
+import { repositoryWorkspace } from './repository-registration';
 import { observeFile } from './file-observation';
 import { fileReadResults, fileReadSummaries } from '../../../common/file-read-result';
 import { ToolResultSemantics } from '../core/tool-results';
@@ -42,15 +43,13 @@ export class ReadFilesExecutor implements ToolExecutor {
         let allowedRoot = project;
         const repository = workspace.governedRepositories?.find(item => /^[a-z0-9][a-z0-9-]*$/i.test(item.id) && within(resolve(project, 'repositories', item.id), requested));
         if (!repository) throw new SafeToolError('Read files only inside registered repositories. Use dedicated tools for project context and ChangeSets.');
-        if (repository) {
-            allowedRoot = await realpath(resolve(project, repository.path));
-            if (await realpath(resolve(project, 'repositories', repository.id)) !== allowedRoot) throw new SafeToolError('The repository link does not match its registration. Reconnect this repository.');
-        }
+        allowedRoot = (await repositoryWorkspace(repository.id, context)).root;
+        const filePath = resolve(allowedRoot, relative(resolve(project, 'repositories', repository.id), requested));
         if (view === 'metadata') {
-            const observation = await observeFile(allowedRoot, relative(resolve(project, 'repositories', repository!.id), requested), context.signal);
+            const observation = await observeFile(allowedRoot, relative(resolve(project, 'repositories', repository!.id), requested).split(sep).join('/'), context.signal);
             return { ...observation, scope: 'registered-repository', repository: repository!.id, root: allowedRoot };
         }
-        const canonical = await realpath(requested);
+        const canonical = await realpath(filePath);
         if (!within(allowedRoot, canonical)) throw new SafeToolError('This link points outside the allowed project or repository.');
         if (internalPath(`${args.path}/${relative(allowedRoot, canonical)}`)) throw new SafeToolError('Git metadata is excluded from file access.');
         const handle = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -58,7 +57,7 @@ export class ReadFilesExecutor implements ToolExecutor {
             const stat = await handle.stat();
             if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) throw new SafeToolError('Select a regular text file no larger than 64 KiB.');
             const buffer = Buffer.alloc(65537); const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-            if (bytesRead > 65536 || await realpath(requested) !== canonical) throw new SafeToolError('The file changed while it was being read. Request it again.');
+            if (bytesRead > 65536 || await realpath(filePath) !== canonical) throw new SafeToolError('The file changed while it was being read. Request it again.');
             let text: string;
             try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); } catch { throw new SafeToolError('The file must contain UTF-8 text.'); }
             if (text.includes('\0')) throw new SafeToolError('Binary content is not allowed.');

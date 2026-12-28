@@ -76,7 +76,7 @@ test('ordinary Git stages explicit additions and deletions; PR publishes only th
     assert.equal(pushes.length, 0);
     const published = JSON.parse(await publish.execute(request, reviewed, context));
     assert.equal(published.status, 'published');
-    assert.equal(published.url, 'https://bitbucket.org/workspace/repo/pull-requests/new?source=feature%2Ftest&dest=main');
+    assert.equal(published.formUrl, 'https://bitbucket.org/workspace/repo/pull-requests/new?source=feature%2Ftest&dest=main');
     assert.deepEqual(pushes[0].slice(-2), ['https://bitbucket.org/workspace/repo.git', `${result.commit}:refs/heads/${branch.branch}`]);
 
     git('remote', 'set-url', 'origin', 'git@gitlab.com:team/subgroup/repo.git');
@@ -90,12 +90,12 @@ test('ordinary Git stages explicit additions and deletions; PR publishes only th
     const github = registry.get('github_pull_request');
     const native = require('../lib/node/harness/modules/native-process');
     const executable = t.mock.method(native, 'nativeExecutable', async () => ({ path: '/fixture/gh' }));
-    t.mock.method(native, 'runNative', async ({ arguments: argv }) => {
+    t.mock.method(native, 'runNative', async ({ arguments: argv, onStdout }) => {
         if (argv[0] === 'auth') return { state: 'passed' };
-        if (argv[1] === 'list') return { state: 'passed', output: '[]' };
+        if (argv[1] === 'list') { onStdout(Buffer.from('[]')); return { state: 'passed', output: '[]' }; }
         assert.equal(argv[1], 'create');
         assert.equal(argv[argv.indexOf('--head') + 1], branch.branch);
-        return { state: 'passed', output: 'https://github.com/team/repo/pull/42' };
+        onStdout(Buffer.from('https://github.com/team/repo/pull/42')); return { state: 'passed', output: 'https://github.com/team/repo/pull/42' };
     });
     const resultGh = JSON.parse(await github.execute(request, await github.prepare(request, context), context));
     assert.equal(resultGh.status, 'created');
@@ -103,7 +103,18 @@ test('ordinary Git stages explicit additions and deletions; PR publishes only th
     executable.mock.mockImplementation(async () => { throw new Error('gh is missing'); });
     const fallback = JSON.parse(await github.execute(request, await github.prepare(request, context), context));
     assert.equal(fallback.status, 'published');
-    assert.match(fallback.url, /github\.com\/team\/repo\/compare\/main\.\.\.feature%2Ftest/);
+    assert.equal(fallback.url, undefined);
+    assert.equal(fallback.diagnostics[0].code, 'cli_unavailable');
+    assert.match(fallback.formUrl, /github\.com\/team\/repo\/compare\/main\.\.\.feature%2Ftest/);
+    const injected = new ToolRegistry(); let consultations = 0;
+    registerGitDelivery(injected, { store: { task: () => ({workflow:{state:{'repository-work':{back:branch}}}}) } }, [{provider:'github',ensure:async()=>{consultations++;return {status:'existing',url:'https://github.com/team/repo/pull/177',headVerified:true,observedHead:result.commit,diagnostics:[]};}}]);
+    const adapter=injected.get('github_pull_request');
+    const existing=JSON.parse(await adapter.execute(request,await adapter.prepare(request,context),context));
+    assert.equal(consultations,1);assert.equal(existing.status,'existing');assert.equal(existing.linkKind,'pull-request');assert.equal(existing.url,'https://github.com/team/repo/pull/177');assert.equal(existing.commit,result.commit);assert.equal(existing.formUrl,undefined);assert.equal(adapter.requiresApproval,true);
+    const handoff=adapter.results.handoff({args:request,result:JSON.stringify(existing),tool:'github'});
+    assert.equal(handoff.url,existing.url);assert.equal(handoff.headVerified,true);
+    assert.equal(git('rev-parse','HEAD'),result.commit);
+
 });
 
 test('a required approval still blocks execution under an Allow project policy', async t => {

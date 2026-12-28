@@ -11,4 +11,10 @@ export function orderConversationDelivery(entries: readonly ConversationEntry[])
 }
 
 export const conversationEntryNeedsAttention = (entry: ConversationEntry): boolean => entry.kind === 'error' || entry.actions.some(action => action.operation.kind !== 'cancel');
-export const conversationNeedsAttention = (document: ConversationDocument): boolean => document.entries.some(conversationEntryNeedsAttention) || document.actions.some(action => action.operation.kind !== 'cancel');
+export const conversationNeedsAttention = (document: ConversationDocument): boolean => document.work.pending.length > 0 || document.entries.some(conversationEntryNeedsAttention) || document.actions.some(action => action.operation.kind !== 'cancel');
+
+/** Keep the source chronology intact; adapters place active work outside their scrolling transcript. */
+export function conversationTranscriptEntries(document: ConversationDocument): ConversationEntry[] {
+    const current = new Set([...document.work.pending.map(entry=>entry.id), ...document.work.queuedEntryIds]);
+    return document.entries.filter(entry=>!current.has(entry.id));
+}

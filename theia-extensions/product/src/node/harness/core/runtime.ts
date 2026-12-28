@@ -1,3 +1,5 @@
+import { capabilityReferences } from './tool-references';
+import { TaskLaunch, relatedTaskInstructions, relatedTaskPrompt } from './task-management';
 import { ConversationContinuation } from '../../../common/task-continuation';
 import { observeLocalInference } from './local-inference';
 import { TaskLifecycleFailure } from './task-lifecycle';
@@ -64,6 +66,30 @@ export class TaskRuntime {
         const task = this.taskDraft(projectPath); if(requestId)task.creationRequestId=requestId;
         if(intent)Object.assign(task,this.tools.intents.resolve(intent));
         this.store.transaction(() => { this.store.putTask(task); this.store.event(task.id, undefined, 'task.created'); }); return task;
+    }
+    /** Idempotent task launch; durable configuration precedes the normal message/run pipeline. */
+    async launch(input: TaskLaunch): Promise<Task> {
+        const prompt = relatedTaskPrompt(input);
+        if (this.stopping) throw new Error('The task runtime is stopping.');
+        const task = this.store.transaction(() => {
+            const existing = this.store.tasks(input.projectPath).find(task => task.creationRequestId === input.requestId);
+            if (existing) {
+                if (existing.launch?.digest !== input.signature) throw new Error('Task launch key identifies a different request.');
+                return existing;
+            }
+            const created = this.create(input.projectPath, undefined, input.requestId);
+            created.title = input.title; created.titleMode = 'fixed'; created.origin = structuredClone(input.origin);
+            created.workflowMode = input.workflow ? 'selected' : 'chat';
+            if (input.workflow) { if (!this.workflows) throw new Error('Workflow engine is unavailable.'); created.workflow = this.workflows.snapshot(input.workflow); }
+            created.launch = { executionId: created.executionId!, digest: input.signature };
+            created.draft = prompt;
+            this.store.putTask(created); this.store.event(created.id, undefined, 'task.linked', { sourceTaskId: input.origin.taskId, sourceExecutionId: input.origin.executionId });
+            this.store.event(input.origin.taskId, undefined, 'task.related_created', { taskId: created.id });
+            return created;
+        });
+        const sent = this.store.messageRecords(task.id, task.launch!.executionId).some(message => message.id === `user:${task.id}:${input.requestId}`);
+        if (!sent && task.state === 'idle' && task.draft === prompt && task.executionId === task.launch!.executionId && !isTaskClosed(task)) this.send(task.id, prompt, input.requestId);
+        return this.store.task(task.id);
     }
     /** Open another conversation on the same identity without sending a model request. */
     beginConversation(taskId: string, intent: import('../../../common/task-service').TaskIntent, requestKey: string): Task {
@@ -139,7 +165,7 @@ export class TaskRuntime {
         const runs = this.store.runs(taskId,executionId),page=history?this.store.historyPage(taskId,executionId,history):undefined; const actions = page?.actions||runs.flatMap(run => this.store.actions(run.id));
         const selected = this.models.catalog().find(provider => provider.id === this.store.task(taskId,executionId).providerId);
         const executions=this.store.executions(taskId).map(({context,...execution})=>({...execution,state:context.state,closedAt:context.closedAt}));
-        return { ...(page?{history:page.history,pendingInteractionIds:page.pendingInteractionIds}:{}), currentExecutionId: this.store.task(taskId).executionId, execution: executions.find(item=>item.id===(executionId||this.store.task(taskId).executionId)), executions, response: (executionId && executionId!==this.store.task(taskId).executionId ? undefined : this.progress.get(taskId)), localInference:this.store.localInferenceUsage?.(taskId,executionId), timings: this.store.timings?.(taskId,executionId), contextUsage: this.store.contextUsage?.(taskId,executionId), modelUsage: this.store.modelUsage?.(taskId,executionId), providerId: selected?.id, providerName: selected?.name, task: this.store.task(taskId,executionId), messages: (page?.messages||this.store.messageRecords(taskId,executionId)).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(action=>this.presentAction(action)), interactions: page?.interactions||this.store.interactions(taskId,executionId), approvals: actions.flatMap(action => this.store.approvals(action.id)), events: this.store.events(taskId,executionId) };
+        return { ...(page?{history:page.history,pendingInteractionIds:page.pendingInteractionIds,queuedActionIds:page.queuedActionIds}:{}), currentExecutionId: this.store.task(taskId).executionId, execution: executions.find(item=>item.id===(executionId||this.store.task(taskId).executionId)), executions, response: (executionId && executionId!==this.store.task(taskId).executionId ? undefined : this.progress.get(taskId)), localInference:this.store.localInferenceUsage?.(taskId,executionId), timings: this.store.timings?.(taskId,executionId), contextUsage: this.store.contextUsage?.(taskId,executionId), modelUsage: this.store.modelUsage?.(taskId,executionId), providerId: selected?.id, providerName: selected?.name, task: this.store.task(taskId,executionId), messages: (page?.messages||this.store.messageRecords(taskId,executionId)).filter(message => message.role !== 'tool' && !message.providerOnly && !!message.text).map(({ continuation, ...message }) => message), runs, actions: actions.map(action=>this.presentAction(action)), interactions: page?.interactions||this.store.interactions(taskId,executionId), approvals: actions.flatMap(action => this.store.approvals(action.id)), events: this.store.events(taskId,executionId) };
     }
     async setWorkflow(taskId: string, choice: string): Promise<void> { this.ensureIdle(taskId); if (!this.workflows) throw new Error('Workflow engine unavailable.'); await this.workflows.select(taskId, choice); }
     async approveStep(taskId: string, revision: number): Promise<void> {
@@ -267,7 +293,7 @@ export class TaskRuntime {
         if (!executor.respond || action.state !== 'waiting' || run.state !== 'waiting_input' || run.waitingFor !== request.id) throw new Error('This proposal is no longer pending.');
         this.resolvingInteractions.add(request.id);
         try {
-            const context = { projectPath: task.projectPath, signal: AbortSignal.timeout(15000), taskId: task.id, runId: run.id };
+            const context = this.tools.context({ projectPath: task.projectPath, signal: AbortSignal.timeout(15000), taskId: task.id, runId: run.id });
             new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
             this.assertWorkflowAction(action);
             const operation = analyzeToolAction(registration.access, action.args, action.prepared || {});
@@ -377,7 +403,7 @@ export class TaskRuntime {
         const publish = (result: string) => options.results ? options.results.set(action.id, result) : this.toolResult(action, result);
         const run = this.current(action.runId, signal); const task = this.store.task(action.taskId);
         const timing = new TaskTiming(this.store, task.id, run.id, { actionId: action.id, tool: action.tool, ...(action.method ? { method: action.method } : {}) });
-        const context: ToolContext = { activity:{during:async(activity,operation)=>{
+        const context: ToolContext = this.tools.context({ activity:{during:async(activity,operation)=>{
             this.current(run.id,signal);
             action.activity=activity;action.updatedAt=Date.now();this.putAction(action);
             try{return await operation();}
@@ -386,7 +412,7 @@ export class TaskRuntime {
                 const current=this.store.action(action.id);
                 if(['preparing','running'].includes(current.state)){delete current.activity;current.updatedAt=Date.now();this.putAction(current);}
             }
-        }},taskExecutionId:task.executionId, timing, projectPath: task.projectPath, signal, taskId: task.id, runId: run.id, purpose: task.kind || 'chat', repository: task.repository };
+        }},taskExecutionId:task.executionId, timing, projectPath: task.projectPath, signal, taskId: task.id, runId: run.id, purpose: task.kind || 'chat', repository: task.repository });
         try {
             action.state='preparing';action.updatedAt=Date.now();this.putAction(action);this.store.event(action.taskId,run.id,'action.preparing',{actionId:action.id});
             await timing.measure('tool.catalog', () => this.tools.refreshProject(task.projectPath));
@@ -488,7 +514,7 @@ export class TaskRuntime {
     private async drive(runId: string, signal: AbortSignal): Promise<void> {
         try {
             const initial=this.store.task(this.store.run(runId).taskId);
-            if(initial.workflow?.phase!=='completed')await new TaskTiming(this.store, initial.id, runId).measure('task.observe', async () => this.tools.lifecycle?.observe(initial,{projectPath:initial.projectPath,taskId:initial.id,signal,purpose:initial.kind||'chat'}));
+            if(initial.workflow?.phase!=='completed')await new TaskTiming(this.store, initial.id, runId).measure('task.observe', async () => this.tools.lifecycle?.observe(initial,{ workspaces: this.tools.workspaces,projectPath:initial.projectPath,taskId:initial.id,signal,purpose:initial.kind||'chat'}));
             for (;;) {
                 let run = this.current(runId, signal);
                 const pending = this.store.actionRecords(runId).filter(item => ['requested', 'awaiting_approval'].includes(item.state));
@@ -516,7 +542,7 @@ export class TaskRuntime {
                         }
                         if (result) {
                             const completed = this.store.action(action.id); const observedTask = this.store.task(completed.taskId);
-                            await new TaskTiming(this.store, observedTask.id, runId, { actionId: action.id }).measure('tool.after_action', async () => this.tools.lifecycle?.afterAction(observedTask, completed, { projectPath: observedTask.projectPath, taskId: observedTask.id, runId, signal, purpose: observedTask.kind || 'chat' }));
+                            await new TaskTiming(this.store, observedTask.id, runId, { actionId: action.id }).measure('tool.after_action', async () => this.tools.lifecycle?.afterAction(observedTask, completed, { workspaces: this.tools.workspaces, projectPath: observedTask.projectPath, taskId: observedTask.id, runId, signal, purpose: observedTask.kind || 'chat' }));
                             const updated = this.store.action(action.id); const currentTask = this.store.task(updated.taskId);
                             if (updated.state === 'succeeded' && updated.progress?.eligible) {
                                 const checkpoint = taskProgressCheckpoint(currentTask, this.tools.lifecycle?.progress(currentTask));
@@ -537,7 +563,7 @@ export class TaskRuntime {
                 }
                 if (run.kind === 'action') { this.store.transaction(() => this.finish(run, this.store.actions(runId).some(action => action.state === 'failed' || action.state === 'denied' || action.outcome?.status === 'failed') ? 'failed' : 'completed')); return; }
                 const requiredOutcome=task.workflow?undefined:this.tools.behaviors.forTask(task).beforeModel?.(task,()=>this.store.runs(task.id).flatMap(item=>this.store.actionRecords(item.id)));
-                if(requiredOutcome){if(requiredOutcome.state==='completed')await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{projectPath:task.projectPath,taskId:task.id,runId,signal,purpose:task.kind||'chat'});this.store.transaction(()=>this.finish(run,requiredOutcome.state,requiredOutcome.error));return;}
+                if(requiredOutcome){if(requiredOutcome.state==='completed')await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{ workspaces: this.tools.workspaces,projectPath:task.projectPath,taskId:task.id,runId,signal,purpose:task.kind||'chat'});this.store.transaction(()=>this.finish(run,requiredOutcome.state,requiredOutcome.error));return;}
                 const progressState = this.runProgress.assess(task, run, this.store.actionRecords(run.id));
                 if (progressState.exhausted) throw new TaskStalled(progressState);
                 run.steps++; this.store.putRun(run); this.store.event(run.taskId, run.id, 'model.started', { step: run.steps });
@@ -546,16 +572,17 @@ export class TaskRuntime {
                 const capabilities = provider.capabilities ? await timing.measure('provider.capabilities', () => provider.capabilities!(signal)) : {};
                 const parts = await timing.measure('context.instructions', async () => ({ context: await this.context.prompt(task.projectPath, signal, task), workflow: this.workflows ? await this.workflows.prompt(task) : { stable: '', current: '' } }));
                 let stableInstructions = parts.context.stable + '\n' + parts.workflow.stable;
-                let currentInstructions = [progressState.instructions, attemptInstructions(this.store,task,run), parts.context.current, parts.workflow.current, this.tools.lifecycle?.instructions(this.store.task(task.id)) || '', this.tools.intents.instructions(this.store.task(task.id)), this.executionApprovals.instructions(this.store.task(task.id).approvalSettings)].filter(Boolean).join('\n');
+                let currentInstructions = [relatedTaskInstructions(task), this.tools.workspaces?.instructions || '', progressState.instructions, attemptInstructions(this.store,task,run), parts.context.current, parts.workflow.current, this.tools.lifecycle?.instructions(this.store.task(task.id)) || '', this.tools.intents.instructions(this.store.task(task.id)), this.executionApprovals.instructions(this.store.task(task.id).approvalSettings)].filter(Boolean).join('\n');
                 stableInstructions += '\nBatch independent reads, searches and context lookups in up to eight calls using native batch arguments. Await dependencies; prefer focused excerpts and replacements. Only ordered barriers may accompany operations; other controls and interactions are sole calls.';
                 this.current(runId, signal);
                 const policy = { responseStyle: 'concise' as const, maxToolCalls: 8, request: { sessionId: task.id + ':' + (task.executionId || 'current'), purpose: 'task' as const, timing }, allowMessage: (!this.tools.lifecycle?.pending(this.store.task(task.id)) || task.workflow?.phase === 'completed' || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) && (task.workflow?.phase === 'completed' || (!task.workflow && task.workflowMode !== 'auto') || !!(task.workflow?.phase === 'review' && task.workflow.discussion)) };
                 stableInstructions += '\n' + responseGuidance(policy);
                 const definitions = await timing.measure('context.tools', async () => {
                     await this.tools.refreshProject(task.projectPath);
-                    const scoped = new WorkflowToolScope(this.tools).entries(this.store.task(task.id), { projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository });
-                    const references = scoped.filter(entry => entry.manifestId).map(entry => ({ function: entry.executor.definition.name, id: entry.manifestId }));
-                    if (references.length) stableInstructions += '\nCAPABILITY IDS: ' + JSON.stringify(references) + '\nUse id#method for step requests. IDs differ from function names; current policies still apply.';
+                    const scoped = new WorkflowToolScope(this.tools).entries(this.store.task(task.id), { workspaces: this.tools.workspaces, projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository });
+                    const referenceEntries = this.store.task(task.id).workflow?.phase === 'active' ? this.tools.catalog(task.projectPath) : scoped.filter(entry => entry.manifestId);
+                    const references = capabilityReferences(referenceEntries, { workspaces: this.tools.workspaces, projectPath: task.projectPath, signal, taskId: task.id, runId, purpose: task.kind || 'chat', repository: task.repository });
+                    if (references.length) stableInstructions += '\nCAPABILITY IDS: ' + JSON.stringify(references) + '\nCopy an exact references value for step requests; never compose an ID from a function and method name. This is discovery metadata only: unselected methods require access review and current policies still apply.';
                     let entries = scoped.map(item => item.executor.definition);
                     if (this.tools.environments) { currentInstructions += await this.tools.environments.instructions(task.projectPath); entries = await this.tools.environments.definitions(task.projectPath, entries); }
                     return entries;
@@ -577,7 +604,7 @@ export class TaskRuntime {
                 const text = this.filter.filter(reply.text);
                 if (!['message', 'actions'].includes(reply.outcome) || (reply.outcome === 'message' ? reply.calls.length !== 0 : reply.calls.length === 0)) throw new ModelProtocolError('The model provider returned an invalid turn outcome.');
                 if (!policy.allowMessage && reply.outcome === 'message') throw new ModelProtocolError('The workflow provider returned a message instead of an explicit action, question or step result. Continue to retry this step.');
-                if (reply.outcome === 'message' && !task.workflow) await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{projectPath:task.projectPath,taskId:task.id,signal,purpose:task.kind||'chat'});
+                if (reply.outcome === 'message' && !task.workflow) await this.tools.lifecycle?.assertCompletion(this.store.task(task.id),{ workspaces: this.tools.workspaces,projectPath:task.projectPath,taskId:task.id,signal,purpose:task.kind||'chat'});
                 this.filter.filter(JSON.stringify(reply.continuation || []));
                 this.filter.filter(JSON.stringify(reply.calls));
                 if (reply.calls.length > 8 || new Set(reply.calls.map(call => call.id)).size !== reply.calls.length || reply.calls.some(call => this.store.messages(task.id).some(message => message.callId === call.id))) throw new Error('The model returned invalid tool calls.');

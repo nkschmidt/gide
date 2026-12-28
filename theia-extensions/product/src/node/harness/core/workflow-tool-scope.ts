@@ -8,7 +8,7 @@ export class WorkflowToolScope {
         const between = task.workflow?.phase === 'completed';
         const routing = task.workflowMode === 'auto' && !task.workflow && this.registry.behaviors.forTask(task).workflows !== false;
         const availableDuringRouting = (entry: ToolRegistration) => between ? !!entry.executor.workflowAvailability?.includes('between') : !routing || !!entry.executor.workflowAvailability?.includes('selection');
-        const workflow=task.workflow;const selected=workflow?new Set([...(workflow.steps[workflow.index]?.tools||[]), ...(this.registry.lifecycle?.references(task)||[])]):undefined;const result:ToolRegistration[]=[];
+        const workflow=task.workflow;const selected=workflow&&!between?new Set([...(workflow.steps[workflow.index]?.tools||[]), ...(this.registry.lifecycle?.references(task)||[])]):undefined;const result:ToolRegistration[]=[];
         for(const entry of this.registry.catalog(context.projectPath)) {
             const id=entry.manifestId||entry.executor.definition.name;
             if(entry.executor.methods){const methods=Object.fromEntries(Object.entries(entry.executor.methods).filter(([method,child])=>availableDuringRouting(child)&&child.enabled!==false&&(!child.executor.available||child.executor.available(context))&&(!selected||selected.has(id)||selected.has(`${id}#${method}`)||child.executor.workflowSupport)));if(Object.keys(methods).length)result.push({...entry,executor:methodsExecutor(entry.executor.definition.name,entry.executor.definition.description,methods)});}

@@ -209,9 +209,32 @@ test('new projects receive Development with explicit repeat and review continuat
 
 test('new projects receive batch progress methods only in execution steps and evidence-based guidance',async t=>{
  const root=await fixture(t);const repo=new WorkflowRepository();const development=await repo.get(root);
- for(const id of ['prepare-git','implement','verify','commit','pull-request'])assert.ok(development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
- for(const id of ['changeset','study','review-implementation','complete'])assert.ok(!development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
+ for(const id of ['prepare-git','implement','verify','review-implementation','commit','pull-request'])assert.ok(development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
+ for(const id of ['changeset','study','complete'])assert.ok(!development.steps.find(step=>step.id===id).tools.includes('builtin.changesets#progress'),id);
  assert.match(development.steps.find(s=>s.id==='implement').instructions,/implemented is not verified done/);
  assert.match(development.steps.find(s=>s.id==='verify').instructions,/Mark done only with actual evidence/);
+ for(const id of ['verify','review-implementation']){const step=development.steps.find(s=>s.id===id);assert.match(step.instructions,/Judge each item by its own wording/);assert.match(step.instructions,/code\/docs review/);assert.match(step.instructions,/separate lab checks are blocked/);assert.match(step.instructions,/preserving the approved plan/);assert.ok(step.instructions.length<=2000);}
+ assert.equal(development.steps.find(s=>s.id==='review-implementation').approval,true);
  const review=await repo.get(root,'code-review');assert.ok(review.steps.every(s=>!s.tools.includes('builtin.changesets#progress')));assert.match(review.steps.find(s=>s.id==='review').instructions,/Compare saved checklist statuses/);
+});
+
+test('new projects verify the agreed base before Study through editable workflow configuration',async t=>{
+ const root=await fixture(t),repository=new WorkflowRepository(),view=await repository.get(root),ids=view.steps.map(s=>s.id),base=view.steps.find(s=>s.id==='verify-base'),study=view.steps.find(s=>s.id==='study');
+ assert.ok(ids.indexOf('understand')<ids.indexOf('verify-base'));assert.ok(ids.indexOf('verify-base')<ids.indexOf('study'));assert.deepEqual(base.dependsOn,['understand']);assert.deepEqual(study.dependsOn,['verify-base']);assert.equal(base.approval,false);assert.equal(view.steps[0].approval,true);assert.ok(base.tools.includes('builtin.git#command'));assert.ok(base.tools.includes('builtin.git#status'));assert.ok(!base.tools.includes('builtin.git#prepare_branch'));
+ assert.match(base.instructions,/fetch only the agreed remote\/ref/);assert.match(base.instructions,/parent history does not establish its baseline/);assert.match(base.instructions,/preserve the immutable comparison base/);assert.match(base.instructions,/preserve the shared checkout/);assert.match(study.instructions,/return to verify-base/);assert.match(view.steps.find(s=>s.id==='prepare-git').instructions,/baseRef/);
+ const draftView=draft(view);draftView.steps.find(s=>s.id==='verify-base').instructions='Use the project-specific repository verification process.';await repository.save(root,draftView);assert.equal((await repository.get(root)).steps.find(s=>s.id==='verify-base').instructions,'Use the project-specific repository verification process.');assert.notEqual(DevelopmentWorkflow.steps.find(s=>s.id==='verify-base').instructions,'Use the project-specific repository verification process.');
+});
+test('editing the project base verification does not rewrite a running workflow snapshot or its recorded baseline',async t=>{
+ const {workflowEngine}=require('./workflow-fixture.cjs'),{ToolRegistry}=require('../lib/node/harness/core/contracts');const root=await fixture(t),repository=new WorkflowRepository(),view=await repository.get(root),engine=workflowEngine({},repository,new ToolRegistry());
+ const active=engine.snapshot(view,'active');active.index=active.steps.findIndex(s=>s.id==='study');active.state={'repository-work':{back:{branch:'feature/existing',base:'main',head:'a'.repeat(40)}}};const original=JSON.stringify(active);
+ const edits=draft(view);edits.steps.find(s=>s.id==='verify-base').instructions='Check the repository using this project definition.';await repository.save(root,edits);assert.equal(JSON.stringify(active),original);assert.equal(active.definitionRevision,view.revision);assert.equal((await repository.get(root)).revision,view.revision+1);
+});
+test('returning to base verification preserves task state and invalidates only configured dependent results',async t=>{
+ const {materializeSteps,reopenStep,resultInputs}=require('../lib/node/harness/core/workflow-machine'),root=await fixture(t),view=await new WorkflowRepository().get(root),steps=materializeSteps(view.steps);const state={'repository-work':{back:{branch:'feature/continue',base:'main',head:'a'.repeat(40)}},unrelated:{preserve:true}},workflow={steps,index:steps.findIndex(s=>s.id==='verify'),phase:'active',revision:10,state,results:[]};
+ for(let index=0;index<workflow.index;index++){workflow.index=index;workflow.results.push({stepId:steps[index].id,revision:index+1,inputs:resultInputs(workflow),summary:'Evidence',ready:[],done:[],artifacts:[],approvedAt:1});}workflow.index=steps.findIndex(s=>s.id==='verify');const result=reopenStep(workflow,'verify-base','Revalidate the source evidence while retaining the task anchor.');assert.deepEqual(workflow.state,state);assert.ok(result.invalidated.includes('study'));assert.ok(result.invalidated.includes('changeset'));assert.ok(workflow.results.some(r=>r.stepId==='understand'&&r.approvedAt));
+});
+
+test('Verify includes Shell in new project selections without changing its execution policy or middleware',async t=>{
+ const root=await fixture(t),view=await new WorkflowRepository().get(root),verify=view.steps.find(step=>step.id==='verify');assert.ok(verify.tools.includes('builtin.shell#run'));assert.equal(verify.approval,false);
+ const {ShellTool}=require('../lib/node/harness/modules/shell-tools'),shell=new ShellTool();assert.ok(shell.access.categories.some(category=>category.defaultDecision==='ask'));assert.ok(shell.middleware.some(item=>item.id==='local-model-review'));
 });

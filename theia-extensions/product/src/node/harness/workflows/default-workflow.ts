@@ -1,12 +1,13 @@
+import { ChecklistAssessmentGuidance, ChecklistAssessmentDone } from './checklist-guidance';
 import { WorkflowToolExecutionGuidance } from './execution-guidance';
 import { initialStepTools } from '../../../common/workflow-tool-defaults';
 import { WorkflowDefinition } from '../../../common/workflow-service';
 
 export const DevelopmentWorkflow: WorkflowDefinition = {
     "id": "development",
-    "version": "1.4.6",
+    "version": "1.4.11",
     "name": "Development",
-    "description": "Agree on the task, research existing architecture, approve a ChangeSet, implement and verify focused changes, then review the verified result before committing.",
+    "description": "Agree on the task, verify the repository base, study existing architecture, approve a ChangeSet, implement and verify focused changes, then review the verified result before committing.",
     nextWorkflows: ["development", "code-review"],
     "steps": [
         {
@@ -27,12 +28,34 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "enabled": true
         },
         {
+            "id": "verify-base",
+            "title": "Verify repository base",
+            "tools": initialStepTools("development", "verify-base"),
+            "instructions": "Before Study, identify relevant repositories and the agreed base/remote from the approved brief, repository metadata and this task history. Use the actual default branch (main/master or agreed alternative). A detached task view is expected, not evidence of freshness. A linked task is new unless this task already has a recorded work branch/base; parent history does not establish its baseline. For a NEW task, inspect clean state and conflicts, fetch only the agreed remote/ref through git.command under current policies, and confirm the resulting remote-tracking commit with successful evidence. Only when the task view is clean, align its detached HEAD to that verified commit through git.command; preserve the shared checkout and unrelated refs. Do not create the feature branch until ChangeSet approval. Report remote, base ref/commit, worktree HEAD and freshness evidence before researching implementation. For a CONTINUATION/rework with a recorded base or task changes, preserve the immutable comparison base, branch, commits, index and working files. Revalidate actual task state and review its diff against that base; remote movement never authorizes checkout, reset, rebase or replacement of the task anchor. Record upstream divergence and ask only when integration or a changed base requires a user decision. Never force, clean, stash or discard work. On dirty/conflicting state, unavailable access or unverifiable freshness, explain the evidence and use ask_user for a resolvable choice or report blocked. Do not call a local ref or ls-remote alone a prepared fresh worktree. Honor Deny; no alternate-tool bypass. Keep evidence concise and reuse valid observations within this attempt.",
+            "definitionOfReady": [
+                "The task brief is explicitly approved.",
+                "The relevant repository connections and agreed or discoverable base branches are identified."
+            ],
+            "definitionOfDone": [
+                "For new tasks, the agreed remote base commit is confirmed by current successful fetch evidence and the clean task view is aligned to it before Study.",
+                "For continuations, the recorded comparison base, task branch, commits and working changes are preserved; upstream differences and any integration decision are explicit.",
+                "Remote, base ref/commit, task HEAD, cleanliness/conflicts and supporting action references are recorded; no unresolved setup blocker is hidden."
+            ],
+            "approval": false,
+            "enabled": true,
+            "dependsOn": [
+                "understand"
+            ]
+        },
+        {
             "id": "study",
             "tools": initialStepTools("development", "study"),
             "title": "Study the project",
-            "instructions": "Use the approved brief to identify affected repositories, components and dependencies. Search context.index by task terms and architecture responsibilities; load relevant context.get cards, reuse valid task evidence and verify it against current source. Record missing or stale context. For affected boundaries, record layers, contract ownership, allowed dependency directions, implementation ownership and composition points, citing representative source examples. Inspect imports, public parameter/return types and construction patterns; distinguish intended conventions from existing violations. Do not infer rules from directory names alone or copy a violation as precedent. Resolve conflicting rules or undocumented exceptions through focused research or ask_user. Record the impact map, relevant data/integration contracts, tests, risks and unknowns. Inspect current/default or agreed base branches, staged/unstaged changes, untracked files and conflicts. Ask about unexpected branches, unrelated changes or conflicts; never discard, stash or commit another change automatically. Do not edit implementation during study. On rework reuse valid findings and inspect only changed or missing evidence; do not repeat the full study when the approved approach remains supported." + "\n\n" + WorkflowToolExecutionGuidance,
+            "dependsOn": ["verify-base"],
+            "instructions": "Use the approved brief to identify affected repositories, components and dependencies. Search context.index by task terms and architecture responsibilities; load relevant context.get cards, reuse valid task evidence and verify it against current source. Record missing or stale context. For affected boundaries, record layers, contract ownership, allowed dependency directions, implementation ownership and composition points, citing representative source examples. Inspect imports, public parameter/return types and construction patterns; distinguish intended conventions from existing violations. Do not infer rules from directory names alone or copy a violation as precedent. Resolve conflicting rules or undocumented exceptions through focused research or ask_user. Record the impact map, relevant data/integration contracts, tests, risks and unknowns. Use the task source view established by verify-base. Before implementation research, confirm its recorded freshness evidence (new task) or preserved comparison base and task branch (continuation). If that evidence is missing or invalid, return to verify-base. Never replace a continuation baseline with current upstream merely to make it fresh. Do not edit implementation during study. On rework reuse valid findings and inspect only changed or missing evidence; do not repeat the full study when the approved approach remains supported." + "\n\n" + WorkflowToolExecutionGuidance,
             "definitionOfReady": [
                 "The user has approved the task brief.",
+                "verify-base has confirmed a fresh source view for a new task, or preserved and revalidated this task baseline for a continuation.",
                 "Connected repositories and relevant project context are accessible."
             ],
             "definitionOfDone": [
@@ -72,7 +95,7 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "id": "prepare-git",
             "tools": initialStepTools("development", "prepare-git"),
             "title": "Prepare feature branches",
-            "instructions": "After ChangeSet approval, recheck Git state in every repository that will be changed. On a repeat pass, revalidate the recorded task branch with git.prepare_branch instead of creating another branch. Inspect the actual diff against the recorded base and compare it with the agreed task; preserve unrelated changes and resolve uncertainty with the user. For initial branch creation, Require a clean working tree, including staged/unstaged changes, untracked files and no merge/rebase conflicts. Verify the agreed base branch: use the repository default (main or master) or an explicitly agreed alternative; do not assume the branch is named master. If the tree is dirty, the current branch is unexpected or base freshness cannot be established, stop, explain the state and ask the user to resolve or approve a specific course of action. Never automatically reset, clean, stash, commit or overwrite existing work. Once each repository is clean and on the agreed current base, create and check out a new task-specific feature branch, without reusing or overwriting an existing branch. Record the actual base commit and feature branch for every affected repository in the ChangeSet. If setup only partly succeeds, report the partial state and stop before implementation. Batch-update applicable checklist items with changesets.progress and actual evidence; keep blocked or deferred items unchecked." + "\n\n" + WorkflowToolExecutionGuidance,
+            "instructions": "After ChangeSet approval, recheck Git state and verify-base evidence for each repository to change. For CONTINUATION/rework, call git.prepare_branch to revalidate the recorded task branch with current git.status receipts. Preserve its immutable base, commits, index and working changes; never substitute current upstream for the task anchor. Review actual diff against the recorded base and agreed scope. For a NEW task, reconfirm the agreed remote base from verify-base. If it advanced, reassess affected findings and plan before branch creation. Use only a clean task view: staged/unstaged changes, untracked files and unresolved merge/rebase operations must be absent. Keep the shared checkout and unrelated refs unchanged. Create a unique feature branch only after plan approval; never reuse or overwrite another branch. When the task view is detached at a verified remote commit, pass refs/remotes/<remote>/<base> as baseRef to git.prepare_branch; keep baseBranch as the agreed PR target name. The tool checks the selected ref and current snapshot, not remote freshness. If state is dirty, unexpected or unverifiable, explain it and ask for a specific course of action; never reset, force, clean, stash or discard work. Record actual base ref/commit and feature branch in the ChangeSet. Report partial setup and stop before implementation on blockers. Batch-update relevant checklist items with changesets.progress and evidence; keep blocked/deferred items unchecked." + "\n\n" + WorkflowToolExecutionGuidance,
             "definitionOfReady": [
                 "The user has approved the current saved ChangeSet revision.",
                 "The repositories to modify and planned branch names are identified."
@@ -109,15 +132,16 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
         {
             "id": "verify",
             "dependsOn": ["implement"],
-            "reworkTargets": ["understand", "study", "changeset", "prepare-git", "implement", "verify"],
+            "reworkTargets": ["understand", "verify-base", "study", "changeset", "prepare-git", "implement", "verify"],
             "tools": initialStepTools("development", "verify"),
             "title": "Verify the result",
-            "instructions": "Verify each acceptance criterion against the approved ChangeSet and final diff, including missing changes, unrelated edits and studied architecture rules. Run relevant available tests, type checks, lint, builds and affected user-visible or cross-repository scenarios. For fixes, check original and corrected behavior when feasible. Record commands/scenarios, actual results and evidence; distinguish new failures from baseline problems. Run a distinct architecture pass over changed imports, fields, constructors, public parameter/return types and wiring. Trace contract -> adapter -> composition against studied rules. Record evidence, violations and unverified boundaries; passing builds/tests alone do not prove architectural conformance. For in-scope defects, use workflow.revise to return directly to implement, keeping the approved plan and branches; repeat verify and review-implementation after edits. Reopen changeset only for a material scope, approach, architecture, contract or acceptance change. Reopen study for missing essential evidence, or understand for changed goals/constraints. Choose by plan validity, not code size. Checks without edits stay on verify. Batch-update existing checklist items through changesets.progress using current IDs and both digests. Mark done only with actual evidence; reopen failed or affected items. Report failed, blocked, deferred and not-run checks honestly; do not check them off. Save a concise verification report in chat and ChangeSet notes for Review result. Do not automatically commit, push, deploy or merge." + "\n\n" + WorkflowToolExecutionGuidance,
+            "instructions": "Verify approved acceptance criteria and final diff for missing/unrelated changes and architecture rules. Run available tests, type/lint/build and affected scenarios; check original/corrected behavior for fixes when feasible. Record commands, actual results and evidence, separating baseline/new failures. Independently inspect changed imports, fields, constructors, public types and wiring: contract -> adapter -> composition against studied rules. Passing tests do not prove architecture; record violations and unverified boundaries. Model chooses workflow.revise by plan validity, not code size: implement for in-scope fixes, then repeat verify and review-implementation; changeset only for material scope/approach/architecture/contract/acceptance changes; study for essential missing evidence; understand for changed goals. Reuse valid plan and branches. Checks without edits stay on verify. Reopen affected checklist items after rework. Save verification results and blockers in chat and ChangeSet notes. Do not commit, publish, deploy or merge here." + "\n\n" + ChecklistAssessmentGuidance + "\n\n" + WorkflowToolExecutionGuidance,
             "definitionOfReady": [
                 "The implementation result and relevant tests are available; user confirmation of the result follows verification.",
                 "Acceptance criteria and the required verification environment are known."
             ],
             "definitionOfDone": [
+                ChecklistAssessmentDone,
                 "A distinct source-backed architecture check covers changed dependency boundaries; unverified boundaries are not reported as conforming.",
                 "Every acceptance criterion has a recorded result and evidence, or an explicit unresolved blocker.",
                 "Relevant tests, static checks, builds and affected interaction scenarios have actual recorded results.",
@@ -133,11 +157,12 @@ export const DevelopmentWorkflow: WorkflowDefinition = {
             "title": "Review result",
             "tools": initialStepTools("development", "review-implementation"),
             "dependsOn": ["verify"],
-            "reworkTargets": ["understand", "study", "changeset", "implement", "verify"],
+            "reworkTargets": ["understand", "verify-base", "study", "changeset", "implement", "verify"],
             "reviewEvidence": ["repository-source"],
-            "instructions": "Review the verified implementation against the approved ChangeSet and current Git diff. Present a concise Markdown summary of changes, actual verification results, remaining risks or limitations and the ChangeSet link. Distinguish passed, failed and not-run checks. The engine adds the factual changed-file list and pins the reviewed source state. Do not edit code or run checks here. Submit workflow.report for explicit user confirmation before committing. Never treat ordinary chat as approval.\nFor feedback, the model chooses the narrowest sufficient configured workflow.revise target according to whether the approved plan remains valid, not the number of changed lines:\n- implement: fixes, wording, layout or missing agreed behavior within the approved scope, approach, architecture, contracts and acceptance criteria. Reuse the approved ChangeSet and prepared task branches; do not reopen study or changeset solely because changes were requested. Verification and result review must repeat after edits.\n- verify: repeat or extend checks without code changes.\n- changeset: scope, approach, architecture, contracts or acceptance criteria require a material plan revision; amend the existing task ChangeSet and obtain approval before implementation.\n- study: current evidence is insufficient to choose a solution safely; research only the unknown affected areas, then revise the existing plan if necessary.\n- understand: the agreed problem, goals or constraints need clarification or a new agreement.\nQuestions stay in this review. If feedback is ambiguous, ask for clarification instead of automatically reopening planning. Explain the chosen target and reason in workflow.revise. Preserve valid earlier results and existing work." + "\n\n" + WorkflowToolExecutionGuidance,
+            "instructions": "Compare verified implementation, approved ChangeSet, current diff and item assessments. Present concise Markdown summary, actual checks, risks/limitations and ChangeSet link. Engine adds changed files and pins source evidence. Do not edit source or run checks; progress metadata may be reconciled before reporting. Submit workflow.report for explicit user confirmation before committing; ordinary chat is not approval. For feedback, model chooses narrowest sufficient workflow.revise by plan validity, not change size: implement for fixes/missing agreed behavior within approved scope, approach, architecture, contracts and acceptance; verify for checks only; changeset for material plan changes with approval; study for essential missing evidence; understand for changed goals/constraints. Reuse approved plan, branches and valid results; do not reopen study/planning merely because changes were requested. Verification and review must repeat after edits. Questions stay in review; ask if ambiguous. Explain target and reason in workflow.revise." + "\n\n" + ChecklistAssessmentGuidance + "\n\n" + WorkflowToolExecutionGuidance,
             "definitionOfReady": ["The implementation result and approved ChangeSet are available.", "Verification results for the current implementation are recorded, including failed, blocked or not-run checks."],
             "definitionOfDone": [
+                ChecklistAssessmentDone,
                 "The actual diff has been inspected against the approved scope.",
                 "The user receives the implementation, verification results, remaining limitations and ChangeSet link; checklist progress agrees with the evidence.",
                 "Passed, failed and not-run checks are clearly distinguished; no unperformed check is claimed as passed."

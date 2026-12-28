@@ -1,3 +1,4 @@
+import { repositoryWorkspace } from './repository-registration';
 import { createHash } from 'crypto';
 import { readFile } from 'fs/promises';
 import { resolve } from 'path';
@@ -17,7 +18,7 @@ export class GitContextSourceObserver implements ContextSourceObserver {
             try{baseBranch=(await git(root,['symbolic-ref','--short','refs/remotes/origin/HEAD'],context)).trim().replace(/^origin\//,'');}catch{context.signal.throwIfAborted();}
             if(!baseBranch){const choices:string[]=[];for(const candidate of ['main','master'])try{await git(root,['show-ref','--verify',`refs/heads/${candidate}`],context);choices.push(candidate);}catch{context.signal.throwIfAborted();}if(choices.length===1)baseBranch=choices[0];}
             const fingerprint = await sourceIdentity(repository,context,{includeRevision:false});
-            result[repository]={fingerprint:entry.connectionId?createHash('sha256').update(fingerprint).update(entry.connectionId).digest('hex'):fingerprint,branch,baseBranch,canonical:!!baseBranch&&branch===baseBranch};
+            result[repository]={fingerprint:entry.connectionId?createHash('sha256').update(fingerprint).update(entry.connectionId).digest('hex'):fingerprint,branch,baseBranch,canonical:!(await repositoryWorkspace(repository,context)).isolated&&!!baseBranch&&branch===baseBranch};
         }return result;
     }
 }

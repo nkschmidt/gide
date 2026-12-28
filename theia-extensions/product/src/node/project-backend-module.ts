@@ -1,3 +1,6 @@
+import { ProjectDocumentService, ProjectDocumentServicePath } from '../common/project-document-service';
+import { ProjectDocuments } from './project-documents';
+import { ChangeSetPresentation } from './harness/modules/changeset-presentation';
 import { ConversationService,ConversationServicePath } from '../common/conversation-service';
 import { TaskConversations } from './conversations/service';
 import { TelegramService,TelegramServicePath } from '../common/telegram-service';
@@ -206,6 +209,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(ToolPolicies).toDynamicValue(ctx => new ToolPolicies(ctx.container.get(ToolRegistry))).inSingletonScope();
     bind(ProjectTools).toDynamicValue(ctx => new ProjectTools(ctx.container.get(ToolRegistry), ctx.container.get(ToolPolicies), undefined, undefined, ctx.container.get(EnvironmentResolver))).inSingletonScope();
     bind(ProjectToolService).toService(ProjectTools);
+    bind(ProjectDocumentService).toDynamicValue(() => new ProjectDocuments([new ChangeSetPresentation()])).inSingletonScope();
+    bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(ProjectDocumentServicePath, () => ctx.container.get(ProjectDocumentService))).inSingletonScope();
     bind(BackendApplicationContribution).toService(ProjectTools);
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(ProjectToolServicePath, () => ctx.container.get(ProjectToolService))).inSingletonScope();
     rebind(DiskFileSystemProvider).to(ProjectFileSystemProvider);

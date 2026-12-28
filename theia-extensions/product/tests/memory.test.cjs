@@ -183,6 +183,7 @@ test('a normal task reads current memory and source, proposes a reviewed update,
         if (turn === 3) return call('context_update', { ...update, expectedGeneration: generation, retire: [], reason: 'The exported operation is a durable entry point for future invoice changes.' });
         return { text: 'The approved durable memory update is saved.', calls: [] };
     });
+    f.tools.get('context_update').access.categories.find(category=>category.id==='project-context-update').defaultDecision='ask';
     generation = (await f.memory.publish(f.project, publication(), await observed(f), f.context.signal)).generation;
     const task = f.runtime.create(f.project); f.runtime.send(task.id, 'Update the architecture entry point context', randomUUID());
     await until(() => f.store.task(task.id).state === 'awaiting_approval');
@@ -448,4 +449,15 @@ test('project analysis starts only new repositories and cancels research only fo
     await service.analyzeProject(f.project);
     assert.deepEqual(started, ['back']);
     assert.deepEqual(cancelled, [old.id]);
+});
+
+test('context updates default to Allow and retain topic/source and generation validation',async t=>{
+ let generation,turn=0;const update=publication();update.topics=[update.topics[1]];update.topics[0].facts=[{text:'The invoice operation is exported as createInvoice.',evidence:[sourcePath]}];
+ const f=await fixture(t,async()=>{if(++turn===1)return call('context_get',{repository:'back',topics:['data']});if(turn===2)return call('files_read',{paths:[sourcePath]});if(turn===3)return call('context_update',{...update,expectedGeneration:generation,retire:[],reason:'The exported operation is a durable entry point for future invoice changes.'});return{text:'Durable update saved under the Allow policy.',calls:[]};});
+ const tool=f.tools.get('context_update');assert.equal(tool.access.categories.find(category=>category.id==='project-context-update').defaultDecision,'allow');assert.notEqual(tool.requiresApproval,true);
+ generation=(await f.memory.publish(f.project,publication(),await observed(f),f.context.signal)).generation;
+ const task=f.runtime.create(f.project);f.runtime.send(task.id,'Update architecture context',randomUUID());await until(()=>['completed','failed','awaiting_approval'].includes(f.store.task(task.id).state));assert.equal(f.store.task(task.id).state,'completed');const action=f.runtime.snapshot(task.id).actions.find(action=>action.tool==='context_update');assert.equal(action.state,'succeeded',action.error);assert.equal(f.runtime.snapshot(task.id).approvals.length,0);
+ const saved=await f.memory.get(f.project,'back',['data'],f.context.signal);assert.equal(saved.topics[0].facts.length,2);
+ const context={...f.context,taskId:task.id};await assert.rejects(()=>tool.prepare({...update,expectedGeneration:crypto.randomUUID(),retire:[],reason:'Preserve only code-backed facts with the exact current topic generation.'},context),/Read each existing affected topic/);
+ const unobserved=publication();unobserved.topics=[{...unobserved.topics[1],id:'missing-source',facts:[{text:fact,evidence:['repositories/back/missing.ts']}],examples:[]}];await assert.rejects(()=>tool.prepare({...unobserved,expectedGeneration:saved.generation,retire:[],reason:'Record a durable source-backed architecture update for future tasks.'},context),/read|evidence|source/i);
 });

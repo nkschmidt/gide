@@ -1,19 +1,20 @@
 import MarkdownIt from '@theia/core/shared/markdown-it';
 import { SafeToolError } from './file-tools';
+import { ChecklistItem, ChecklistSection } from '../../../common/checklist';
+export { ChecklistItem, ChecklistStatus } from '../../../common/checklist';
 
-export type ChecklistStatus = 'pending' | 'in_progress' | 'implemented' | 'done' | 'blocked' | 'deferred';
-export interface ChecklistItem { id: string; text: string; status: ChecklistStatus; evidence: string; }
-export interface ChecklistUpdate { id: string; status: ChecklistStatus; evidence: string; }
-interface PositionedItem extends ChecklistItem { offset: number; mark: string; }
+export interface ChecklistUpdate extends Pick<ChecklistItem, 'id' | 'status' | 'evidence'> { }
+interface PositionedItem extends ChecklistItem { offset: number; mark: string; start: number; end: number; }
 export interface ChecklistProgress { planDigest: string; baseline: string[]; updates: ChecklistUpdate[]; }
 export interface ChecklistProgressCodec {
     items(plan: string, progress?: ChecklistProgress): ChecklistItem[];
     approvalContent(plan: string, progress?: ChecklistProgress): string;
     update(plan: string, progress: ChecklistProgress | undefined, digest: string, updates: unknown): { plan: string; progress: ChecklistProgress };
 }
+export interface ChecklistPresentation { sections(plan: string, items: readonly ChecklistItem[]): ChecklistSection[]; }
 
 /** Markdown-specific progress projection. Workflow approval only sees the artifact's content digest. */
-export class MarkdownChecklistProgress implements ChecklistProgressCodec {
+export class MarkdownChecklistProgress implements ChecklistProgressCodec, ChecklistPresentation {
     private readonly markdown = new MarkdownIt();
     private parse(plan: string): PositionedItem[] {
         const lines = plan.split('\n'); const starts: number[] = []; let offset = 0;
@@ -27,15 +28,30 @@ export class MarkdownChecklistProgress implements ChecklistProgressCodec {
             const match = /^(?:[ \t]|>|(?:[-+*]|\d+[.)])[ \t]+)*\[([ xX])\](?:[ \t\r]|$)/.exec(line);
             if (!match) continue;
             const markOffset = line.indexOf('[', match.index) + 1;
-            items.push({ id: `item-${items.length + 1}`, text: inline.content.slice(3).trim(), status: match[1] === ' ' ? 'pending' : 'done', evidence: '', offset: starts[inline.map[0]] + markOffset, mark: match[1] });
+            items.push({ id: `item-${items.length + 1}`, text: inline.content.slice(3).trim(), status: match[1] === ' ' ? 'pending' : 'done', evidence: '', offset: starts[inline.map[0]] + markOffset, mark: match[1], start: starts[inline.map[0]], end: starts[inline.map[1]] ?? plan.length });
         }
         return items;
     }
     items(plan: string, progress?: ChecklistProgress): ChecklistItem[] {
-        return this.parse(plan).map(({ offset, mark, ...item }) => {
+        return this.parse(plan).map(({ offset, mark, start, end, ...item }) => {
             const recorded = progress?.updates.find(update => update.id === item.id);
             return recorded && (recorded.status === 'done') === (mark !== ' ') ? { ...item, ...recorded } : item;
         });
+    }
+    sections(plan: string, recorded: readonly ChecklistItem[]): ChecklistSection[] {
+        const sections: ChecklistSection[] = []; let cursor = 0;
+        for (const item of this.parse(plan)) {
+            const text = plan.slice(cursor, item.start);
+            if (text.trim()) sections.push({ kind: 'markdown', text });
+            const { offset, mark, start, end, ...plain } = item;
+            const current = recorded.find(value => value.id === item.id && value.text === item.text) || plain;
+            const last = sections[sections.length - 1];
+            if (last?.kind === 'checklist' && !text.trim()) last.items.push({ ...current });
+            else sections.push({ kind: 'checklist', items: [{ ...current }] });
+            cursor = item.end;
+        }
+        if (plan.slice(cursor).trim()) sections.push({ kind: 'markdown', text: plan.slice(cursor) });
+        return sections;
     }
     approvalContent(plan: string, progress?: ChecklistProgress): string {
         if (!progress) return plan;

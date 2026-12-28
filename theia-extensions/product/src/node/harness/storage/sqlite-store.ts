@@ -142,8 +142,11 @@ export class SqliteStore implements HarnessStore {
             if(!interactionIds.has(item.id)&&(item.kind==='action_approval'&&!!item.actionId&&actionIds.has(item.actionId)||!request.before&&item.state==='pending')){interactions.push(item);interactionIds.add(item.id);}
             if(!request.before&&item.state==='pending'&&item.actionId&&!actionIds.has(item.actionId)){const action=this.action(item.actionId);if(action.taskId===taskId&&this.run(action.runId).executionId===execution){actions.push(action);actionIds.add(action.id);}}
         }
+        // The current queue must not disappear behind a page boundary. Historical pages remain bounded.
+        const currentActions=this.db.prepare("SELECT a.body FROM actions a JOIN runs r ON r.id=a.run_id WHERE r.task_id=? AND json_extract(r.body,'$.executionId')=? AND json_extract(a.body,'$.state') IN ('requested','preparing','running')").all(taskId,execution).map(row=>this.hydrateAction(JSON.parse(String(row.body))));
+        if(!request.before)for(const action of currentActions)if(!actionIds.has(action.id)){actions.push(action);actionIds.add(action.id);}
         const oldest=selected[0];
-        return{messages,actions,interactions,pendingInteractionIds:this.db.prepare("SELECT id FROM interactions WHERE task_id=? AND json_extract(body,'$.executionId')=? AND json_extract(body,'$.state')='pending'").all(taskId,execution).map(row=>String(row.id)),history:{limit:request.limit,hasMore,...(hasMore&&oldest?{nextBefore:Buffer.from(JSON.stringify({taskId,execution,time:oldest.time,rank:oldest.rank,sequence:oldest.sequence})).toString('base64url')}:{})}};
+        return{messages,actions,interactions,queuedActionIds:currentActions.filter(action=>action.state==='requested').map(action=>action.id),pendingInteractionIds:this.db.prepare("SELECT id FROM interactions WHERE task_id=? AND json_extract(body,'$.executionId')=? AND json_extract(body,'$.state')='pending'").all(taskId,execution).map(row=>String(row.id)),history:{limit:request.limit,hasMore,...(hasMore&&oldest?{nextBefore:Buffer.from(JSON.stringify({taskId,execution,time:oldest.time,rank:oldest.rank,sequence:oldest.sequence})).toString('base64url')}:{})}};
     }
     messages(taskId: string, executionId?: string): Message[] { return this.messageRecords(taskId, executionId).map(message => message.resultRef ? { ...message, text: this.result(taskId, message.resultRef).text } : message); }
     putMessage(message: Message): void {

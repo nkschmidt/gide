@@ -12,7 +12,7 @@ export interface SavedTool { tool: ProjectTool; revision: string; functionName: 
 export interface ToolProblem { id: string; name: string; error: string; revision?: string; tool?: ProjectTool; }
 export interface ImplementationChoice { key: string; label: string; executor: string; configuration: Record<string, unknown>; configurationSchema: Record<string, unknown>; categories: AccessCategory[]; }
 export interface ExecutionReview { fields: { label: string; value: string }[]; warning: string; }
-export interface ToolPlan extends SavedTool { environment?: import('./environment-service').EnvironmentSnapshot;
+export interface ToolPlan extends SavedTool { scope?: { taskId: string; taskExecutionId?: string }; environment?: import('./environment-service').EnvironmentSnapshot;
     project: string; inputs?: Record<string, unknown>; binding: Record<string, unknown>; review: ExecutionReview;
 }
 export interface ToolJob { ownerId?:string; taskExecutionId?:string; environment?: import('./environment-service').EnvironmentSnapshot;

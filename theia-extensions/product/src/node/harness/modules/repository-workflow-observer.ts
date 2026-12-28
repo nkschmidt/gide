@@ -1,3 +1,4 @@
+import { TaskWorkspaces } from '../core/task-workspaces';
 import { comparisonRepositories, repositoryComparison } from './repository-comparison';
 import { createHash } from 'crypto';
 import { Task } from '../../../common/task-service';
@@ -10,6 +11,7 @@ import { resolve } from 'path';
 
 /** Optional evidence adapter. The workflow state machine has no Git-specific transitions. */
 export class RepositoryWorkflowObserver implements WorkflowObserver {
+    constructor(private readonly workspaces?: TaskWorkspaces) {}
     readonly id = 'repository-source';
     readonly name = 'Repository source state';
     readonly description = 'Show changed files from Git and reject approval or completion if the reviewed source changes.';
@@ -23,7 +25,7 @@ export class RepositoryWorkflowObserver implements WorkflowObserver {
     async comparisons(task: Task, signal: AbortSignal) {
         const result: import('../../../common/workflow-run').ResourceComparison[] = [];
         for (const repository of comparisonRepositories(task)) {
-            const scope = repositoryComparison(task, repository)!; const context = { projectPath: task.projectPath, taskId: task.id, signal };
+            const scope = repositoryComparison(task, repository)!; const context = { workspaces: this.workspaces, projectPath: task.projectPath, taskId: task.id, signal };
             const state = await gitState(await gitRoot(repository, context), context);
             result.push({ ...scope, ...(scope.target ? {} : { target: state.clean ? state.head : undefined }), origin: task.workflow!.instanceId });
         }
@@ -36,7 +38,7 @@ export class RepositoryWorkflowObserver implements WorkflowObserver {
         const workspace = JSON.parse(await readFile(resolve(task.projectPath, 'project.theia-workspace'), 'utf8'));
         const ids: string[] = repositoriesInScope.length ? repositoriesInScope : (workspace.governedRepositories || []).map((item: { id: string }) => item.id);
         for (const repository of ids.sort()) {
-            const context = { projectPath: task.projectPath, taskId: task.id, signal };
+            const context = { workspaces: this.workspaces, projectPath: task.projectPath, taskId: task.id, signal };
             const root = await gitRoot(repository, context); const before = await sourceIdentity(repository, context, { includeRevision: false });
             const state = await gitState(root, context);
             const scope = repositoryComparison(task, repository);
@@ -54,4 +56,4 @@ export class RepositoryWorkflowObserver implements WorkflowObserver {
 }
 
 /** Application composition point shared by execution and the workflow editor. */
-export function createWorkflowObservers(): WorkflowObserver[] { return [new RepositoryWorkflowObserver()]; }
+export function createWorkflowObservers(workspaces?: TaskWorkspaces): WorkflowObserver[] { return [new RepositoryWorkflowObserver(workspaces)]; }

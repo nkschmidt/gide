@@ -1,3 +1,4 @@
+import { registeredRepositories as repositories, repositoryWorkspace } from './repository-registration';
 import { canonical, jsonProgress, ToolProgressReporter } from '../core/tool-progress';
 import { currentEnvironment } from '../../environments/execution-environment';
 import { registerFileOccurrences } from './file-occurrences';
@@ -5,14 +6,13 @@ import { searchWithRipgrep, SearchFile } from './ripgrep-search';
 import { scopeAccess } from '../core/tool-access';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { lstat, readFile, realpath, stat } from 'fs/promises';
+import { lstat, realpath, stat } from 'fs/promises';
 import { isAbsolute, relative, resolve } from 'path';
 import { ToolContext, ToolDefinition, ToolExecutor, ToolRegistry } from '../core/contracts';
 import { internalPath, SafeToolError, within } from './file-tools';
 
 const exec = promisify(execFile);
-const ignored = (path: string) => internalPath(path) || path.split('/').some(part => ['node_modules', 'vendor', 'dist', 'build', 'target', 'coverage', '.cache', '.venv', '__pycache__'].includes(part));
-interface Repository { connectionId?: string; id: string; path: string; source?: string; }
+const ignored = (path: string) => internalPath(path) || path.split(/[\\/]/).some(part => ['node_modules', 'vendor', 'dist', 'build', 'target', 'coverage', '.cache', '.venv', '__pycache__'].includes(part));
 function subpath(value: unknown): string {
     if (typeof value !== 'string' || !value || value.length > 4096 || isAbsolute(value) || value.includes('\\') || value.includes('\0') || value.split('/').includes('..')) throw new SafeToolError('Use a repository-relative path without parent traversal. Use "." for the repository root.');
     return value.split('/').filter(part => part && part !== '.').join('/');
@@ -20,19 +20,9 @@ function subpath(value: unknown): string {
 function validate(args: Record<string, unknown>, keys: string[], optional: string[] = []): void {
     if (Object.keys(args).some(key => !keys.includes(key) && !optional.includes(key)) || keys.some(key => !(key in args))) throw new SafeToolError('Invalid repository tool parameters.');
 }
-async function repositories(context: ToolContext): Promise<Repository[]> {
-    context.signal.throwIfAborted();
-    const workspace = JSON.parse(await readFile(resolve(context.projectPath, 'project.theia-workspace'), 'utf8')) as { governedRepositories?: Repository[] };
-    if (!Array.isArray(workspace.governedRepositories)) return [];
-    return workspace.governedRepositories.filter(item => item && /^[a-z0-9][a-z0-9-]*$/i.test(item.id) && typeof item.path === 'string');
-}
-async function target(args: Record<string, unknown>, context: ToolContext, allowFile = false): Promise<{ root: string; directory: string; id: string; path: string; connectionId?: string }> {
-    if (context.purpose === 'repository-analysis' && context.repository !== args.repository) throw new SafeToolError('Research may inspect only its own connected repository.');
-    if (typeof args.repository !== 'string') throw new SafeToolError('Choose a connected repository by its ID.');
-    const entry = (await repositories(context)).find(item => item.id === args.repository);
-    if (!entry) throw new SafeToolError('Repository is not connected. Use repositories_list to get the available repository IDs.');
-    const root = await realpath(resolve(context.projectPath, entry.path));
-    if (await realpath(resolve(context.projectPath, 'repositories', entry.id)) !== root) throw new SafeToolError('The repository link does not match its registration. Reconnect this repository.');
+async function target(args: Record<string, unknown>, context: ToolContext, allowFile = false): Promise<{ root: string; directory: string; id: string; path: string; connectionId?: string; sourceRoot: string; isolated: boolean }> {
+    const workspace = await repositoryWorkspace(args.repository, context);
+    const root = workspace.root;
     const path = subpath(args.path);
     if (ignored(path)) throw new SafeToolError('This directory is excluded by repository policy.');
     const directory = await realpath(resolve(root, path));
@@ -40,7 +30,7 @@ async function target(args: Record<string, unknown>, context: ToolContext, allow
     const kind = await lstat(directory);
     if (!kind.isDirectory() && !(allowFile && kind.isFile() && kind.nlink === 1)) throw new SafeToolError(allowFile ? 'Use a regular file or directory in this repository.' : 'The requested path is not a directory.');
     if (!Number.isInteger(args.offset) || Number(args.offset) < 0 || Number(args.offset) > 10000) throw new SafeToolError('Offset must be an integer between 0 and 10000.');
-    return { root, directory, id: entry.id, path, connectionId: entry.connectionId };
+    return { root, directory, id: workspace.id, path, connectionId: workspace.connectionId, sourceRoot: workspace.sourceRoot, isolated: workspace.isolated };
 }
 async function inventory(root: string, path: string, context: ToolContext): Promise<string[]> {
     context.signal.throwIfAborted();

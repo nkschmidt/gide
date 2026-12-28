@@ -26,3 +26,13 @@ test('20-record pages traverse a long conversation without gaps or duplicates',a
  do{assert.ok(page.messages.length+page.actions.length<=20);ids.push(...page.messages.map(m=>m.id),...page.actions.map(a=>a.id));page=page.history.nextBefore?f.store.historyPage(f.task.id,undefined,{limit:20,before:page.history.nextBefore}):undefined;}while(page);
  assert.equal(ids.length,250);assert.equal(new Set(ids).size,250);
 });
+test('current queue and approvals are independent of the last 20 transcript records',async t=>{
+ const {presentConversation}=require('../lib/common/conversation-document');const f=await fixture(t);records(f,80);
+ for(let n=0;n<5;n++){const action=f.store.action('a'+n);action.state=n?'requested':'awaiting_approval';f.store.putAction(action);}
+ f.store.putInteraction({id:'gate',key:'gate',taskId:f.task.id,runId:'run',actionId:'a0',kind:'action_approval',state:'pending',createdAt:2});
+ const page=f.store.historyPage(f.task.id,undefined,{limit:20});assert.equal(page.messages.length+page.actions.filter(a=>a.state==='succeeded').length,20);assert.deepEqual(new Set(page.queuedActionIds),new Set(['a1','a2','a3','a4']));const doc=presentConversation({task:f.store.task(f.task.id),...page,runs:[]});assert.equal(doc.work.pending.length,1);assert.equal(doc.work.queue.length,4);assert.equal(doc.work.pending[0].id,'action:a0');
+ const before=f.store.historyPage(f.task.id,undefined,{limit:20,before:page.history.nextBefore});assert.ok(before.actions.every(a=>a.state==='succeeded'),'historical paging does not inject current work');
+});
+test('retained old queue cards cannot become current work after the authoritative queue changes',()=>{
+ const {presentConversation}=require('../lib/common/conversation-document'),cache=new ChatHistoryCache(),action={id:'old',tool:'git',state:'requested',args:{},createdAt:1};cache.update({...snapshot(50,100),actions:[action],queuedActionIds:['old']});cache.beginBrowsing();const current=cache.update({...snapshot(100,120),queuedActionIds:[]});assert.ok(current.actions.some(a=>a.id==='old'));assert.equal(presentConversation(current).work.queue.length,0);assert.equal(presentConversation(current).entries.find(entry=>entry.id==='action:old').status,'No longer queued');
+});

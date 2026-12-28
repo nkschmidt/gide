@@ -52,9 +52,9 @@ Unsigned packages can trigger OS trust prompts. Review the release source and ch
 
 Release assets include `SHA256SUMS`. Verify a downloaded file against its listed digest; for example, use `shasum -a 256` on macOS, `sha256sum` on Linux, or `Get-FileHash -Algorithm SHA256` in PowerShell.
 
-### Upgrading from 0.3.0
+### Updating
 
-Version 0.4.0 uses a new task database format and does not migrate older history. Close every IDE instance, back up the task database and its SQLite companion files, and start with a fresh task database. See the [release notes](packaging/release/NOTES.md#upgrading-from-030) for exact paths. Keep the backup if you need the earlier history.
+Close every IDE instance before replacing the application. Existing project workflow definitions remain customizable copies; new IDE templates do not overwrite them. Active workflow instances retain their snapshots and approvals. This preview supports current storage formats without a legacy migration layer; consult the release notes when updating an older installation.
 
 ### First launch
 
@@ -167,9 +167,21 @@ The product suite covers workflow state transitions, approvals, policies, provid
 
 Git operations use `git.command` with the same execution, policy and approval pipeline as other tools. The workflow model reviews actual diffs against the recorded task base before staging and committing. There is no separate per-file ownership ledger or special commit method.
 
+## Parallel task workspaces
+
+Development tasks use separate Git worktrees: their files, checked-out branches and indexes are independent, while Git history and refs are shared. A task retains its workspace across workflow continuations, ordinary chat and IDE restarts. Files, Git, Shell, Docker and installed Node/TypeScript tools resolve the same task view. Local MCP receives a task working directory and advisory repository roots. Tool policies and approvals still apply.
+
+New workspaces start at the connected checkout's committed HEAD; uncommitted/ignored files and dependency installations are not copied. The model chooses the base/feature branch and dependency setup. The Development template verifies the agreed remote base before Study; existing task comparison anchors stay immutable during continuation. Repository analysis and shared project memory continue to use the original checkout. Workspaces are preserved after task completion; no automatic deletion or migration of existing source changes occurs. See [engine boundaries](docs/ENGINE_BOUNDARIES.md#task-repository-workspaces).
+
+## Related tasks
+
+The **Tasks** tool lets the model search and inspect project conversations and create a linked task with a selected project workflow, or ordinary chat. Creation follows the normal tool policy: **Ask** by default, with configurable **Allow** and **Deny**. The resulting **Open task** action works in the IDE and Telegram.
+
+A linked task receives a concise historical summary and selected public message/result references, not a copy of the entire conversation. It starts with its own workflow approvals, permissions and workspace; source approvals and uncommitted files are not inherited. A stable creation key makes retries return the same task instead of launching duplicates. Historical source context remains available on demand through **Tasks → Get**.
+
 ## Telegram task conversations
 
-Connect a private bot in **Settings → Telegram** to use the same project tasks from Telegram. Each task has its own topic, with **Tasks** and **New task** navigation, formatted messages, streamed responses, tool reviews, questions and approval buttons. Voice notes are transcribed locally using the IDE's speech engine. Workflow continuations stay in the same topic, and all tool policies and approvals remain enforced by the task engine.
+Connect a private bot in **Settings → Telegram** to use the same project tasks from Telegram. Each task has its own topic, with **Tasks** and **New task** navigation, formatted messages, streamed responses, tool reviews, questions and approval buttons. Voice notes are transcribed locally using the IDE's speech engine. The IDE keeps current questions and approvals beside the composer with a compact queue. Telegram uses an editable work message, full folded details and a **Pending actions** shortcut; older history stays separate. Workflow continuations stay in the same topic, and all tool policies and approvals remain enforced by the task engine.
 
 The bot accepts only the configured personal user ID. Its token stays in the system credential store. The backend must remain running; connections keep working when another project is open, including in headless mode. See [Conversation channels](docs/CONVERSATION-CHANNELS.md) for setup, limits and architecture.
 

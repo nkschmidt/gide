@@ -18,7 +18,7 @@ export class ModelProtocolError extends Error { constructor(message: string) { s
 export interface ModelProvider { readonly id: string; readonly name?: string; capabilities?(signal: AbortSignal): Promise<ModelCapabilities>; respond(messages: Message[], tools: ToolDefinition[], instructions: string, signal: AbortSignal, policy?: ModelTurnPolicy, observer?: ModelResponseObserver): Promise<ModelReply>; }
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown>; }
 export interface ToolActivityReporter { during<T>(activity:import('../../../common/task-service').ActionActivity,operation:()=>Promise<T>):Promise<T>; }
-export interface ToolContext { activity?:ToolActivityReporter; approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals; taskExecutionId?:string; timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: string; repository?: string; }
+export interface ToolContext { workspaces?: import('./task-workspaces').TaskWorkspaces; workspaceMode?: 'task' | 'project'; activity?:ToolActivityReporter; approvalSettings?:import('../../../common/execution-approvals').ExecutionApprovals; taskExecutionId?:string; timing?: import('./performance').ExecutionTiming; environment?: import('../../../common/environment-service').EnvironmentSnapshot; projectPath: string; signal: AbortSignal; taskId?: string; runId?: string; executionId?: string; execution?: import('./tool-executions').ExecutionHandle; purpose?: string; repository?: string; }
 export interface ProjectContextSource { overview(projectPath: string, signal: AbortSignal): Promise<string>; }
 export interface ToolExecutor {
     readonly results?: import('./tool-results').ToolResultSemantics;
@@ -95,6 +95,8 @@ export interface ToolHandler {
 export interface HandlerRegistration { handler: ToolHandler; module: string; version: string; }
 export interface ProjectToolLoader { load(project: string): Promise<ToolRegistration[]>; revision?(project: string): Promise<string | undefined>; }
 export class ToolRegistry {
+    workspaces?: import('./task-workspaces').TaskWorkspaces;
+    context(context: ToolContext): ToolContext { return { ...context, workspaces: context.workspaces || this.workspaces }; }
     readonly behaviors = new TaskBehaviors();
     guidance?: import('./context').ModelGuidance;
     readonly intents = new TaskIntents();

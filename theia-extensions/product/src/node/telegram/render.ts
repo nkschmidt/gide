@@ -1,6 +1,10 @@
 import MarkdownIt from '@theia/core/shared/markdown-it';
 import { chatLink } from '../../common/chat-markdown';
 import { ConversationBlock, ConversationEntry } from '../../common/conversation-service';
+import { checklistStatusLabels } from '../../common/checklist';
+function checklistText(block: Extract<ConversationBlock, {kind:'checklist'}>): string {
+    return (block.stale ? 'Saved progress needs reassessment for the current plan.\n\n' : '') + block.items.map(item => `${item.status === 'done' ? '☑' : '☐'} ${item.text}\n${checklistStatusLabels[item.status]}${item.evidence ? ' — ' + item.evidence : ''}`).join('\n\n');
+}
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 markdown.validateLink = href => !!chatLink(href);
@@ -21,7 +25,7 @@ function codeText(text: string, language?: string): string {
     return text;
 }
 function detailsText(blocks: ConversationBlock[]): string {
-    return blocks.filter(block=>block.importance!=='diagnostic').map(block => block.kind === 'details' ? block.title + '\n' + detailsText(block.blocks) : block.kind === 'code' ? codeText(block.text, block.language) : block.text).join('\n\n');
+    return blocks.filter(block=>block.importance!=='diagnostic').map(block => block.kind === 'details' ? block.title + '\n' + detailsText(block.blocks) : block.kind === 'checklist' ? checklistText(block) : block.kind === 'code' ? codeText(block.text, block.language) : block.text).join('\n\n');
 }
 const longCode = (text: string) => text.length > 400 || text.split('\n').length > 6;
 /** Each fragment is independently balanced; raw model HTML never becomes Telegram markup. */
@@ -69,6 +73,7 @@ export function telegramEntry(entry: ConversationEntry): string[] {
         for (const block of values) {
             if(block.importance==='diagnostic')continue;
             if (block.kind === 'details') parts.push(...folded(detailsText(block.blocks),block.title));
+            else if (block.kind === 'checklist') parts.push(...folded(checklistText(block),'Checklist progress'));
             else parts.push(...formatted(block.kind === 'code' ? codeText(block.text,block.language) : block.text, block.kind === 'markdown', block.kind === 'code'));
             parts.push('\n\n');
         }

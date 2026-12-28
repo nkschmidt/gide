@@ -1,3 +1,6 @@
+import { ProjectDocumentService, ProjectDocumentServicePath } from '../common/project-document-service';
+import { ProjectDocumentWidget, ProjectDocumentOpenHandler, ProjectDocumentOptions } from './project-document-widget';
+import { OpenHandler } from '@theia/core/lib/browser/opener-service';
 import { ConversationService,ConversationServicePath } from '../common/conversation-service';
 import { TelegramService,TelegramServicePath } from '../common/telegram-service';
 import { ScheduleService, ScheduleServicePath } from '../common/schedule-service';
@@ -60,6 +63,11 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(CommandContribution).toService(LocalModelStatusContribution);
     bind(GovernanceWidget).toSelf();
     bind(ProjectChatWidget).toSelf();
+    bind(ProjectDocumentService).toDynamicValue(context => WebSocketConnectionProvider.createProxy(context.container, ProjectDocumentServicePath)).inSingletonScope();
+    bind(ProjectDocumentWidget).toSelf();
+    bind(ProjectDocumentOpenHandler).toSelf().inSingletonScope();
+    bind(OpenHandler).toService(ProjectDocumentOpenHandler);
+    bind(WidgetFactory).toDynamicValue(context => ({ id: ProjectDocumentWidget.ID, createWidget: (options: ProjectDocumentOptions) => { const widget = context.container.get(ProjectDocumentWidget); widget.configure(options); return widget; } })).inSingletonScope();
     bind(ProjectContextWidget).toSelf();
     bind(ProjectRepositoriesWidget).toSelf();
     bind(WidgetFactory).toDynamicValue(context => ({ id: ProjectRepositoriesWidget.ID, createWidget: () => context.container.get(ProjectRepositoriesWidget) })).inSingletonScope();

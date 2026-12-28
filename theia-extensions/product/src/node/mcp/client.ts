@@ -1,3 +1,4 @@
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -6,18 +7,20 @@ import { McpTool } from '../../common/mcp-service';
 import { McpRepository, StoredMcp } from './repository';
 import { McpOAuth } from './oauth';
 export interface McpSession { list(cursor:string|undefined,signal:AbortSignal):Promise<{tools:McpTool[];nextCursor?:string}>; call(name:string,args:Record<string,unknown>,signal:AbortSignal):Promise<unknown>; close():Promise<void>; authorizationUrl?:string; }
-export interface McpConnector { open(project:string,connection:StoredMcp,signal:AbortSignal,interactive?:boolean):Promise<McpSession>; stop():void; }
+export interface McpWorkspaceScope { readonly id: string; directory():Promise<string>; roots():Promise<{uri:string;name:string}[]>; }
+export interface McpConnector { open(project:string,connection:StoredMcp,signal:AbortSignal,interactive?:boolean,workspace?:McpWorkspaceScope):Promise<McpSession>; stop():void; }
 /** SDK handles MCP initialization, HTTP/SSE framing, pagination, cancellation and OAuth discovery/refresh. */
 export class SdkMcpConnector implements McpConnector {
     private readonly authorizations=new Map<string,McpOAuth>();
     private readonly sessions=new Set<Client>();
     constructor(private readonly repository:McpRepository){}
-    async open(project:string,connection:StoredMcp,signal:AbortSignal,interactive=false):Promise<McpSession>{
-        const client=new Client({name:'gide',version:'0.1.0'},{capabilities:{},enforceStrictCapabilities:true});
+    async open(project:string,connection:StoredMcp,signal:AbortSignal,interactive=false,workspace?:McpWorkspaceScope):Promise<McpSession>{
+        const client=new Client({name:'gide',version:'0.1.0'},{capabilities:workspace?{roots:{listChanged:false}}:{},enforceStrictCapabilities:true});
+        if(workspace)client.setRequestHandler(ListRootsRequestSchema,async()=>({roots:await workspace.roots()}));
         let transport:Transport;let provider:McpOAuth|undefined;
         const secret=await this.repository.credentials(project,connection);
         if(connection.transport==='stdio'){
-            transport=new StdioClientTransport({command:connection.program,args:connection.args,cwd:project,env:{...getDefaultEnvironment(),...secret.environment as Record<string,string>||{}},stderr:'pipe',maxBufferSize:2*1024*1024});
+            transport=new StdioClientTransport({command:connection.program,args:connection.args,cwd:workspace?await workspace.directory():project,env:{...getDefaultEnvironment(),...secret.environment as Record<string,string>||{}},stderr:'pipe',maxBufferSize:2*1024*1024});
             // Drain logs, never copy server stderr (which may contain credentials) into the model context.
             (transport as StdioClientTransport).stderr?.on('data',()=>undefined);
         }else{

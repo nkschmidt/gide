@@ -6,12 +6,14 @@ export class TaskConversations implements ConversationService {
     constructor(private readonly tasks:TaskService){}
     list(project:string){return this.tasks.list(project);}
     create(project:string,requestId?:string){return this.tasks.create(project,undefined,requestId);}
+    async open(project:string,taskId:string){const task=(await this.tasks.list(project)).find(item=>item.id===taskId);if(!task)throw new Error('Task not found in this project.');return task;}
     snapshot(taskId:string,executionId?:string,history?:import('../../common/task-service').TaskHistoryRequest){return this.tasks.snapshot(taskId,executionId,history);}
     followUps(taskId:string){return this.tasks.followUpOptions(taskId);}
     async dispatch(project:string,command:ConversationCommand):Promise<void>{
         if(!command||typeof command.taskId!=='string'||typeof command.executionId!=='string'||!command.operation)throw new Error('Invalid conversation command.');
         const snapshot=await this.tasks.snapshot(command.taskId,undefined,{limit:1}),task=snapshot.task;
         if(task.projectPath!==await realpath(project))throw new Error('This conversation belongs to another project.');
+        if(command.operation.kind==='open-task'){await this.open(project,command.operation.taskId);return;}
         if(task.executionId!==command.executionId||task.closedAt!==undefined)throw new Error('This conversation execution is read-only.');
         const operation=command.operation;
         switch(operation.kind){

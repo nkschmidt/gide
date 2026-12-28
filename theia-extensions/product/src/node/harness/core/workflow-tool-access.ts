@@ -1,3 +1,4 @@
+import { capabilityReferences } from './tool-references';
 import { InteractionRequest, InteractionResponse, StepToolAccess, ToolInteraction } from '../../../common/interaction';
 import { splitMethodRef } from '../../../common/tool-methods';
 import { HarnessStore, ToolContext, ToolRegistration, ToolRegistry } from './contracts';
@@ -10,7 +11,11 @@ export class WorkflowToolAccess {
         if (typeof ref !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,99}(?:#[a-z][a-z0-9_]{0,31})?$/.test(ref) || ref.includes('..')) throw new SafeToolError('Use installed tool IDs, optionally followed by #method.');
         const { id, method } = splitMethodRef(ref);
         const entry = this.registry.catalog(context.projectPath).find(item => (item.manifestId || item.executor.definition.name) === id);
-        if (!entry) throw new SafeToolError(`Tool ${id} is not installed or is unavailable. Install or repair it in Tools first.`);
+        if (!entry) {
+            const candidates = capabilityReferences(this.registry.catalog(context.projectPath), context).filter(item => id === item.function || id.startsWith(item.id + '.') || id.startsWith(item.function + '.'));
+            const hints = candidates.flatMap(item => item.references).slice(0, 40);
+            throw new SafeToolError(`Tool ${id} is not installed or is unavailable.${hints.length ? ` Exact installed references: ${hints.join(', ')}. Submit a new access request; no access was granted.` : ' Discover exact installed references in the tool catalog; do not infer IDs from function names.'}`);
+        }
         const item = (child: ToolRegistration, methodId?: string) => {
             if (child.enabled === false || (child.executor.available && !child.executor.available(context))) throw new SafeToolError(`Tool method ${ref} is unavailable or denied by policy. Change its policy in Tools first.`);
             return { id: methodId ? `${id}#${methodId}` : id, label: `${entry.executor.definition.name}${methodId ? `.${methodId}` : ''}`, description: child.executor.definition.description.slice(0, 500), revision: child.revision || `${child.module}:${child.version}` };

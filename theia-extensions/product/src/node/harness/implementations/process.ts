@@ -17,10 +17,10 @@ export class ProcessImplementation implements ToolImplementation {
         const executor: ToolExecutor = {
             definition: { name: saved.tool.toolName, description: `${saved.tool.name}: ${saved.tool.description} Runs a fixed project tool using its declared inputs; no runtime command overrides. Policy controls execution. Output is unfiltered for secrets.`, parameters: this.adapter.inputSchemaFor?.(saved.tool) || this.adapter.inputSchema || { type: 'object', properties: {}, required: [], additionalProperties: false } },
             available: context => context.purpose !== 'repository-analysis',
-            prepare: async (args, context) => { const plan = await this.executions.plan(context.projectPath, saved.tool.id, saved.method, args, context.environment); if (plan.revision !== saved.revision) throw new SafeToolError('Tool manifest changed. Request the current tool again.'); return { scope: 'execute', plan, review: { kind: 'project-tool', ...plan } }; },
+            prepare: async (args, context) => { const plan = await this.executions.plan(context.projectPath, saved.tool.id, saved.method, args, context.environment, context); if (plan.revision !== saved.revision) throw new SafeToolError('Tool manifest changed. Request the current tool again.'); return { scope: 'execute', plan, review: { kind: 'project-tool', ...plan } }; },
             execute: async (_args, prepared, context) => {
                 const job = await this.executions.run(prepared.plan as unknown as ToolPlan, context.signal, context.taskId, context.executionId); const { tool, project, output, ...metadata } = job;
-                return JSON.stringify({ ...metadata, toolId: saved.tool.id, toolName: saved.tool.name, executor: saved.tool.implementation.executor, output: output.slice(0, 12000), excerptTruncated: output.length > 12000, sourceScope: 'Before/after observations where supported; not an isolated source snapshot or dependency verification.' });
+                return JSON.stringify({ ...metadata, toolId: saved.tool.id, toolName: saved.tool.name, executor: saved.tool.implementation.executor, output: output.slice(0, 12000), excerptTruncated: output.length > 12000, sourceScope: 'Before/after observations refer to this invocation’s repository workspace; not an OS sandbox or dependency verification.' });
             }
         };
         return { executor, access: this.access(), module: 'project.tools', version: '1.0.0', revision: saved.revision, manifestId: saved.tool.id };

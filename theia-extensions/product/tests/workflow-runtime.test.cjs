@@ -435,6 +435,65 @@ test('byte-range editing uses the existing approved write pipeline and rejects s
  await assert.rejects(()=>tool.prepare({...args,path:'../outside'},f.context));assert.equal('edits' in f.store.task(f.task.id).workflow,false);
 });
 
+const valuePatch = value => `@@ -1 +1 @@\n-export const value = 1;\n+export const value = ${value};\n`;
+test('files.edit patches reuse scope, task workspace resolution and atomic content revalidation',async t=>{
+ const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
+ f.context.workspaces=new(require('../lib/node/harness/modules/git-task-workspaces').GitTaskWorkspaces)(path.join(f.root,'worktrees'));
+ const workspace=await require('../lib/node/harness/modules/repository-registration').repositoryWorkspace('back',f.context),target=path.join(workspace.root,'app.ts');
+ await fs.chmod(target,0o755);const mode=(await fs.stat(target)).mode&0o777;
+ const source='export const value = 1;\n',args={repository:'back',path:'app.ts',expectedDigest:hashText(source),patch:valuePatch(2)},tool=f.tools.get('repository_edit');
+ const prepared=await tool.prepare(args,f.context);
+ await assert.rejects(()=>tool.execute({...args,patch:valuePatch(3)},prepared,f.context),/prepared edit changed/);
+ assert.equal(await fs.readFile(target,'utf8'),source);
+ const result=JSON.parse(await tool.execute(args,prepared,f.context));assert.equal(result.digest,hashText('export const value = 2;\n'));
+ assert.equal(await fs.readFile(target,'utf8'),'export const value = 2;\n');assert.equal((await fs.stat(target)).mode&0o777,mode);
+ assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),source);
+ await assert.rejects(()=>tool.execute(args,prepared,f.context),/Source content changed/);
+ for(const path of ['missing.ts','../private.txt','.git/config'])await assert.rejects(()=>tool.prepare({...args,path},f.context));
+ await assert.rejects(()=>tool.prepare({...args,expectedDigest:result.digest,content:'ambiguous'},f.context),/exactly one/);
+ assert.equal((await fs.readdir(workspace.root)).some(name=>name.startsWith('.governed-')),false);
+});
+test('invalid later hunks never partially save; patch creation and deletion use the same path guards',async t=>{
+ const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
+ const args={repository:'back',path:'app.ts',expectedDigest:hashText('export const value = 1;\n'),patch:valuePatch(2)+'@@ -9 +9 @@\n-no such line\n+bad\n'};
+ await assert.rejects(()=>f.execute('repository_edit',args),/Invalid file patch/);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 1;\n');
+ const create={repository:'back',path:'new/note.ts',expectedDigest:null,patch:'--- /dev/null\n+++ b/new/note.ts\n@@ -0,0 +1 @@\n+note\n'};
+ const result=await f.execute('repository_edit',create);assert.equal(await fs.readFile(path.join(f.repo,'new/note.ts'),'utf8'),'note\n');
+ assert.equal((await f.execute('repository_edit',{repository:'back',path:'new/note.ts',expectedDigest:result.digest,patch:'--- a/new/note.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-note\n'})).deleted,true);
+ await assert.rejects(()=>fs.access(path.join(f.repo,'new/note.ts')));
+ const outside=path.join(f.root,'outside');await fs.writeFile(outside,'outside\n');await fs.symlink(outside,path.join(f.repo,'link.ts'));await fs.link(outside,path.join(f.repo,'hard.ts'));
+ for(const path of ['link.ts','hard.ts'])await assert.rejects(()=>f.execute('repository_edit',{repository:'back',path,expectedDigest:hashText('outside\n'),patch:'@@ -1 +1 @@\n-outside\n+changed\n'}),/non-linked/);
+ assert.equal(await fs.readFile(outside,'utf8'),'outside\n');
+});
+test('patches follow normal Allow, Ask and Deny policies and retain exact approval payloads',async t=>{
+ for(const decision of ['allow','ask','deny']){
+  const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);
+  const access=f.tools.registration('repository_edit').access;access.categories[0].defaultDecision=decision;
+  const args={repository:'back',path:'app.ts',expectedDigest:hashText('export const value = 1;\n'),patch:valuePatch(2)};
+  f.runtime.invoke(f.task.id,'repository_edit',args);
+  if(decision==='ask'){
+   await until(()=>f.store.task(f.task.id).state==='awaiting_approval');assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 1;\n');
+   const pending=f.runtime.snapshot(f.task.id).interactions.find(item=>item.kind==='action_approval'&&item.state==='pending');
+   const action=f.store.actionRecords(pending.runId).find(item=>item.id===pending.actionId);assert.equal(action.args.patch,args.patch);
+   await f.runtime.respondInteraction(pending.id,{approved:true});
+  }
+  await until(()=>f.store.runs(f.task.id).length&&f.store.runs(f.task.id).every(run=>['completed','failed','blocked'].includes(run.state)));
+  const action=f.store.actionRecords(f.store.runs(f.task.id).at(-1).id)[0];assert.equal(action.authorization.decision,decision);
+  assert.equal(action.state,decision==='deny'?'failed':'succeeded');assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),decision==='deny'?'export const value = 1;\n':'export const value = 2;\n');
+  assert.equal('patch' in f.runtime.snapshot(f.task.id).actions.find(item=>item.id===action.id).args,false);
+ }
+});
+test('a source change during patch approval is preserved and cannot be overwritten by the old approval',async t=>{
+ const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);f.tools.registration('repository_edit').access.categories[0].defaultDecision='ask';
+ f.runtime.invoke(f.task.id,'repository_edit',{repository:'back',path:'app.ts',expectedDigest:hashText('export const value = 1;\n'),patch:valuePatch(2)});
+ await until(()=>f.store.task(f.task.id).state==='awaiting_approval');
+ const pending=f.runtime.snapshot(f.task.id).interactions.find(item=>item.kind==='action_approval'&&item.state==='pending');
+ await fs.writeFile(path.join(f.repo,'app.ts'),'concurrent change\n');await f.runtime.respondInteraction(pending.id,{approved:true});
+ await until(()=>f.store.runs(f.task.id).every(run=>['completed','failed','blocked'].includes(run.state)));
+ const action=f.store.actionRecords(pending.runId).find(item=>item.id===pending.actionId);assert.equal(action.state,'failed');assert.match(action.error,/Source content changed|prepared/);
+ assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'concurrent change\n');
+});
+
 test('checklist progress preserves a real approved result and scope access, but material edits invalidate it',async t=>{
  const f=await fixture(t,editSteps());await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);
  let doc=await f.execute('changeset_write',{name:'work.md',body:'- [ ] Implement app.ts\n- [X] Baseline verification',scope:[{repository:'back',paths:['app.ts']}],expectedDigest:null});
@@ -446,4 +505,14 @@ test('checklist progress preserves a real approved result and scope access, but 
  const after=await f.execute('changeset_read',{name:'work.md'});assert.equal(after.planDigest,doc.planDigest);assert.equal(after.items[1].status,'pending');
  await new(require('../lib/node/harness/modules/changesets').ChangeSetStore)().write(f.project,'work.md','- [ ] Materially different plan',after.scope,after.digest);
  await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Old approval'}],expectedDigest:after.digest,expectedPlanDigest:after.planDigest}),/approved, unchanged/);
+});
+test('Review can reconcile item assessments before reporting without approving itself or changing plan agreement',async t=>{
+ const f=await fixture(t,[step('plan',['changeset-write'],true),step('review',[],true),step('commit')]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);
+ const created=await f.execute('changeset_write',{name:'work.md',body:'- [ ] Write documentation\n- [ ] Run isolated runtime checks',scope:[{repository:'back',paths:['app.ts']}],expectedDigest:null});
+ await f.engine.report(report('Approve plan',[],[created.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);f.engine.ready({criteria:[]},f.context);const approved=structuredClone(f.store.task(f.task.id).workflow.results[0]);
+ const document=await f.execute('changeset_read',{name:'work.md'});await f.execute('changeset_progress',{name:'work.md',expectedDigest:document.digest,expectedPlanDigest:document.planDigest,updates:[{id:'item-1',status:'done',evidence:'Documentation inspected against the agreed request'},{id:'item-2',status:'blocked',evidence:'Isolated test machine is not available'}]});
+ assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);const current=await f.execute('changeset_read',{name:'work.md'});assert.equal(current.planDigest,document.planDigest);assert.deepEqual(current.items.map(i=>i.status),['done','blocked']);
+ await f.engine.report(report('Documentation complete; runtime checks remain blocked.'),f.context);const pending=f.store.task(f.task.id).workflow.pending;assert.equal(f.store.task(f.task.id).workflow.phase,'review');assert.equal(f.store.task(f.task.id).workflow.index,1);assert.equal(pending.approvedAt,undefined);
+ await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',expectedDigest:current.digest,expectedPlanDigest:current.planDigest,updates:[{id:'item-2',status:'done',evidence:'No user approval yet'}]}),/active ready/);
+ await f.engine.approve(f.task.id,pending.revision);assert.equal(f.store.task(f.task.id).workflow.index,2);assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);
 });
