@@ -1,3 +1,11 @@
+# GIDE attribution
+
+GIDE is an independent project built on Eclipse Theia and derived from the [Theia IDE / Blueprint repository](https://github.com/eclipse-theia/theia-ide). It is not an Eclipse Foundation product. Copyright notices on retained source files and the MIT license are preserved.
+
+The inherited upstream notice below is retained for attribution; its project links and historical third-party inventory describe the upstream distribution. Dependencies and bundled runtimes also retain their own licenses.
+
+---
+
 # Notices for Eclipse Theia
 
 This content is produced and maintained by the Eclipse Theia project.

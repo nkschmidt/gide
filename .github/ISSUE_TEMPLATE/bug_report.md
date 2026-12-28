@@ -18,5 +18,5 @@ about: Create a report to help us improve
 
 ### Additional Information
 
-- Operating System:
-- Theia Version:
+- Operating System and CPU:
+- GIDE Version:

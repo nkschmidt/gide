@@ -3,7 +3,7 @@
   "name": "governed-ide-electron-app",
   "description": "Governed development workspace",
   "productName": "Governed IDE",
-  "version": "0.4.26",
+  "version": "0.4.27",
   "main": "scripts/theia-electron-main.js",
   "license": "MIT",
   "engines": {
@@ -50,10 +50,10 @@
     "@theia/preferences": "1.76.0",
     "@theia/vsx-registry": "1.76.0",
     "@theia/workspace": "1.76.0",
-    "theia-ide-product-ext": "1.76.1",
     "@theia/electron": "1.76.0",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "@gide/product": "0.4.27"
   },
   "devDependencies": {
     "@theia/bundle-plugin": "1.76.0",

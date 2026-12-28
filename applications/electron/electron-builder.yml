@@ -23,6 +23,8 @@ files:
 extraResources:
   - from: ../../LICENSE
     to: LICENSE.theia.txt
+  - from: ../../NOTICE.md
+    to: NOTICE.GIDE.txt
 directories:
   buildResources: resources
   output: dist

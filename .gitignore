@@ -6,7 +6,7 @@
 **/src-gen
 **/gen-esbuild.*.mjs
 **/plugins
-**/tsconfig.tsbuildinfo
+**/*.tsbuildinfo
 *.log
 license-check-summary.txt*
 .theia-ide/chatSessions

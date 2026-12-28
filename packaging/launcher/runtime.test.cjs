@@ -29,7 +29,7 @@ test('desktop lifecycle forwards the original signal, exit status, and cleans li
 });
 test('the headless profile uses the same product kernel without desktop bindings', () => {
     const manifest = browserManifest(require('../../applications/electron/package.json'));
-    assert.equal(manifest.dependencies['theia-ide-product-ext'], '1.76.1');
+    assert.equal(manifest.dependencies['@gide/product'], require('../../theia-extensions/product/package.json').version);
     assert.equal(manifest.dependencies['@theia/electron'], undefined);
     assert.equal(manifest.theia.target, 'browser');
     assert.equal(manifest.theia.frontend.config.electron, undefined);

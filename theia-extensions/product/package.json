@@ -1,8 +1,8 @@
 {
   "private": true,
-  "name": "theia-ide-product-ext",
-  "version": "1.76.1",
-  "description": "Eclipse Theia IDE Product Branding",
+  "name": "@gide/product",
+  "version": "0.4.27",
+  "description": "GIDE workbench, task engine and governed integrations",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@theia/core": "1.76.0",
@@ -20,8 +20,6 @@
     "yaml": "2.9.0"
   },
   "devDependencies": {
-    "@theia/ai-registry": "1.76.0",
-    "@theia/getting-started": "1.76.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "rimraf": "^2.7.1",
@@ -40,12 +38,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/eclipse-theia/theia-ide.git"
+    "url": "https://github.com/nkschmidt/gide.git"
   },
   "bugs": {
-    "url": "https://github.com/eclipse-theia/theia-ide/issues"
+    "url": "https://github.com/nkschmidt/gide/issues"
   },
-  "homepage": "https://github.com/eclipse-theia/theia-ide",
+  "homepage": "https://github.com/nkschmidt/gide",
   "files": [
     "lib",
     "src"
@@ -55,9 +53,7 @@
     "build": "tsc -b",
     "test:harness": "node --test tests/*.test.cjs",
     "lint": "eslint --ext js,jsx,ts,tsx src",
-    "lint:fix": "eslint --ext js,jsx,ts,tsx src --fix",
-    "update:theia": "ts-node ../../scripts/update-theia-version.ts",
-    "update:next": "ts-node ../../scripts/update-theia-version.ts next"
+    "lint:fix": "eslint --ext js,jsx,ts,tsx src --fix"
   },
   "peerDependencies": {
     "react": "^19.2.8"

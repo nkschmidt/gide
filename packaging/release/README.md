@@ -4,7 +4,7 @@ The release workflow builds native installers, verifies the shipped executable, 
 
 ## Normal release
 
-1. Update the application version, README and `NOTES.md`; commit and push the source.
+1. Update the version in the root, browser, Electron and `@gide/product` manifests, and the applications' exact `@gide/product` dependency. Update README, `NOTES.md` and the workflow dispatch default tag. Install with the lockfile, run `yarn test` and `yarn build`, then commit and push the source.
 2. Dispatch `.github/workflows/release.yml` from that commit with the matching tag and `publish: true`, or push the matching version tag.
 3. Each native job installs dependencies, runs the product and launcher tests, builds desktop/headless profiles, packages, and checks both real launch modes plus the native speech helper.
 4. A successful job uploads `release-<platform>` artifacts, including its `BUILD-INFO`.

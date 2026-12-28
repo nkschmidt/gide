@@ -7,10 +7,9 @@ if [[ "$archive_path" != /* ]]; then
     exit 1
 fi
 cd "$source_root"
-# Only the desktop application and its product extension belong to this build.
-# Other workspace applications carry unrelated test drivers and must not enter the release dependency graph.
+# Include every maintained workspace so the archive can use the normal build commands.
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$archive_path" \
     --exclude=node_modules --exclude=lib --exclude=dist --exclude=src-gen \
     --exclude='gen-esbuild.*.mjs' --exclude=tsconfig.tsbuildinfo --exclude='._*' --exclude=.DS_Store \
-    package.json yarn.lock lerna.json tsconfig.json configs patches \
-    theia-extensions/product applications/electron packaging scripts LICENSE
+    package.json yarn.lock tsconfig.json configs patches \
+    theia-extensions/product applications/electron applications/browser packaging scripts LICENSE NOTICE.md

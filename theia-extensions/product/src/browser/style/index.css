@@ -349,12 +349,7 @@ body { color: var(--theia-foreground); background: var(--theia-editor-background
 .folder-input { display: flex; align-items: stretch; gap: 8px; margin-top: 7px; }
 .project-form .folder-input input { flex: 1; min-width: 0; margin: 0; }
 
-body[data-theia-branding="next"] {
-    --theia-branding-logo: url(../icons/TheiaIDE-next.png);
-    --theia-branding-icon: url(../icons/512-512-next.png);
-    /* The exact purple of the `next` application icon, so the product name matches it. */
-    --theia-branding-accent: #8b5cf6;
-}
+
 
 .theia-icon {
     background-image: var(--theia-branding-icon);
@@ -1064,6 +1059,16 @@ ul.theia-aboutExtensions {
 .chat-work-pending { max-height:min(32vh,320px); overflow:auto; overscroll-behavior:contain; min-width:0; }
 .chat-work-pending .chat-panel { margin:0 0 8px; }
 .chat-work-pending > div:last-child .chat-panel { margin-bottom:0; }
+/* Keep the current decision's identity and guarded controls visible while its
+   content scrolls. Sticky boundaries stay inside each card for multiple decisions. */
+.chat-work-pending :is(.chat-tool-card > details > summary,.chat-card-heading) { position:sticky; top:0; z-index:2; background:var(--chat-row-background); }
+.chat-work-pending .chat-card-actions { position:sticky; bottom:0; z-index:1; background:var(--chat-row-background); }
+.chat-interaction-card.chat-question { padding:0; }
+.chat-card-heading { padding:10px; }
+.chat-card-heading > h3 { margin:0; font:inherit; font-weight:600; }
+.chat-interaction-actions { display:block; }
+.chat-interaction-actions .chat-action-buttons { margin-top:0; flex-wrap:wrap; }
+.chat-interaction-actions > small { display:block; margin-top:8px; }
 .chat-work-queue { margin-top:8px; border:1px solid var(--theia-widget-border); border-radius:6px; font-size:12px; overflow:hidden; }
 .chat-work-queue > summary { cursor:pointer; padding:9px 12px; color:var(--theia-descriptionForeground); }
 .chat-work-queue > ul { margin:0; padding:0 12px 10px 28px; max-height:120px; overflow:auto; }
