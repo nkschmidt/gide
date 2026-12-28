@@ -22,6 +22,7 @@ const developmentTools: Record<string, string[]> = {
         "builtin.workflow#get"
     ],
     "study": [
+        "builtin.shell#run",
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",

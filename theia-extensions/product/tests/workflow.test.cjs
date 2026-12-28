@@ -234,7 +234,7 @@ test('returning to base verification preserves task state and invalidates only c
  for(let index=0;index<workflow.index;index++){workflow.index=index;workflow.results.push({stepId:steps[index].id,revision:index+1,inputs:resultInputs(workflow),summary:'Evidence',ready:[],done:[],artifacts:[],approvedAt:1});}workflow.index=steps.findIndex(s=>s.id==='verify');const result=reopenStep(workflow,'verify-base','Revalidate the source evidence while retaining the task anchor.');assert.deepEqual(workflow.state,state);assert.ok(result.invalidated.includes('study'));assert.ok(result.invalidated.includes('changeset'));assert.ok(workflow.results.some(r=>r.stepId==='understand'&&r.approvedAt));
 });
 
-test('Verify includes Shell in new project selections without changing its execution policy or middleware',async t=>{
- const root=await fixture(t),view=await new WorkflowRepository().get(root),verify=view.steps.find(step=>step.id==='verify');assert.ok(verify.tools.includes('builtin.shell#run'));assert.equal(verify.approval,false);
+test('Study and Verify include Shell in new project selections without changing its execution policy or middleware',async t=>{
+ const root=await fixture(t),view=await new WorkflowRepository().get(root);for(const id of ['study','verify']){const step=view.steps.find(step=>step.id===id);assert.ok(step.tools.includes('builtin.shell#run'));assert.equal(step.approval,false);}assert.match(view.steps.find(step=>step.id==='study').instructions,/non-mutating environment discovery/);
  const {ShellTool}=require('../lib/node/harness/modules/shell-tools'),shell=new ShellTool();assert.ok(shell.access.categories.some(category=>category.defaultDecision==='ask'));assert.ok(shell.middleware.some(item=>item.id==='local-model-review'));
 });
