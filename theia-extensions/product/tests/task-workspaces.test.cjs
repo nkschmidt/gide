@@ -44,7 +44,7 @@ test('concurrent first use creates one worktree and preserves dirty source chang
 test('reconnection, missing or tampered workspaces fail without silently replacing task work',async t=>{
  const f=await fixture(t),context=f.context('task-a');const w=await repositoryWorkspace('back',context);await fs.writeFile(path.join(w.root,'draft.txt'),'Keep me');
  const registration=path.join(f.project,'project.theia-workspace');const doc=JSON.parse(await fs.readFile(registration,'utf8'));doc.governedRepositories[0].connectionId='connection-two';await fs.writeFile(registration,JSON.stringify(doc));await assert.rejects(()=>repositoryWorkspace('back',context),/different repository connection/);assert.equal(await fs.readFile(path.join(w.root,'draft.txt'),'utf8'),'Keep me');
- doc.governedRepositories[0].connectionId='connection-one';await fs.writeFile(registration,JSON.stringify(doc));await fs.writeFile(path.join(w.root,'.git'),'gitdir: /outside/not-registered\n');await assert.rejects(()=>gitRoot('back',context));
+ doc.governedRepositories[0].connectionId='connection-one';await fs.writeFile(registration,JSON.stringify(doc));const control=await fs.open(path.join(w.root,'.git'),'r+');try{await control.truncate(0);await control.writeFile('gitdir: /outside/not-registered\n');}finally{await control.close();}await assert.rejects(()=>gitRoot('back',context));
 });
 
 test('workspace preparation never executes checkout hooks or configured filter programs',async t=>{

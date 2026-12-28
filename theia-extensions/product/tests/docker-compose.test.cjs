@@ -112,7 +112,7 @@ test('real Compose validates and renders local config without a running Docker E
  const f=await fixture(t),docker=spawnSync('docker',['--version'],{encoding:'utf8'});if(docker.status!==0)return t.skip('Docker CLI is not installed.');
  const configuration=path.join(f.root,'docker-config');await fs.mkdir(configuration);
  const check=spawnSync('docker',['--config',configuration,'compose','version'],{encoding:'utf8'});if(check.status!==0)return t.skip('Compose plugin is not installed.');
- f.connection.program=await fs.realpath(execFileSync(process.platform==='win32'?'where':'which',['docker'],{encoding:'utf8'}).trim().split(/\r?\n/)[0]);f.connection.argumentsPrefix=['--config',configuration,'--host',f.connection.target];
+ Object.assign(f.connection,await new DockerConnectionProvider({platform:process.platform,home:f.root,env:process.env,settings:async()=>({schemaVersion:1,host:f.connection.target,configDirectory:configuration}),executable:require('../lib/node/harness/modules/native-process').nativeExecutable,inspect:async()=>{throw Error('Explicit host must not inspect a context');}}).resolve(f.context));
  await f.write('compose.yaml','include:\n  - path: nested/compose.yaml\n    env_file: shared.env\nservices:\n  web:\n    image: busybox:latest\n    env_file: web.env\n    volumes:\n      - /production/data:/data:ro\n');
  await f.write('web.env','VALUE=local-fixture\n');await f.write('shared.env','NESTED_VALUE=nested-fixture\n');await f.write('nested/compose.yaml','services:\n  worker:\n    image: busybox:latest\n    environment:\n      VALUE: ${NESTED_VALUE}\n');
  const tool=new DockerToolMethod('read',f.provider,runNative);

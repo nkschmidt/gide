@@ -22,6 +22,9 @@ test('explicit Docker settings and environment follow context/host precedence an
  f.machine.env.DOCKER_CONTEXT=undefined; f.machine.env.DOCKER_HOST='tcp://daemon:2376'; selected=await provider.resolve(context); assert.deepEqual(selected.argumentsPrefix.slice(-2),['--host','tcp://daemon:2376']); assert.equal(selected.environment.DOCKER_TLS_VERIFY,'1'); assert.equal(selected.environment.DOCKER_CERT_PATH,'/certs');
  f.machine.settings=async()=>({schemaVersion:1,context:'explicit',configDirectory:'/machine/docker'}); selected=await provider.resolve(context); assert.equal(selected.label,'Docker context: explicit'); assert.equal(selected.argumentsPrefix[1],'/machine/docker');
 });
+test('Windows Docker retains the system plugin location without inheriting unrelated secrets',async()=>{
+ const f=host('win32','npipe:////./pipe/docker_engine');f.machine.env.ProgramFiles='C:\\Program Files';f.machine.env.CLOUD_TOKEN='private';const selected=await new DockerConnectionProvider(f.machine).resolve(context);assert.equal(selected.environment.ProgramFiles,f.machine.env.ProgramFiles);assert.equal(selected.environment.CLOUD_TOKEN,undefined);assert.equal(f.calls[0].env.ProgramFiles,f.machine.env.ProgramFiles);
+});
 test('Docker discovery never silently falls back from a broken context, embeds passwords or accepts command connection overrides', async () => {
  const f=host('linux','unix:///engine.sock');const provider=new DockerConnectionProvider(f.machine);
  for(const args of [['--host','tcp://other:2375','build','.'],['build','--context=other','.'],['--config','/other','build','.'],['-Htcp://other','info']])assert.throws(()=>provider.validateArguments(args),/overrides/);

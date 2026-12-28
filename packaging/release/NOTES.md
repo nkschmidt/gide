@@ -1,4 +1,4 @@
-## GIDE 0.4.24 — Isolated task workspaces and clearer approvals
+## GIDE 0.4.25 — Isolated task workspaces and clearer approvals
 
 - **Parallel task workspaces:** each task keeps its own Git worktree, files, branch and index across workflow continuations and restarts. Files, Git, Shell, Docker, Node/TypeScript tools and local MCP use the same task view. The shared checkout stays separate; Git refs and history remain shared.
 - **Related Tasks:** search and inspect project tasks, then create a linked task with an explicit workflow or ordinary chat, concise context and selected source references. Creation retains normal policies, independent approvals and retry-safe request keys. Open the linked task in IDE or Telegram.
@@ -9,6 +9,8 @@
 - **Readable ChangeSet progress:** read-only document presentation distinguishes pending, in progress, implemented, verified done, blocked and deferred items, with evidence. Verify and Review rules assess each item separately; progress updates retain plan approval.
 - **Less interruption for context maintenance:** `context.update` defaults to Allow while source references, topic reads, generation checks and task-local staging remain enforced. Project and IDE overrides still support Ask and Deny. Shell is included in Verify's default method selection; its execution policy and local script review are unchanged.
 - **Layout fixes:** approval panels use the full content width with spacing above the attention heading. Workflow status remains directly above the chat composer.
+
+- **Windows compatibility:** project metadata rejects symbolic links even where native no-follow flags are unavailable. Docker retains its system Compose plugin location in its bounded process environment.
 
 ### Updating
 
@@ -28,6 +30,6 @@ Run normally for desktop mode, or add `--headless --port 8080` for browser acces
 
 ### Verification
 
-The product and launcher suite contains **717 tests**. Each published platform package additionally runs the suite and checks standalone headless startup/HTTP/shutdown, desktop frontend/backend startup, and native speech-helper execution. `BUILD-INFO-*` records each package's build host and source commit; `SHA256SUMS` records download digests.
+The product and launcher suite contains **718 tests**. Each published platform package additionally runs the suite and checks standalone headless startup/HTTP/shutdown, desktop frontend/backend startup, and native speech-helper execution. `BUILD-INFO-*` records each package's build host and source commit; `SHA256SUMS` records download digests.
 
 The NixOS bundle wraps the tested Linux package; CI does not boot a NixOS desktop or verify its credential service. Linux secrets require an unlocked Secret Service session. Platform startup checks do not replace testing microphones, GPU acceleration, providers and external services on the recipient's machine.

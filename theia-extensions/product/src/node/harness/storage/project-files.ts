@@ -20,8 +20,26 @@ export async function projectDirectory(project: string, parts: string[], create 
 export async function readProjectText(project: string, parts: string[], name: string, limit = 128000): Promise<string | undefined> {
     if (!/^[a-z0-9._-]+$/i.test(name) || name === '.' || name === '..') throw new Error('Invalid configuration file name.');
     try {
-        const directory = await projectDirectory(project, parts); const file = await open(resolve(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try { const info = await file.stat(); if (!info.isFile() || info.size > limit) throw new Error('Project configuration exceeds its size limit.'); const buffer = Buffer.alloc(limit + 1); const result = await file.read(buffer, 0, buffer.length, 0); if (result.bytesRead > limit) throw new Error('Project configuration exceeds its size limit.'); return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, result.bytesRead)); }
+        const directory = await projectDirectory(project, parts), path = resolve(directory, name);
+        // O_NOFOLLOW is not enforced on Windows. Validate the named entry as well
+        // as the opened handle, so replacing it between inspection and open fails.
+        const before = await lstat(path);
+        if (!before.isFile() || before.isSymbolicLink()) throw new Error('Project configuration must use real files, not symbolic links.');
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            const info = await file.stat();
+            const unchanged = async () => {
+                await projectDirectory(project, parts);
+                const current = await lstat(path);
+                if (!current.isFile() || current.isSymbolicLink() || current.dev !== info.dev || current.ino !== info.ino || before.dev !== info.dev || before.ino !== info.ino || current.size !== info.size || current.mtimeMs !== info.mtimeMs) throw new Error('Project configuration changed while reading.');
+            };
+            if (!info.isFile() || info.size > limit) throw new Error('Project configuration exceeds its size limit.');
+            await unchanged();
+            const buffer = Buffer.alloc(limit + 1), result = await file.read(buffer, 0, buffer.length, 0);
+            if (result.bytesRead > limit) throw new Error('Project configuration exceeds its size limit.');
+            await unchanged();
+            return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, result.bytesRead));
+        }
         finally { await file.close(); }
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
 }

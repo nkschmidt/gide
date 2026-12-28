@@ -41,7 +41,7 @@ export class DockerConnectionProvider {
         let executable: { path: string; digest: string } | undefined;
         for (const candidate of candidates) { try { executable = await machine.executable(candidate); break; } catch { /* Next native installation location. */ } }
         if (!executable) throw new SafeToolError('Docker CLI is not installed or could not be found on this computer. Configure its path in connections/docker.json. Nothing was installed or run.');
-        const allowed = ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'DOCKER_API_VERSION', 'DOCKER_BUILDKIT', 'BUILDX_BUILDER', 'SSH_AUTH_SOCK', ...(machine.platform === 'win32' ? ['SystemRoot', 'WINDIR', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA'] : [])];
+        const allowed = ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'DOCKER_API_VERSION', 'DOCKER_BUILDKIT', 'BUILDX_BUILDER', 'SSH_AUTH_SOCK', ...(machine.platform === 'win32' ? ['SystemRoot', 'WINDIR', 'PATHEXT', 'ProgramFiles', 'APPDATA', 'LOCALAPPDATA'] : [])];
         const environment: NodeJS.ProcessEnv = { ...Object.fromEntries(allowed.filter(key => machine.env[key] !== undefined).map(key => [key, machine.env[key]])), HOME: machine.home, USERPROFILE: machine.home };
         const configDirectory = configuration.configDirectory || environment.DOCKER_CONFIG || paths.join(machine.home, '.docker');
         if (!paths.isAbsolute(configDirectory)) throw new SafeToolError('Docker configDirectory must be an absolute path on this computer.');
