@@ -1,6 +1,6 @@
 {
   "name": "gide",
-  "version": "0.4.27",
+  "version": "0.4.28",
   "private": true,
   "description": "Governed AI development workbench built on Eclipse Theia",
   "license": "MIT",
@@ -26,9 +26,10 @@
     "electron": "yarn --cwd applications/electron",
     "desktop:build": "yarn build:extensions && yarn --cwd applications/electron build",
     "desktop:package": "yarn desktop:build && node packaging/release/build.cjs package",
-    "test": "yarn build:extensions && node --test --test-concurrency=1 theia-extensions/product/tests/*.test.cjs packaging/launcher/*.test.cjs packaging/verify-extension-build.test.cjs",
+    "test": "yarn build:extensions && yarn check:build-graph && node --test --test-concurrency=1 theia-extensions/product/tests/*.test.cjs packaging/launcher/*.test.cjs packaging/verify-extension-build.test.cjs",
     "lint": "eslint --ext ts,tsx theia-extensions/product/src",
-    "postinstall": "node scripts/postinstall.cjs"
+    "postinstall": "node scripts/postinstall.cjs",
+    "check:build-graph": "tsc -b --dry"
   },
   "workspaces": [
     "applications/browser",

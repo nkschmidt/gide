@@ -1,15 +1,12 @@
 {
-    "extends": "../../configs/base.tsconfig",
-    "include": [],
-    "compilerOptions": {
-      "composite": true
-    },
-    "references": [
-      {
-        "path": "../../theia-extensions/launcher"
-      },
-      {
-        "path": "../../theia-extensions/product"
-      }
-    ]
+  "extends": "../../configs/base.tsconfig",
+  "include": [],
+  "compilerOptions": {
+    "composite": true
+  },
+  "references": [
+    {
+      "path": "../../theia-extensions/product"
+    }
+  ]
 }

@@ -1,8 +1,8 @@
-## GIDE 0.4.27 — Repository cleanup and stable approval controls
+## GIDE 0.4.28 — Repository cleanup and stable approval controls
 
 - Approval cards keep their heading and action buttons visible while long review content scrolls. Questions use the same presentation; policies, interaction guards and execution approvals are unchanged.
 - Removed unused upstream Next applications, launcher/updater extensions, Jenkins infrastructure, old release/signing scripts, duplicate artwork and obsolete Docker recipes.
-- Kept the three active Yarn workspaces, simplified build/test/cleanup commands and removed stale compiler references. The private product workspace is now `@gide/product`; framework dependency versions remain pinned independently.
+- Kept the three active Yarn workspaces, simplified build/test/cleanup commands and removed stale compiler references. The standard test command also checks the TypeScript project graph. The private product workspace is now `@gide/product`; framework dependency versions remain pinned independently.
 - Updated README, contributor guidance, issue templates, Help links and release documentation for GIDE. Upstream license and attribution notices are preserved.
 
 ### Updating

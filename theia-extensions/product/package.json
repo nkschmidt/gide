@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@gide/product",
-  "version": "0.4.27",
+  "version": "0.4.28",
   "description": "GIDE workbench, task engine and governed integrations",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
