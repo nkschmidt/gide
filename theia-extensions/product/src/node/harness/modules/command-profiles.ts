@@ -70,6 +70,20 @@ function gitReadSyntax(command: string): CommandOption[] {
     };
     return [...(overrides[command] || []), ...gitReadOptions];
 }
+const gitRemoteReadOptions: CommandOption[] = [
+    { name: '--heads', aliases: ['-h'] }, { name: '--branches' }, { name: '--tags', aliases: ['-t'] },
+    { name: '--quiet', aliases: ['-q'] },
+    ...['--refs','--exit-code','--symref','--get-url'].map(name => ({ name })),
+    { name: '--sort', value: true }
+];
+function gitSyncOptions(command: string): CommandOption[] {
+    return optionsForGit(command, [
+        ...gitOptions,
+        ...['--ff-only','--ff','--no-ff','--no-rebase','--all','--tags','--no-tags','--no-recurse-submodules'].map(name => ({ name })),
+        ...['--prune','--prune-tags'].map(name => ({ name, effects: ['delete'] as const })),
+        { name: '--rebase', value: 'optional' }, { name: '--depth', value: true }, { name: '--deepen', value: true }
+    ]);
+}
 const gitProfile: CommandProfile = {
     id: 'git', fallback: { category: 'local', effects: ['unknown'] }, rules: [
         { command: ['branch'], category: 'read', effects: ['read'], options: gitRefListOptions, when: parsed => !parsed.errors.length && parsed.options.every(option => option.known) && (!parsed.operands.length || hasOption(parsed, '--list')) },
@@ -78,7 +92,10 @@ const gitProfile: CommandProfile = {
         ...[['stash', 'list'], ['stash', 'show']].map(command => ({ command, category: 'read', effects: ['read'] as const, options: gitReadOptions, numericOptions: true, unknownOptions: 'policy' as const })),
         ...['add', 'rm', 'mv', 'commit', 'switch', 'checkout', 'rebase', 'merge', 'reset', 'branch', 'tag', 'apply', 'revert', 'cherry-pick', 'stash'].map(command => ({ command: [command], category: 'local', effects: ['write'] as const, options: optionsForGit(command, gitOptions), unknownOptions: 'policy' as const })),
         ...readGit.map(command => ({ command: [command], category: 'read', effects: ['read'] as const, options: gitReadSyntax(command), numericOptions: true, abbreviations: true, unknownOptions: 'policy' as const })),
-        ...['fetch', 'pull', 'ls-remote'].map(command => ({ command: [command], category: 'network', effects: ['network', ...(command === 'ls-remote' ? [] : ['write'])] as OperationAnalysis['effects'], options: optionsForGit(command, [...gitOptions,...['--ff-only','--ff','--no-ff','--no-rebase','--all','--prune','--prune-tags','--tags','--no-tags','--no-recurse-submodules'].map(name=>({name})),{name:'--rebase',value:'optional' as const},{name:'--depth',value:true},{name:'--deepen',value:true}]), unknownOptions: 'policy' as const })),
+        { command: ['ls-remote'], category: 'remote-read', effects: ['read','network'], options: gitRemoteReadOptions, unknownOptions: 'policy' },
+        { command: ['fetch'], category: 'destructive', effects: ['network','write','delete'], when: parsed => parsed.operands.slice(1).some(ref => ref.startsWith('+') || ref.includes(':')), options: gitSyncOptions('fetch'), unknownOptions: 'policy' },
+        { command: ['fetch'], category: 'fetch', effects: ['network','write'], options: gitSyncOptions('fetch'), unknownOptions: 'policy' },
+        { command: ['pull'], category: 'integrate', effects: ['network','write'], options: gitSyncOptions('pull'), unknownOptions: 'policy' },
         { command: ['push'], category: 'publish', effects: ['network', 'publish'], options: gitOptions, unknownOptions: 'policy' },
         ...['clean', 'restore'].map(command => ({ command: [command], category: 'destructive', effects: ['write', 'delete'] as const, options: gitOptions, unknownOptions: 'policy' as const }))
     ]

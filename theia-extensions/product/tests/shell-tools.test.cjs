@@ -41,10 +41,10 @@ test('script/source changes and assessment changes invalidate the old exact appr
  const running=await scenario(t,{decision:'ask'});const action=running.runtime.snapshot(running.task.id).actions[0];const stored=running.store.action(action.id);stored.assessments[0].data.summary='Changed after preparation';running.store.putAction(stored);await assert.rejects(()=>running.runtime.respondInteraction(running.runtime.snapshot(running.task.id).interactions[0].id,{approved:true}),/approval is invalid/);assert.equal(running.counts().ran,0);
 });
 test('native Bash output is not rewritten by the local model; known environment masking remains a shared rule',async t=>{
- const f=await fixture(t),registry=new ToolMiddlewareRegistry();let assessments=0,postCalls=0;registry.register(new LocalModelReviewMiddleware({assess:async()=>{assessments++;return assessment;},redact:async()=>{postCalls++;throw Error('Must not run');}}));const pipeline=new ToolMiddlewarePipeline(registry),tool=new NativeShellTool(),args=shellArgs("printf 'unpredicted-fixture-value\\n'; printf '%s' \"$PWD\"");const plan=await pipeline.prepare(tool,args,f.context);
- const {runWithEnvironment}=require('../lib/node/harness/core/execution-context');const scope={snapshot:{id:'env',revision:'one',name:'Test',variables:[],hasSecrets:true},variables:{},secrets:['unpredicted-fixture-value'],mask:text=>text.replaceAll('unpredicted-fixture-value','[REDACTED]'),cleanOutput:async()=>{postCalls++;throw Error('No AI output review');}};
- const result=JSON.parse(await runWithEnvironment(scope,()=>pipeline.execute(tool,args,plan.prepared,f.context,plan.assessments)));assert.equal(result.operations[0].exitCode,0);assert.match(result.operations[0].output,/REDACTED/);assert.equal(assessments,1);assert.equal(postCalls,0);
- const raw=JSON.parse(await pipeline.execute(tool,args,plan.prepared,f.context,plan.assessments));assert.match(raw.operations[0].output,/unpredicted-fixture-value/);assert.equal(postCalls,0);assert.ok(path.isAbsolute((await resolveBash()).path));
+ const f=await fixture(t),registry=new ToolMiddlewareRegistry();let assessments=0;registry.register(new LocalModelReviewMiddleware({assess:async()=>{assessments++;return assessment;}}));const pipeline=new ToolMiddlewarePipeline(registry),tool=new NativeShellTool(),args=shellArgs("printf 'unpredicted-fixture-value\\n'; printf '%s' \"$PWD\"");const plan=await pipeline.prepare(tool,args,f.context);
+ const {runWithEnvironment}=require('../lib/node/harness/core/execution-context');const scope={snapshot:{id:'env',revision:'one',name:'Test',variables:[],hasSecrets:true},variables:{},secrets:['unpredicted-fixture-value'],mask:text=>text.replaceAll('unpredicted-fixture-value','[REDACTED]')};
+ const result=JSON.parse(await runWithEnvironment(scope,()=>pipeline.execute(tool,args,plan.prepared,f.context,plan.assessments)));assert.equal(result.operations[0].exitCode,0);assert.match(result.operations[0].output,/REDACTED/);assert.equal(assessments,1);
+ const raw=JSON.parse(await pipeline.execute(tool,args,plan.prepared,f.context,plan.assessments));assert.match(raw.operations[0].output,/unpredicted-fixture-value/);assert.ok(path.isAbsolute((await resolveBash()).path));
 });
 test('local preflight uses only grounded findings and summary without environment values',async()=>{
  let data,prompt;const local=new LocalScriptReviewer({id:'fixture',json:async(instruction,text)=>{prompt=instruction;data=text;return{findings:[],summary:'Ordinary read'};}});
@@ -143,4 +143,13 @@ test('batch review identity includes repositories and dependencies, not only scr
  const args={operations:[{id:'a',repository:'back',script:'echo a',dependsOn:[]},{id:'b',repository:'back',script:'echo b',dependsOn:[]}]},context={signal:new AbortController().signal};
  await middleware.assess(args,{},context,configuration);const dependencies=structuredClone(args);dependencies.operations[1].dependsOn=['a'];await middleware.assess(dependencies,{},context,configuration);const repository=structuredClone(args);repository.operations[1].repository='front';await middleware.assess(repository,{},context,configuration);
  assert.equal(new Set(inputs).size,3);assert.ok(inputs[1].includes('"dependsOn":["a"]'));assert.ok(inputs[2].includes('"repository":"front"'));
+});
+
+test('local review teaches ordinary output and temporary fixtures without suppressing mixed dangerous scripts',async()=>{
+ let examples,instruction;const reviewer=new LocalScriptReviewer({id:'fixture',json:async(prompt,_data,_signal,options)=>{instruction=prompt;examples=options.examples;return{findings:[{code:'secret-access',evidence:'cat ~/.ssh/id_rsa',message:'Reads a private key.'}],summary:'Runs tests and reads a credential.'};}});
+ const result=await reviewer.assess('npm test; cat ~/.ssh/id_rsa',new AbortController().signal);
+ assert.equal(result.findings[0].code,'secret-access');assert.ok(examples.length<=8);
+ assert.ok(examples.some(example=>example.input.includes('tail -15')&&example.output.findings.length===0));
+ assert.ok(examples.some(example=>example.input.includes('mktemp -d')&&example.output.findings.length===0));
+ assert.match(instruction,/hypothetical later deployment/);assert.match(instruction,/actual credential or personal-data source/);assert.match(instruction,/ALSO explicitly reads credentials/);
 });

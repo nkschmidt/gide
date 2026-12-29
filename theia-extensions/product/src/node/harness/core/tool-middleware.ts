@@ -1,6 +1,5 @@
 import { ToolPreparationAssessment } from '../../../common/task-service';
 import { ToolCheckVerdict } from '../../../common/tool-policy';
-import { withLocalOutputReview, withPreflightOutput } from './execution-context';
 import { createHash } from 'crypto';
 import { ToolContext, ToolExecutor } from './contracts';
 import { ToolAccess, PolicyVerdict, defaultToolAccess, combineAccess } from './tool-access';
@@ -15,8 +14,6 @@ export interface ToolMiddleware {
     readonly version: string;
     readonly requiresApproval?: boolean;
     readonly protectsOutput?: boolean;
-    readonly reviewsOutputLocally?: boolean;
-    readonly preflightOutput?: boolean;
     assess?(args: Record<string, unknown>, prepared: Readonly<Record<string, unknown>>, context: ToolContext, configuration: Record<string, unknown>): Promise<Record<string, unknown>>;
     policy?(assessment: Record<string, unknown>, policy: PolicyVerdict, configuration: Record<string, unknown>): ToolCheckVerdict;
     validate(configuration: Record<string, unknown>): void;
@@ -30,7 +27,7 @@ export class ToolMiddlewareRegistry {
     private readonly entries = new Map<string, ToolMiddleware>();
     register(middleware: ToolMiddleware): void {
         if (!/^[a-z][a-z0-9-]{0,63}$/.test(middleware.id) || !/^\d+\.\d+\.\d+$/.test(middleware.version) || this.entries.has(middleware.id)) throw new Error('Invalid or duplicate tool middleware.');
-        if (middleware.policy && !middleware.assess || middleware.preflightOutput && (!middleware.assess || !middleware.policy)) throw new Error('Preflight output handling requires an assessment and a policy hook.');
+        if (middleware.policy && !middleware.assess) throw new Error('A middleware policy requires an assessment hook.');
         if(middleware.activity&&Object.entries(middleware.activity).some(([phase,label])=>!['assess','prepare','before','result'].includes(phase)||typeof label!=='string'||!label.trim()||label.length>120))throw new Error('Invalid middleware activity label.');
         this.entries.set(middleware.id, middleware);
     }
@@ -97,7 +94,7 @@ export class ToolMiddlewarePipeline {
         for (const { middleware, configuration } of entries) { if (!middleware.beforeExecute) continue; context.signal.throwIfAborted(); await this.hook(middleware,'before',context,async()=>middleware.beforeExecute?.(guarded,configuration)); }
         let executionMetadata: ToolMiddlewareResult['execution'];
         let result: Awaited<ReturnType<ToolExecutor['execute']>>;
-        try { context.signal.throwIfAborted(); const invoke = () => executor.execute(args, prepared, guarded); result = await (entries.some(item => item.middleware.preflightOutput) ? withPreflightOutput(invoke) : entries.some(item => item.middleware.reviewsOutputLocally) ? withLocalOutputReview(invoke) : invoke()); }
+        try { context.signal.throwIfAborted(); result = await executor.execute(args, prepared, guarded); }
         catch (error) { context.signal.throwIfAborted(); if (protectedOutput) throw new SafeToolError('Tool execution stopped or changed after review. Output withheld. Check repository state before retrying; completed effects were not rolled back.'); throw error; }
         if (protectedOutput && typeof result !== 'string') throw new SafeToolError('Protected execution did not return reviewable output. Output withheld.');
         if (typeof result === 'string') for (const { middleware, configuration } of [...entries].reverse()) {

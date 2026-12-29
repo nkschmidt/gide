@@ -8,7 +8,7 @@ import { ToolCheckVerdict } from '../../../common/tool-policy';
 /** Preflight-only assessment. Core composes its verdict with policy; no output inference occurs. */
 export class LocalModelReviewMiddleware implements ToolMiddleware {
     readonly activity = {assess:'Local review'} as const;
-    readonly id = 'local-model-review'; readonly version = '7.0.0'; readonly preflightOutput = true;
+    readonly id = 'local-model-review'; readonly version = '9.0.0';
     constructor(private readonly reviewer: ScriptReviewer = new LocalScriptReviewer()) { }
     validate(configuration: Record<string, unknown>): void {
         const validName = (value: unknown) => typeof value === 'string' && /^[a-z][a-zA-Z0-9_]{0,63}$/.test(value) && !['constructor', 'prototype'].includes(value);

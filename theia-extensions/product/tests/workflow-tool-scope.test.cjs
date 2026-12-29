@@ -14,7 +14,7 @@ async function fixture(t,steps,respond,count=3,ask=false){
 }
 test('a thousand registered tools yield only the selected schemas plus support; guessed excluded calls never execute',async t=>{
  let turn=0;let denied;const f=await fixture(t,[step('research',['tool_1'])],async(messages,tools)=>{
-  assert.deepEqual(tools.map(x=>x.name).sort(),['ask_user','tool_1','workflow_ready','workflow_report','workflow_revise','workflow_request_tools'].sort());
+  assert.deepEqual(tools.map(x=>x.name).sort(),['ask_user','tool_1','workflow_ready','workflow_report','workflow_revise','workflow_request_tools','workflow_decide'].sort());
   if(++turn===1)return call('tool_2');if(turn===2){denied=messages.filter(m=>m.role==='tool').at(-1).text;return call('tool_1');}return call('workflow_report',report);
  },1000);f.runtime.send(f.task.id,'Start','one');await until(()=>f.store.task(f.task.id).state==='waiting_workflow');assert.deepEqual(f.executed,[1]);assert.match(denied,/not enabled for the current workflow step/);
 });

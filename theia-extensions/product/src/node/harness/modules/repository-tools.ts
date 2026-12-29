@@ -1,6 +1,6 @@
 import { registeredRepositories as repositories, repositoryWorkspace } from './repository-registration';
 import { canonical, jsonProgress, ToolProgressReporter } from '../core/tool-progress';
-import { currentEnvironment } from '../../environments/execution-environment';
+import { currentEnvironment } from '../core/execution-context';
 import { registerFileOccurrences } from './file-occurrences';
 import { searchWithRipgrep, SearchFile } from './ripgrep-search';
 import { scopeAccess } from '../core/tool-access';

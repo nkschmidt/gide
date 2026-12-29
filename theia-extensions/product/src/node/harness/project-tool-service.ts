@@ -1,6 +1,6 @@
 import { methodRef } from '../../common/tool-methods';
 import { ToolDefinitionSource, ToolAccessSettingsStore } from './core/tool-definitions';
-import { EnvironmentResolver } from '../environments/execution-environment';
+import { ToolEnvironments } from './core/tool-environments';
 import { governedDataDirectory } from '../data-directory';
 import { MethodsImplementation } from './implementations/methods';
 import { scopeAccess } from './core/tool-access';
@@ -23,7 +23,7 @@ export class ProjectTools implements ProjectToolService {
     readonly implementations = new ImplementationRegistry();
     readonly executions: ToolExecutionService;
     readonly executors: ExecutorRegistry;
-    constructor(private readonly registry: ToolRegistry, private readonly policies: ToolPolicies, file = governedDataDirectory('runtime', 'executions.sqlite'), executors?: ExecutorRegistry, private readonly environments?: EnvironmentResolver, catalog?: { definitions?: ToolDefinitionSource; accessSettings?: ToolAccessSettingsStore }) {
+    constructor(private readonly registry: ToolRegistry, private readonly policies: ToolPolicies, file = governedDataDirectory('runtime', 'executions.sqlite'), executors?: ExecutorRegistry, private readonly environments?: ToolEnvironments, catalog?: { definitions?: ToolDefinitionSource; accessSettings?: ToolAccessSettingsStore }) {
         this.executors = executors || new ExecutorRegistry();
         if (!executors) { this.executors.register(new LocalProcessExecutor(join(dirname(file), 'tool-home'))); this.executors.register(new TypeScriptHandlerExecutor(join(dirname(file), 'ts-handler-home'))); }
         this.repository = new ProjectToolRepository(this.implementations, registry, join(dirname(file), 'tool-catalog'), catalog?.definitions, catalog?.accessSettings); this.executions = new ToolExecutionService(this.repository, this.executors, new ExecutionStore(file), environments, context => registry.context(context));
@@ -57,7 +57,7 @@ export class ProjectTools implements ProjectToolService {
         await this.registry.refreshProject(project); await this.policies.initialize(project); return saved;
     }
     async resetPolicy(project: string, id: string, revision: string): Promise<SavedTool> { const saved = await this.repository.resetPolicy(project, id, revision); await this.registry.refreshProject(await this.repository.project(project)); return saved; }
-    async plan(project: string, id: string, method?: string, inputs?: Record<string, unknown>, environment?: string): Promise<ToolPlan> { const saved = await this.repository.executable(project, id, method); if (saved.tool.policy.execute === 'deny') throw new SafeToolError('Execution is disabled by this tool policy.'); if (saved.tool.implementation.executor === 'handler') throw new SafeToolError('Invoke installed handlers through the task runtime with their declared parameters.'); const profiles = this.environments ? (await this.environments.repository.list(project)) : []; if (profiles.length && !environment) throw new SafeToolError('Choose an environment for this run.'); return this.executions.plan(project, id, method, inputs, environment && this.environments ? await this.environments.repository.snapshot(project, environment) : undefined); }
+    async plan(project: string, id: string, method?: string, inputs?: Record<string, unknown>, environment?: string): Promise<ToolPlan> { const saved = await this.repository.executable(project, id, method); if (saved.tool.policy.execute === 'deny') throw new SafeToolError('Execution is disabled by this tool policy.'); if (saved.tool.implementation.executor === 'handler') throw new SafeToolError('Invoke installed handlers through the task runtime with their declared parameters.'); const profiles = this.environments ? (await this.environments.profiles(project)) : []; if (profiles.length && !environment) throw new SafeToolError('Choose an environment for this run.'); return this.executions.plan(project, id, method, inputs, environment && this.environments ? await this.environments.snapshot(project, environment) : undefined); }
     async start(plan: ToolPlan): Promise<ToolJob> { const saved = await this.repository.executable(plan.project, plan.tool.id, plan.method); if (saved.tool.policy.execute === 'deny') throw new SafeToolError('Execution is disabled by this tool policy.'); return this.executions.start(plan); }
     jobs(project: string): Promise<ToolJob[]> { return this.executions.jobs(project); }
     cancel(project: string, id: string): Promise<void> { return this.executions.cancel(project, id); }

@@ -18,8 +18,9 @@ export function conversationInteraction(request:InteractionRequest):Conversation
     if(request.question){blocks.push({kind:'markdown',text:request.question.question});for(const option of request.question.options)if(option.description)blocks.push({kind:'text',text:option.label+' — '+option.description});}
     if(request.toolAccess)blocks.push({kind:'markdown',text:request.toolAccess.reason},{kind:'details',title:'Requested step tools',blocks:request.toolAccess.tools.map(tool=>({kind:'text',text:tool.label+' — '+tool.description}))});
     if(request.tool)blocks.push({kind:'details',title:'Proposed tool definition',blocks:[code(request.tool)]});
-    if(request.review)blocks.push({kind:'details',title:'Review details',blocks:[code(request.review)]});
-    return{id:'interaction:'+request.id,createdAt:request.createdAt,role:'system',kind:'interaction',title:({question:'Question',workflow_selection:'Choose how to proceed',workflow_tools:'Enable tools for this step',workflow_approval:'Review result',action_approval:'Approve action',tool_proposal:'Proposed tool'})[request.kind],status:request.state,blocks,actions};
+    if(request.kind==='workflow_decision'&&request.review){blocks.push({kind:'markdown',text:String(request.review.title||'')},{kind:'markdown',text:String(request.review.summary||'')});if(Array.isArray(request.review.artifacts)&&request.review.artifacts.length)blocks.push({kind:'details',title:'Decision artifacts',blocks:request.review.artifacts.map((artifact:unknown)=>code(artifact))});}
+    else if(request.review)blocks.push({kind:'details',title:'Review details',blocks:[code(request.review)]});
+    return{id:'interaction:'+request.id,createdAt:request.createdAt,role:'system',kind:'interaction',title:({question:'Question',workflow_selection:'Choose how to proceed',workflow_tools:'Enable tools for this step',workflow_approval:'Review result',workflow_decision:'Review step decision',action_approval:'Approve action',tool_proposal:'Proposed tool'})[request.kind],status:request.state,blocks,actions};
 }
 /** Cached pages cannot keep controls active after the authoritative pending set changes. */
 export const conversationPending=(snapshot:TaskSnapshot,request:InteractionRequest):boolean=>request.state==='pending'&&(!snapshot.pendingInteractionIds||snapshot.pendingInteractionIds.includes(request.id));

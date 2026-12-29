@@ -5,7 +5,8 @@ import { observeLocalInference } from './local-inference';
 import { TaskLifecycleFailure } from './task-lifecycle';
 import { ActionJournal } from './action-journal';
 import { attemptInstructions } from './attempt-context';
-import { currentEnvironment } from './execution-context';
+import { currentEnvironment, withoutEnvironment } from './execution-context';
+import { runToolEnvironment } from './tool-environments';
 import { ScopedExecutionApprovals } from './execution-approvals';
 import { TaskCompletionPolicy, ResultCompletionPolicy } from './task-completion';
 import { performance } from 'perf_hooks';
@@ -183,7 +184,7 @@ export class TaskRuntime {
         if (typeof text !== 'string' || text.length > 32000) throw new Error('Draft is too long.');
         const task = this.openTask(taskId); task.draft = text; this.store.putTask(task);
     }
-    private pendingQuestion(taskId: string): InteractionRequest | undefined { return this.store.interactions(taskId).find(item => ['question', 'tool_proposal', 'workflow_selection', 'workflow_tools'].includes(item.kind) && item.state === 'pending'); }
+    private pendingQuestion(taskId: string): InteractionRequest | undefined { return this.store.interactions(taskId).find(item => ['question', 'tool_proposal', 'workflow_selection', 'workflow_tools', 'workflow_decision'].includes(item.kind) && item.state === 'pending'); }
     private openTask(taskId: string): Task {
         if(this.stopping)throw new Error('The task runtime is stopping.');
         const task = this.store.task(taskId);
@@ -206,7 +207,7 @@ export class TaskRuntime {
         if (this.store.messages(taskId).some(message => message.id === messageId)) return;
         this.openTask(taskId);
         const question = this.pendingQuestion(taskId);
-        if (question) { if (question.kind !== 'question') throw new Error(question.kind === 'workflow_tools' ? 'Review the requested step tools above first.' : question.kind === 'workflow_selection' ? 'Select a workflow in the choice above first.' : 'Save or reject the pending tool proposal first.'); this.answerInteractionQuestion(question.id, { text }, messageId, origin); return; }
+        if (question) { if (question.kind !== 'question') throw new Error(question.kind === 'workflow_decision' ? 'Approve or deny the pending step decision first.' : question.kind === 'workflow_tools' ? 'Review the requested step tools above first.' : question.kind === 'workflow_selection' ? 'Select a workflow in the choice above first.' : 'Save or reject the pending tool proposal first.'); this.answerInteractionQuestion(question.id, { text }, messageId, origin); return; }
         this.ensureIdle(taskId);
         // The configured output hook currently enforces only size limits.
         const safe = this.filter.filter(text.trim());
@@ -234,9 +235,11 @@ export class TaskRuntime {
     /** User-requested standalone invocation uses exactly the model tool execution path. */
     invoke(taskId:string,tool:string,args:Record<string,unknown>):void {
         this.ensureIdle(taskId);
+        const { environment, ...parameters } = args;
+        if (environment !== undefined && typeof environment !== 'string') throw new SafeToolError('Choose an environment for this action.');
         const run=this.store.transaction(()=>{
             const task=this.store.task(taskId);const started=this.newRun(task,'action');
-            this.store.putAction({id:randomUUID(),taskId,runId:started.id,callId:randomUUID(),...this.tools.canonicalCall(tool,task.projectPath),args,reason:`Run ${tool} through its installed policies. This standalone action does not call the external model.`,state:'requested',createdAt:Date.now(),updatedAt:Date.now()});
+            this.store.putAction({id:randomUUID(),taskId,runId:started.id,callId:randomUUID(),...this.tools.canonicalCall(tool,task.projectPath),...(typeof environment === 'string' ? {environmentId:environment} : {}),args:parameters,reason:`Run ${tool} through its installed policies. This standalone action does not call the external model.`,state:'requested',createdAt:Date.now(),updatedAt:Date.now()});
             return started;
         });this.schedule(run);
     }
@@ -263,7 +266,7 @@ export class TaskRuntime {
     }
     async respondInteraction(id: string, response: InteractionResponse): Promise<void> {
         const request = this.store.interaction(id);
-        if (request.kind === 'tool_proposal' || request.kind === 'workflow_selection' || request.kind === 'workflow_tools') { await this.respondToolInteraction(request, response); return; }
+        if (request.kind === 'tool_proposal' || request.kind === 'workflow_selection' || request.kind === 'workflow_tools' || request.kind === 'workflow_decision') { await this.respondToolInteraction(request, response); return; }
         if (request.kind === 'question') { this.answerInteractionQuestion(id, response as QuestionAnswer); return; }
         if (!response || !('approved' in response) || typeof response.approved !== 'boolean' || Object.keys(response).length !== 1) throw new Error('Choose approve or deny.');
         if (request.state === 'answered' && JSON.stringify(request.response) === JSON.stringify(response)) return;
@@ -295,27 +298,31 @@ export class TaskRuntime {
         try {
             const context = this.tools.context({ projectPath: task.projectPath, signal: AbortSignal.timeout(15000), taskId: task.id, runId: run.id });
             new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
-            this.assertWorkflowAction(action);
-            const operation = analyzeToolAction(registration.access, action.args, action.prepared || {});
-            this.assertIntentAction(this.store.task(task.id), operation);
-            if (action.operation && JSON.stringify(action.operation) !== JSON.stringify(operation)) throw new SafeToolError('Tool operation semantics changed during review. Request this proposal again.');
-            const verdict = this.middlewarePolicy(executor, await evaluateToolPolicy(this.policy, action, this.tools.registration(action.tool, task.projectPath, action.method).access, executor, {...context,approvalSettings:this.store.task(task.id).approvalSettings}), action);
-            if (this.tools.registration(action.tool, task.projectPath, action.method).revision !== registration.revision) throw new SafeToolError('Tool manifest changed during review. Request this proposal again.');
-            if (verdict.decision === 'deny' || (action.authorization && JSON.stringify(action.authorization) !== JSON.stringify(verdict))) throw new SafeToolError('Tool policy changed while this proposal was waiting. Stop and request a new proposal under the current policy.');
-            const result = this.filter.filter(await executor.respond(request, response, context));
-            // A user may stop the task while a response is being persisted. Never restart it then.
-            if (this.store.interaction(request.id).state !== 'pending') return;
-            this.store.transaction(() => {
-                request.state = 'answered'; request.response = response; request.result = result; request.resolvedAt = Date.now(); this.store.putInteraction(request);
-                action.state = 'succeeded'; action.result = result; action.progress = captureToolProgress(executor, action, result, this.store.task(action.taskId), true, true); action.updatedAt = Date.now(); this.putAction(action); this.toolResult(action, result);
-                run.state = 'running'; run.waitingFor = undefined; run.outcome = undefined; run.updatedAt = Date.now(); this.store.putRun(run);
-                const latest = this.store.task(task.id);
-                latest.state = 'running'; latest.updatedAt = Date.now(); if (latest.workflow) latest.workflow.waitingFor = undefined; this.store.putTask(latest);
-                if (request.kind === 'workflow_tools') this.store.putMessage({ id: `tool-access:${request.id}`, taskId: task.id, runId: run.id, role: 'user', text: 'approved' in response && response.approved ? `Enabled for this step: ${request.toolAccess!.tools.map(item => item.label).join(', ')}.` : 'Kept the current step tools.', createdAt: Date.now(), localOnly: true });
-                if (request.kind === 'workflow_selection') this.store.putMessage({ id: `selection:${request.id}`, taskId: task.id, runId: run.id, role: 'user', text: JSON.parse(result).text, createdAt: Date.now() });
-                this.store.event(task.id, run.id, 'interaction.answered', { interactionId: request.id });
+            await this.bindEnvironment(action, context);
+            const resume = await runToolEnvironment(this.tools.environments, task.projectPath, action.environment, context.signal, async () => {
+                this.assertWorkflowAction(action);
+                const operation = analyzeToolAction(registration.access, action.args, action.prepared || {});
+                this.assertIntentAction(this.store.task(task.id), operation);
+                if (action.operation && JSON.stringify(action.operation) !== JSON.stringify(operation)) throw new SafeToolError('Tool operation semantics changed during review. Request this proposal again.');
+                const verdict = this.middlewarePolicy(executor, await evaluateToolPolicy(this.policy, action, this.tools.registration(action.tool, task.projectPath, action.method).access, executor, {...context,approvalSettings:this.store.task(task.id).approvalSettings}), action);
+                if (this.tools.registration(action.tool, task.projectPath, action.method).revision !== registration.revision) throw new SafeToolError('Tool manifest changed during review. Request this proposal again.');
+                if (verdict.decision === 'deny' || (action.authorization && JSON.stringify(action.authorization) !== JSON.stringify(verdict))) throw new SafeToolError('Tool policy changed while this proposal was waiting. Stop and request a new proposal under the current policy.');
+                const result = this.filter.filter(this.protectEnvironmentResult(await executor.respond!(request, response, context)));
+                // A user may stop the task while a response is being persisted. Never restart it then.
+                if (this.store.interaction(request.id).state !== 'pending') return;
+                this.store.transaction(() => {
+                    request.state = 'answered'; request.response = response; request.result = result; request.resolvedAt = Date.now(); this.store.putInteraction(request);
+                    action.state = 'succeeded'; action.result = result; action.progress = captureToolProgress(executor, action, result, this.store.task(action.taskId), true, true); action.updatedAt = Date.now(); this.putAction(action); this.toolResult(action, result);
+                    run.state = 'running'; run.waitingFor = undefined; run.outcome = undefined; run.updatedAt = Date.now(); this.store.putRun(run);
+                    const latest = this.store.task(task.id);
+                    latest.state = 'running'; latest.updatedAt = Date.now(); if (latest.workflow) latest.workflow.waitingFor = undefined; this.store.putTask(latest);
+                    if (request.kind === 'workflow_tools') this.store.putMessage({ id: `tool-access:${request.id}`, taskId: task.id, runId: run.id, role: 'user', text: 'approved' in response && response.approved ? `Enabled for this step: ${request.toolAccess!.tools.map(item => item.label).join(', ')}.` : 'Kept the current step tools.', createdAt: Date.now(), localOnly: true });
+                    if (request.kind === 'workflow_selection') this.store.putMessage({ id: `selection:${request.id}`, taskId: task.id, runId: run.id, role: 'user', text: JSON.parse(result).text, createdAt: Date.now() });
+                    this.store.event(task.id, run.id, 'interaction.answered', { interactionId: request.id });
+                });
+                return true;
             });
-            this.schedule(run);
+            if (resume) this.schedule(run);
         } finally { this.resolvingInteractions.delete(request.id); }
     }
     private answerInteractionQuestion(id: string, answer: QuestionAnswer, messageId?: string, origin?:MessageOrigin): void {
@@ -385,7 +392,7 @@ export class TaskRuntime {
         run.ownerId=this.ownerId;this.store.putRun(run);
         const controller = new AbortController(); this.controllers.set(run.taskId, controller);
         // Run independently of the RPC call and browser connection.
-        const completion = this.drive(run.id, controller.signal).catch(() => { /* drive persists a safe error before returning. */ }).finally(() => { this.taskContext.cancelBackground(run.taskId); if (this.controllers.get(run.taskId) === controller) this.controllers.delete(run.taskId); if (this.running.get(run.taskId) === completion) this.running.delete(run.taskId); });
+        const completion = withoutEnvironment(() => this.drive(run.id, controller.signal).catch(() => { /* drive persists a safe error before returning. */ }).finally(() => { this.taskContext.cancelBackground(run.taskId); if (this.controllers.get(run.taskId) === controller) this.controllers.delete(run.taskId); if (this.running.get(run.taskId) === completion) this.running.delete(run.taskId); }));
         this.running.set(run.taskId, completion);
     }
     private current(runId: string, signal: AbortSignal): Run {
@@ -399,6 +406,20 @@ export class TaskRuntime {
         this.store.event(task.id, run.id, `run.${state}`, error ? { error } : {});
     }
     private toolResult(action: Action, result: string): void { new ActionJournal(this.store).result(action,result); }
+    private async bindEnvironment(action: Action, context: ToolContext): Promise<void> {
+        if (!action.environmentId) return;
+        if (!this.tools.environments) throw new SafeToolError('The selected environment is unavailable. Request a fresh action.');
+        const snapshot = await this.tools.environments.snapshot(context.projectPath, action.environmentId);
+        if (action.environment && (snapshot.id !== action.environment.id || snapshot.revision !== action.environment.revision)) throw new SafeToolError('Environment changed after preparation. Request a fresh action.');
+        action.environment = snapshot; context.environment = snapshot;
+    }
+    private protectEnvironmentResult(value: string): string {
+        const scope = currentEnvironment();
+        if (!scope?.secrets.length) return value;
+        // Keep structured results valid while masking known values in strings and keys.
+        const sanitize = (item: unknown): unknown => typeof item === 'string' ? scope.mask(item) : Array.isArray(item) ? item.map(sanitize) : item && typeof item === 'object' ? Object.fromEntries(Object.entries(item).map(([key,entry]) => [scope.mask(key),sanitize(entry)])) : item;
+        try { return JSON.stringify(sanitize(JSON.parse(value))); } catch { return scope.mask(value); }
+    }
     private async dispatch(action: Action, signal: AbortSignal, options: { prepareOnly?: boolean; results?: Map<string, string> } = {}): Promise<boolean> {
         const publish = (result: string) => options.results ? options.results.set(action.id, result) : this.toolResult(action, result);
         const run = this.current(action.runId, signal); const task = this.store.task(action.taskId);
@@ -431,75 +452,69 @@ export class TaskRuntime {
                 if (this.tools.registration(action.tool, task.projectPath, action.method).revision !== registration.revision) throw new SafeToolError('Tool manifest changed during preparation. Request this action again.');
                 return this.middlewarePolicy(executor, verdict, action);
             };
-            if (executor.available && !executor.available(context)) throw new Error('This tool is not available in this task.');
-            if (this.tools.environments && action.environmentId) {
-                const snapshot = await this.tools.environments.snapshot(task.projectPath, action.environmentId);
-                if (action.environment && snapshot.revision !== action.environment.revision) throw new SafeToolError('Environment changed after preparation. Request a fresh action.');
-                action.environment = snapshot; context.environment = snapshot;
-            }
-            const args = action.args;
-            if (!action.prepared) {
-                const { prepared, review, assessments } = await timing.measure('tool.prepare', () => observeLocalInference(timing,()=>this.middleware.prepare(executor,args,context))); this.current(run.id, signal);
-                action.operation = analyzeToolAction(registration.access, args, prepared); action.prepared = prepared; action.assessments = assessments;
+            await this.bindEnvironment(action, context);
+            return await runToolEnvironment(this.tools.environments, task.projectPath, action.environment, signal, async () => {
+                if (executor.available && !executor.available(context)) throw new Error('This tool is not available in this task.');
+                const args = action.args;
+                if (!action.prepared) {
+                    const { prepared, review, assessments } = await timing.measure('tool.prepare', () => observeLocalInference(timing,()=>this.middleware.prepare(executor,args,context))); this.current(run.id, signal);
+                    action.operation = analyzeToolAction(registration.access, args, prepared); action.prepared = prepared; action.assessments = assessments;
+                    const verdict = await timing.measure('tool.policy', () => evaluate()); this.current(run.id, signal);
+                    action.review = this.middleware.review(executor, review, verdict, action.assessments);
+                    if (action.environment) action.review.environment = structuredClone(action.environment);
+                    action.authorization = verdict;
+                    if (verdict.decision === 'deny') throw new SafeToolError('This action is blocked by project policy. Review its access rules in Tools.');
+                    if (verdict.decision === 'ask') { this.store.transaction(() => {
+                        action.state = 'awaiting_approval'; action.updatedAt = Date.now(); this.putAction(action);
+                        const approval = { id: randomUUID(), actionId: action.id, state: 'pending' as const, fingerprint: this.fingerprint(action), createdAt: Date.now() }; this.store.putApproval(approval);
+                        const request = this.interactions.create({ key: `approval:${approval.id}`, taskId: action.taskId, runId: run.id, actionId: action.id, approvalId: approval.id, kind: 'action_approval', review: action.review });
+                        run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
+                        this.finish(run, 'awaiting_approval'); this.store.event(action.taskId, run.id, 'action.awaiting_approval', { actionId: action.id });
+                    }); return false; }
+                    this.putAction(action);
+                }
                 const verdict = await timing.measure('tool.policy', () => evaluate()); this.current(run.id, signal);
-                action.review = this.middleware.review(executor, review, verdict, action.assessments);
-                if (action.environment) action.review.environment = structuredClone(action.environment);
-                action.authorization = verdict;
-                if (verdict.decision === 'deny') throw new SafeToolError('This action is blocked by project policy. Review its access rules in Tools.');
-                if (verdict.decision === 'ask') { this.store.transaction(() => {
-                    action.state = 'awaiting_approval'; action.updatedAt = Date.now(); this.putAction(action);
-                    const approval = { id: randomUUID(), actionId: action.id, state: 'pending' as const, fingerprint: this.fingerprint(action), createdAt: Date.now() }; this.store.putApproval(approval);
-                    const request = this.interactions.create({ key: `approval:${approval.id}`, taskId: action.taskId, runId: run.id, actionId: action.id, approvalId: approval.id, kind: 'action_approval', review: action.review });
-                    run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
-                    this.finish(run, 'awaiting_approval'); this.store.event(action.taskId, run.id, 'action.awaiting_approval', { actionId: action.id });
-                }); return false; }
-                this.putAction(action);
-            }
-            const verdict = await timing.measure('tool.policy', () => evaluate()); this.current(run.id, signal);
-            if (action.authorization && JSON.stringify(action.authorization) !== JSON.stringify(verdict)) throw new SafeToolError('Tool policy changed after this action was prepared. Request the action again under the current policy.');
-            if (verdict.decision === 'deny') throw new SafeToolError('This action is no longer allowed by project policy.');
-            if (verdict.decision === 'ask') {
-                if (!action.authorization) throw new SafeToolError('This action has no current authorization. Request it again.');
-                const approved = this.store.approvals(action.id).find(item => item.state === 'approved' && item.fingerprint === this.fingerprint(action));
-                if (!approved) {action.state='awaiting_approval';this.putAction(action);return false;}
-            }
-            if (options.results && (executor.concurrency !== 'parallel-read' || executor.turnControl || executor.interaction || executor.middleware?.length || !action.operation || !isReadOnly(action.operation))) throw new SafeToolError('This implementation cannot execute as a shared read.');
-            if (options.prepareOnly) {action.state='requested';action.updatedAt=Date.now();this.putAction(action);return true;}
-            action.state = 'running'; action.updatedAt = Date.now(); this.putAction(action); this.store.event(action.taskId, run.id, 'action.running', { actionId: action.id });
-            new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
-            const execution = await this.executions.run({ taskExecutionId:task.executionId, project: task.projectPath, taskId: task.id, runId: run.id, actionId: action.id, toolName: action.tool, method: action.method, environment: action.environment }, signal, async handle => {
-                action.executionId = handle.id; this.putAction(action);
-                const perform = () => observeLocalInference(timing,async () => {
-                    const value = await timing.measure('tool.execute', () => this.middleware.execute(executor, args, action.prepared!, { ...context, signal: handle.signal, executionId: handle.id, execution: handle }, action.assessments));
-                    const scope = currentEnvironment();
-                    if (typeof value !== 'string' || !scope?.secrets.length) return value;
-                    // Structured results stay valid JSON; replace known values in each string field.
-                    const sanitize = (item: unknown): unknown => typeof item === 'string' ? scope.mask(item) : Array.isArray(item) ? item.map(sanitize) : item && typeof item === 'object' ? Object.fromEntries(Object.entries(item).map(([key,entry]) => [scope.mask(key),sanitize(entry)])) : item;
-                    try { return JSON.stringify(sanitize(JSON.parse(value))); } catch { return scope.mask(value); }
+                if (action.authorization && JSON.stringify(action.authorization) !== JSON.stringify(verdict)) throw new SafeToolError('Tool policy changed after this action was prepared. Request the action again under the current policy.');
+                if (verdict.decision === 'deny') throw new SafeToolError('This action is no longer allowed by project policy.');
+                if (verdict.decision === 'ask') {
+                    if (!action.authorization) throw new SafeToolError('This action has no current authorization. Request it again.');
+                    const approved = this.store.approvals(action.id).find(item => item.state === 'approved' && item.fingerprint === this.fingerprint(action));
+                    if (!approved) {action.state='awaiting_approval';this.putAction(action);return false;}
+                }
+                if (options.results && (executor.concurrency !== 'parallel-read' || executor.turnControl || executor.interaction || executor.middleware?.length || !action.operation || !isReadOnly(action.operation))) throw new SafeToolError('This implementation cannot execute as a shared read.');
+                if (options.prepareOnly) {action.state='requested';action.updatedAt=Date.now();this.putAction(action);return true;}
+                action.state = 'running'; action.updatedAt = Date.now(); this.putAction(action); this.store.event(action.taskId, run.id, 'action.running', { actionId: action.id });
+                new WorkflowToolScope(this.tools).assert(action.tool, this.store.task(task.id), context, action.method);
+                const execution = await this.executions.run({ taskExecutionId:task.executionId, project: task.projectPath, taskId: task.id, runId: run.id, actionId: action.id, toolName: action.tool, method: action.method, environment: action.environment }, signal, async handle => {
+                    action.executionId = handle.id; this.putAction(action);
+                    const perform = () => observeLocalInference(timing,async () => {
+                        const value = await timing.measure('tool.execute', () => this.middleware.execute(executor, args, action.prepared!, { ...context, signal: handle.signal, executionId: handle.id, execution: handle }, action.assessments));
+                        return typeof value === 'string' ? this.protectEnvironmentResult(value) : value;
+                    });
+                    const value = await perform();
+                    return typeof value === 'string' ? this.filter.filter(value) : value;
                 });
-                const value = action.environment && this.tools.environments ? await this.tools.environments.run(task.projectPath, action.environment, handle.signal, perform) : await perform();
-                return typeof value === 'string' ? this.filter.filter(value) : value;
+                const raw = execution.value; this.current(run.id, signal);
+                if (options.results && typeof raw !== 'string') throw new SafeToolError('Shared reads must return data, not interactions.');
+                if (typeof raw !== 'string') {
+                    this.store.transaction(() => {
+                        const workflow = this.store.task(task.id).workflow;
+                        const request = this.interactions.create({ key: `question:${action.id}`, taskId: task.id, runId: run.id, actionId: action.id, ...raw, ...(workflow ? { workflowRunId: workflow.instanceId, stepId: workflow.steps[workflow.index]?.id, revision: workflow.revision } : {}) });
+                        action.state = 'waiting'; action.updatedAt = Date.now(); this.putAction(action);
+                        run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
+                        if (workflow) { workflow.waitingFor = request.id; task.workflow = workflow; this.store.putTask(task); }
+                        this.finish(run, 'waiting_input');
+                    }); return false;
+                }
+                const result = this.filter.filter(raw);
+                const nativeState = this.executions.get(task.projectPath, execution.id)?.state;
+                const semantic = executor.results?.outcome?.({ ...action, result });
+                if (semantic && !['succeeded','failed','cancelled'].includes(semantic.status)) throw new SafeToolError('Installed executor returned an invalid execution outcome.');
+                action.outcome = nativeState !== 'passed' ? { status: nativeState === 'cancelled' ? 'cancelled' : 'failed' } : semantic || { status: 'succeeded' };
+                action.progress = captureToolProgress(executor, action, result, this.store.task(task.id), action.outcome.status === 'succeeded');
+                this.store.transaction(() => { action.state = 'succeeded'; action.result = result; action.handoff=executor.results?.handoff?.(action); action.updatedAt = Date.now(); this.putAction(action); publish(result); this.store.event(action.taskId, run.id, 'action.succeeded', { actionId: action.id }); });
+                return true;
             });
-            const raw = execution.value; this.current(run.id, signal);
-            if (options.results && typeof raw !== 'string') throw new SafeToolError('Shared reads must return data, not interactions.');
-            if (typeof raw !== 'string') {
-                this.store.transaction(() => {
-                    const workflow = this.store.task(task.id).workflow;
-                    const request = this.interactions.create({ key: `question:${action.id}`, taskId: task.id, runId: run.id, actionId: action.id, ...raw, ...(workflow ? { workflowRunId: workflow.instanceId, stepId: workflow.steps[workflow.index]?.id, revision: workflow.revision } : {}) });
-                    action.state = 'waiting'; action.updatedAt = Date.now(); this.putAction(action);
-                    run.waitingFor = request.id; run.outcome = { kind: 'interaction', interactionId: request.id };
-                    if (workflow) { workflow.waitingFor = request.id; task.workflow = workflow; this.store.putTask(task); }
-                    this.finish(run, 'waiting_input');
-                }); return false;
-            }
-            const result = this.filter.filter(raw);
-            const nativeState = this.executions.get(task.projectPath, execution.id)?.state;
-            const semantic = executor.results?.outcome?.({ ...action, result });
-            if (semantic && !['succeeded','failed','cancelled'].includes(semantic.status)) throw new SafeToolError('Installed executor returned an invalid execution outcome.');
-            action.outcome = nativeState !== 'passed' ? { status: nativeState === 'cancelled' ? 'cancelled' : 'failed' } : semantic || { status: 'succeeded' };
-            action.progress = captureToolProgress(executor, action, result, this.store.task(task.id), action.outcome.status === 'succeeded');
-            this.store.transaction(() => { action.state = 'succeeded'; action.result = result; action.handoff=executor.results?.handoff?.(action); action.updatedAt = Date.now(); this.putAction(action); publish(result); this.store.event(action.taskId, run.id, 'action.succeeded', { actionId: action.id }); });
-            return true;
         } catch (error) {
             this.current(run.id, signal);
             this.interactions.invalidate(action.taskId, item => item.actionId === action.id);

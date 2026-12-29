@@ -22,6 +22,7 @@ const developmentTools: Record<string, string[]> = {
         "builtin.workflow#get"
     ],
     "study": [
+        "builtin.git#command",
         "builtin.shell#run",
         "builtin.repositories#list",
         "builtin.repositories#browse",
@@ -56,6 +57,15 @@ const developmentTools: Record<string, string[]> = {
         "builtin.changesets#progress"
     ],
     "implement": [
+        "builtin.shell#run",
+        "builtin.tools#list",
+        "builtin.tools#get",
+        "builtin.docker#connection",
+        "builtin.docker#read",
+        "builtin.docker#build",
+        "builtin.docker#run",
+        "builtin.docker#exec",
+        "builtin.docker#remove",
         "builtin.repositories#list",
         "builtin.repositories#browse",
         "builtin.files#search",
@@ -110,6 +120,8 @@ const developmentTools: Record<string, string[]> = {
         "builtin.changesets#progress"
     ],
     "commit": [
+        "builtin.tools#list",
+        "builtin.tools#get",
         "builtin.git#status",
         "builtin.git#command",
         "builtin.git#diff",
@@ -118,6 +130,9 @@ const developmentTools: Record<string, string[]> = {
         "builtin.changesets#progress"
     ],
     "pull-request": [
+        "builtin.git#command",
+        "builtin.tools#list",
+        "builtin.tools#get",
         "builtin.git#status",
         "builtin.git#pull_request",
         "builtin.github#pull_request",

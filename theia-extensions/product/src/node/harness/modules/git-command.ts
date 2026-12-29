@@ -11,6 +11,7 @@ import { SafeToolError, within } from './file-tools';
 import { git, gitRoot, gitState, repositoryAccess } from './git-tools';
 import { sourceIdentity } from './git-snapshot';
 import { runNative, nativeExecutable } from './native-process';
+import { nativeProcessResults } from './native-process-results';
 
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 // These families change repository boundaries/configuration or delegate to external programs.
@@ -38,13 +39,16 @@ export function gitArguments(value: unknown): string[] {
 }
 export function gitCategory(args: string[]): string { return analyzeGitCommand(args).category; }
 export class GitCommand implements ToolExecutor {
+    readonly results=nativeProcessResults;
     readonly concurrency = 'parallel-read' as const;
     constructor(private readonly authentication:GitAuthenticationSource=hostGitAuthentication) { }
     readonly access: ToolAccess = commandFlagAccess({ categories: [
         { id: 'read', label: 'Read repository state', defaultDecision: 'allow' }, { id: 'local', label: 'Change local Git state / other commands', defaultDecision: 'ask' },
-        { id: 'network', label: 'Fetch / pull / remote reads', defaultDecision: 'ask' }, { id: 'publish', label: 'Push changes', defaultDecision: 'ask' }, { id: 'destructive', label: 'Potential data loss / forced operations', defaultDecision: 'ask' }
+        { id: 'remote-read', label: 'Read remote references', defaultDecision: 'allow' },
+        { id: 'fetch', label: 'Fetch objects and update local references', defaultDecision: 'allow' },
+        { id: 'integrate', label: 'Pull and integrate into the working branch', defaultDecision: 'ask' }, { id: 'publish', label: 'Push changes', defaultDecision: 'ask' }, { id: 'destructive', label: 'Potential data loss / forced operations', defaultDecision: 'ask' }
     ], analyze: args => { const operation = analyzeGitCommand(gitArguments(args.arguments)); return { ...operation, resources: [{ type: 'repository-source', id: String(args.repository), change: isReadOnly(operation) ? 'read' as const : 'update' as const }] }; }, classify: args => analyzeGitCommand(gitArguments(args.arguments)).category });
-    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/network/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. Network operations use this computer’s configured Git credential helpers and SSH agent; account access and tool approval are separate. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Review status and the actual diff against the task base before staging or committing; task decisions belong to the workflow, not this adapter. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
+    readonly definition = { name: 'git', description: 'Run a Git subcommand with literal arguments inside a registered repository. Policy controls read/local/remote-read/fetch/integrate/publish/destructive categories. Additional flags are governed by the method’s Unrecognized command flags rule; Allow does not override command permissions or technical boundaries. Propose actionable Git operations with this tool instead of telling the user to execute them manually. Mutations usually require exact command approval. Network operations use this computer’s configured Git credential helpers and SSH agent; account access and tool approval are separate. No shell, path/config overrides, aliases, hooks, external diff/filter/merge handlers, interactive editors, repository management or submodules. A cwd is not host isolation. Review status and the actual diff against the task base before staging or committing; task decisions belong to the workflow, not this adapter. Result contains actual exit code, bounded output and state. Never claim success from user prose.', parameters: { type: 'object', properties: { repository: { type: 'string' }, arguments: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 } }, required: ['repository', 'arguments'], additionalProperties: false } };
     available(context: ToolContext): boolean { return context.purpose !== 'repository-analysis'; }
     private async inspect(args: Record<string, unknown>, context: ToolContext): Promise<Record<string, unknown>> {
         if (Object.keys(args).sort().join(',') !== 'arguments,repository') throw new SafeToolError('Pass repository and arguments only.');

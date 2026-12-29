@@ -1,3 +1,4 @@
+import { resultIsCurrent } from '../core/workflow-machine';
 import { WorkflowOperationAccess } from '../core/workflow-features';
 import { StepResultValidator, WorkflowFeature } from '../core/workflow-features';
 import { ToolContext } from '../core/contracts';
@@ -13,7 +14,7 @@ export class DevelopmentWorkflowAccess {
         await this.workflow.authorize(context, operation);
         if (!['repository-edit', 'branch-create', 'repository-publish'].includes(operation)) return [];
         const task = this.workflow.store.task(context.taskId!); const allowed: DevelopmentScope[] = [];
-        for (const artifact of task.workflow!.results.filter(result => result.approvedAt).flatMap(result => result.artifacts)) {
+        for (const artifact of task.workflow!.results.filter(result => result.approvedAt&&resultIsCurrent(task.workflow!,result)).flatMap(result => result.artifacts)) {
             const doc = await this.artifacts.read(task.projectPath, artifact.path);
             if (doc.digest !== artifact.digest) throw new SafeToolError('An approved ChangeSet changed. Reopen its step and obtain approval again.');
             allowed.push(...doc.scope.filter(scope => scope.repository === repository && (path === undefined || scope.paths.includes(path))));
@@ -24,7 +25,7 @@ export class DevelopmentWorkflowAccess {
 }
 export const developmentWorkflowFeature: WorkflowFeature = {
     id: 'development-artifacts',
-    guidance: () => 'DEVELOPMENT CAPABILITIES: Use ChangeSets for agreed plans, execution notes and checklist progress. Read item IDs and both digests before changesets.progress; progress changes preserve plan approval. The model decides status from actual evidence, never from a checkbox alone. Architecture memory stores only durable code-backed knowledge, never task progress, logs or test-run reports. Use context.update for a concrete reviewed memory change; otherwise justify unchanged context through its supplied maintenance protocol. These capability descriptions do not require a tool call when the current step does not need it.'
+    guidance: () => 'DEVELOPMENT CAPABILITIES: Keep the implementation ChangeSet stable: scope, architecture, contracts and acceptance. Research observations use notes/progress. Current-step execution conditions use workflow.decide, bound to its exact statement and optional artifacts, without reopening the implementation plan. Decisions do not override enforced policies or tool approvals. Read item IDs and both digests before changesets.progress; progress changes preserve plan approval. The model decides status from actual evidence, never from a checkbox alone. Architecture memory stores only durable code-backed knowledge, never task progress, logs or test-run reports. Use context.update for a concrete reviewed memory change; otherwise justify unchanged context through its supplied maintenance protocol. These capability descriptions do not require a tool call when the current step does not need it.'
 };
 export function createDevelopmentResultValidators(): StepResultValidator[] {
     return [{ id: 'changeset-plan', name: 'Saved ChangeSet plan', description: 'Require a saved ChangeSet as a result of this step.', validate: async (result, context) => {

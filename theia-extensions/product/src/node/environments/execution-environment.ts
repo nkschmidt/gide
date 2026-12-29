@@ -1,14 +1,13 @@
 import { ToolEnvironments } from '../harness/core/tool-environments';
 import { EnvironmentSnapshot } from '../../common/environment-service';
 import { ToolDefinition } from '../harness/core/contracts';
-import { KnownSecretMasker, KnownSecretOutputProtection, OutputProtection } from '../harness/core/output-protection';
+import { KnownSecretMasker } from '../harness/core/output-protection';
 import { SafeToolError } from '../harness/modules/file-tools';
 import { EnvironmentRepository } from './environment-repository';
-import { runWithEnvironment } from '../harness/core/execution-context';
-export { currentEnvironment, withLocalOutputReview, publishReviewedOutput } from '../harness/core/execution-context';
+import { currentEnvironment, runWithEnvironment } from '../harness/core/execution-context';
 import { ExecutionEnvironmentScope } from '../harness/core/execution-context';
 export class EnvironmentResolver implements ToolEnvironments {
-    constructor(readonly repository: EnvironmentRepository, private readonly protection: OutputProtection = new KnownSecretOutputProtection()) { }
+    constructor(private readonly repository: EnvironmentRepository) { }
     profiles(project:string){return this.repository.list(project);}
     snapshot(project:string,id:string){return this.repository.snapshot(project,id);}
     async instructions(project: string): Promise<string> { const profiles = (await this.repository.list(project)); return profiles.length ? '\nProject environments (values are private): ' + JSON.stringify(profiles.map(profile => ({ id: profile.id, name: profile.name, description: profile.description.slice(0,200), variableCount: profile.variables.length, hasSecrets: profile.variables.some(variable => variable.secret) }))) + '\nChoose the environment from the task context for EVERY tool call using the top-level environment field. All profiles are available. There is no default. Use environments.list with profile set to its ID for the complete variable catalog; an empty profile lists the profile index. Never ask for or print secret values. Use variable references in scripts/code. Choosing a profile does not itself need approval.' : ''; }
@@ -16,8 +15,11 @@ export class EnvironmentResolver implements ToolEnvironments {
     async run<T>(project: string, snapshot: EnvironmentSnapshot, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
         const resolved = await this.repository.resolve(project,snapshot); signal.throwIfAborted();
         if (Buffer.byteLength(JSON.stringify(resolved.variables)) > 24000) throw new SafeToolError('Resolved environment exceeds the portable 24 KiB budget.');
+        // Revalidate even a nested scope; do not reuse an approval after a profile edit.
+        const active = currentEnvironment();
+        if (active?.projectPath === resolved.projectPath && active.snapshot.id === snapshot.id && active.snapshot.revision === snapshot.revision) return operation();
         const masker=new KnownSecretMasker(resolved.secrets); const mask=(text:string)=>masker.mask(text);
-        const scope: ExecutionEnvironmentScope = { snapshot, ...resolved, mask, cleanOutput: async (text, abort) => { const masked = mask(text); return snapshot.hasSecrets ? await this.protection.clean(masked,masker,abort) : masked; } };
+        const scope: ExecutionEnvironmentScope = { snapshot, ...resolved, mask };
         return runWithEnvironment(scope,operation);
     }
 }

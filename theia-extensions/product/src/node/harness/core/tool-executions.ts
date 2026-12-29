@@ -48,7 +48,7 @@ export class ToolExecutions implements ToolExecutionLifecycle {
         const save = () => this.storage.put(record);
         const handle: ExecutionHandle = { id: record.id, signal: controller.signal,
             update: value => { const { id, project, taskId, taskExecutionId, ownerId, runId, actionId, ...metadata } = value; Object.assign(record, metadata); save(); },
-            output: chunk => { const environment=currentEnvironment(); if(environment?.snapshot.hasSecrets&&!environment.reviewedOutput)return; const kept = chunk.subarray(0, Math.max(0, 262144 - bytes)); bytes += kept.length; record.output += kept.toString('utf8'); if (kept.length < chunk.length) record.truncated = true; save(); }
+            output: chunk => { const environment=currentEnvironment(); if(environment?.snapshot.hasSecrets&&!environment.maskedOutput)return; const kept = chunk.subarray(0, Math.max(0, 262144 - bytes)); bytes += kept.length; record.output += kept.toString('utf8'); if (kept.length < chunk.length) record.truncated = true; save(); }
         };
         save(); const abort = () => { handle.update({ state: 'cancelling' }); controller.abort(); }; signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
         const done = Promise.resolve().then(async () => {

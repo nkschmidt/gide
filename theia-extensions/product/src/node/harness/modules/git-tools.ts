@@ -6,7 +6,7 @@ import { DevelopmentWorkflowAccess } from './development-workflow-feature';
 import { repositoryComparison } from './repository-comparison';
 import { hostGitAuthentication } from './git-authentication';
 import { jsonProgress } from '../core/tool-progress';
-import { currentEnvironment } from '../../environments/execution-environment';
+import { currentEnvironment } from '../core/execution-context';
 import { registerGitDelivery } from './git-delivery';
 import { resourceAccess, scopeAccess } from '../core/tool-access';
 import { execFile } from 'child_process';

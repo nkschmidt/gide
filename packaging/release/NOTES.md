@@ -1,13 +1,15 @@
-## GIDE 0.4.28 — Repository cleanup and stable approval controls
+## GIDE 0.4.29 — Workflow revalidation and reliable approvals
 
-- Approval cards keep their heading and action buttons visible while long review content scrolls. Questions use the same presentation; policies, interaction guards and execution approvals are unchanged.
-- Removed unused upstream Next applications, launcher/updater extensions, Jenkins infrastructure, old release/signing scripts, duplicate artwork and obsolete Docker recipes.
-- Kept the three active Yarn workspaces, simplified build/test/cleanup commands and removed stale compiler references. The standard test command also checks the TypeScript project graph. The private product workspace is now `@gide/product`; framework dependency versions remain pinned independently.
-- Updated README, contributor guidance, issue templates, Help links and release documentation for GIDE. Upstream license and attribution notices are preserved.
+- Separate workflow ordering from result dependencies. Trusted artifact and source fingerprints preserve unchanged dependent results and their approvals; changed inputs require the configured verification and review again. Full reports and historical approval receipts remain saved.
+- Add current-step decisions through the shared IDE/Telegram interaction interface. Version-bound approvals do not complete a step, change tool policies or replace required action confirmations. Updated Development and Code Review templates keep research notes separate from the implementation plan.
+- Protect concurrent chat drafts during asynchronous workflow validation and reject stale steps, artifacts and approval responses. Explicit evidence bindings cannot silently fall back when their producer is disabled.
+- Use the same selected environment profile for tool preparation, policy checks, execution and interaction responses. Docker uses shared execution context and correctly reports native process failures.
+- Refine Git command/flag classification and separate remote reads, fetches and integration policies. Shell preflight escalates concrete dangerous operations while ordinary builds, tests and runs follow Allow/Ask/Deny. Known environment secrets remain masked without a second AI output scan.
+- Improve Telegram pending-interaction delivery, stale/deleted-message recovery and conversation-level failure isolation. Adjust queued-action spacing in the IDE.
 
 ### Updating
 
-Close the IDE before replacing the application. This cleanup does not change task storage, project workflows, history or policies. No migrations or compatibility layer are introduced.
+Close the IDE before replacing the application. Task history, project policies and recorded workflow snapshots remain intact. New projects receive updated IDE workflow templates; existing project definitions remain independently editable. Running workflows keep their recorded definitions. No storage migrations or compatibility layer are introduced.
 
 ### Downloads and verification
 

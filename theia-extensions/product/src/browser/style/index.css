@@ -1071,7 +1071,9 @@ ul.theia-aboutExtensions {
 .chat-interaction-actions > small { display:block; margin-top:8px; }
 .chat-work-queue { margin-top:8px; border:1px solid var(--theia-widget-border); border-radius:6px; font-size:12px; overflow:hidden; }
 .chat-work-queue > summary { cursor:pointer; padding:9px 12px; color:var(--theia-descriptionForeground); }
-.chat-work-queue > ul { margin:0; padding:0 12px 10px 28px; max-height:120px; overflow:auto; }
-.chat-work-queue li { padding:3px 0; overflow-wrap:anywhere; }
+.chat-work-queue > summary:focus-visible { outline:1px solid var(--theia-focusBorder); outline-offset:-3px; border-radius:5px; }
+.chat-work-queue[open] > summary { border-bottom:1px solid var(--theia-widget-border); }
+.chat-work-queue > ul { box-sizing:border-box; margin:0; padding:10px 16px 12px 30px; max-height:120px; overflow:auto; }
+.chat-work-queue li { padding:3px 0; line-height:1.5; overflow-wrap:anywhere; }
 .chat-work-queue li > span,.chat-work-queue li > small { margin-left:8px; color:var(--theia-descriptionForeground); }
 @media (max-height:700px) { .chat-work-pending { max-height:24vh; } }

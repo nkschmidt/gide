@@ -49,9 +49,9 @@ test('profile variables cannot override host Git authentication and configuratio
  helper='two';assert.notEqual((await source.resolve(os.tmpdir(),signal())).revision,connection.revision);
 });
 
-test('fast-forward-only pull is a known network mutation with normal policy unchanged',()=>{
- const action=analyzeGitCommand(['pull','--ff-only']);assert.equal(action.category,'network');assert.ok(action.effects.includes('write'));assert.ok(!action.unrecognizedFlags?.length);
- const {GitCommand}=require('../lib/node/harness/modules/git-command');const tool=new GitCommand();assert.equal(tool.access.categories.find(x=>x.id==='network').defaultDecision,'ask');
+test('fast-forward-only pull is a known integration mutation with normal policy unchanged',()=>{
+ const action=analyzeGitCommand(['pull','--ff-only']);assert.equal(action.category,'integrate');assert.ok(action.effects.includes('write'));assert.ok(!action.unrecognizedFlags?.length);
+ const {GitCommand}=require('../lib/node/harness/modules/git-command');const tool=new GitCommand();assert.equal(tool.access.categories.find(x=>x.id==='integrate').defaultDecision,'ask');
 });
 
 test('safe host author identity works for local Git and repository identity takes priority',async t=>{

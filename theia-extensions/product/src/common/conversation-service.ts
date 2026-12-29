@@ -27,4 +27,4 @@ export interface ConversationWorkState {
 export interface ConversationDocument {history?:import('./task-service').TaskHistoryPage;taskId:string;executionId:string;title:string;state:string;readOnly:boolean;entries:ConversationEntry[];actions:ConversationAction[];work:ConversationWorkState;}
 export type ConversationPublication = {mode:'recent'|'attention'|'pending'} | {mode:'history';before?:string;requestId?:string};
 /** An adapter displays semantic documents; application state and commands remain transport-neutral. */
-export interface ConversationAdapter { readonly id:string; publish(document:ConversationDocument,signal:AbortSignal,publication?:ConversationPublication):Promise<void>; }
+export interface ConversationAdapter { readonly id:string; failureScope?(error:unknown):'channel'|'conversation'; publish(document:ConversationDocument,signal:AbortSignal,publication?:ConversationPublication):Promise<void>; }

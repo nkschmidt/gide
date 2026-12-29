@@ -12,7 +12,7 @@ import { resolveRepositoryTarget } from './repository-tools';
 import { sourceIdentity } from './git-snapshot';
 import { repositoriesAccess } from './git-tools';
 import { BatchNode, executeBatch, validateBatch } from '../core/batch-operations';
-import { publishReviewedOutput } from '../core/execution-context';
+import { publishMaskedOutput } from '../core/execution-context';
 
 export interface BashHost { platform: string; environment: NodeJS.ProcessEnv; executable: typeof nativeExecutable; }
 export async function resolveBash(host: BashHost = { platform: process.platform, environment: process.env, executable: nativeExecutable }): Promise<{ path: string; digest: string }> {
@@ -51,7 +51,7 @@ export class ShellTool implements ToolExecutor {
     };
     readonly approvalDelegation = 'forbidden' as const;
     readonly middleware = [{ id: 'local-model-review', configuration: { inputArgument: 'operations', itemInputArgument: 'script', itemIdArgument: 'id', itemContextArguments: ['repository', 'dependsOn'] } }];
-    readonly access = scopeAccess({ execute: 'ask' }, () => 'execute', ['execute', 'unknown']);
+    readonly access = scopeAccess({ execute: 'allow' }, () => 'execute', ['execute', 'unknown']);
     readonly definition = { name: 'shell_run', description: 'Run a bounded batch of Bash operations in registered repositories. Always pass operations[], even for one script. Submit independent operations together with dependsOn:[]; they run in parallel (up to 4). Declare dependencies by operation ID; failed dependencies skip downstream operations. Combine tightly related commands in one script using explicit failure handling. Choose independence yourself; do not parallelize conflicting writes or bypass workflow order. Prefer batched Files tools for search, reading and focused edits. One local model assessment covers the WHOLE batch before any process starts; Ask or grounded dangerous findings require one approval of the exact complete batch. Deny blocks the batch. Changing any operation, dependency, repository or environment invalidates approval. Allow permits ordinary builds, tests and runs. No post-execution AI output scan. Separate Bash processes with user permissions; cwd is not isolation. No secret literals. Bash must be installed; no WSL/PowerShell fallback. Maximum 8 operations, 4 KiB combined scripts, 120 seconds for the whole batch and 32 KiB combined process output (equally divided). All operations use the invocation environment. Results are ordered and labelled by operation ID; each process has its own working directory and temporary home. Cancellation stops all active process groups; completed effects are not rolled back.', parameters: { type: 'object', properties: { operations: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9_-]{0,39}$' }, repository: { type: 'string', minLength: 1, maxLength: 100 }, script: { type: 'string', description: 'Bash script text. Use variable references; no secret literals.' }, dependsOn: { type: 'array', maxItems: 7, items: { type: 'string' }, description: 'IDs that must finish successfully first; [] for independent operations.' } }, required: ['id', 'repository', 'script', 'dependsOn'], additionalProperties: false } } }, required: ['operations'], additionalProperties: false } };
     constructor(private readonly runner = runNative, private readonly bash = resolveBash) { }
     available(context: ToolContext): boolean { return context.purpose !== 'repository-analysis' && !!context.taskId; }
@@ -96,7 +96,7 @@ export class ShellTool implements ToolExecutor {
                 }, result => {
                     const item = { id: result.id, repository: operations.find(operation => operation.id === result.id)!.repository, state: result.state, ...result.value, ...(result.blockedBy ? { blockedBy: result.blockedBy } : {}) };
                     finished.push(item);
-                    publishReviewedOutput(() => context.execution?.output(Buffer.from(`\n[${item.id} · ${item.state}]\n${item.output || ''}\n`)));
+                    publishMaskedOutput(() => context.execution?.output(Buffer.from(`\n[${item.id} · ${item.state}]\n${item.output || ''}\n`)));
                     context.execution?.update({ result: JSON.stringify({ operations: finished }).slice(0, 12000), resultTruncated: JSON.stringify({ operations: finished }).length > 12000 });
                 });
                 const state = context.signal.aborted ? 'cancelled' : timeout.signal.aborted || results.some(result => result.value?.state === 'timed_out') ? 'timed_out' : results.every(result => result.state === 'succeeded') ? 'passed' : 'failed';

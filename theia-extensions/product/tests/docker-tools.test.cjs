@@ -105,3 +105,21 @@ test('saved flag permissions compose per method and cannot expose denied methods
  const saved=await tools.get(f.project,'builtin.docker');await tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'read--extra-flags':'allow','read--execute':'deny'}},saved.revision);
  assert.equal((await evaluate()).decision,'deny');await registry.refreshProject(f.project);assert.equal(registry.registration('docker',f.project,'read').enabled,false);assert.equal(f.ran(),0);
 });
+
+test('native process failures remain failures through Docker method composition, runtime and shared chat presentation',async t=>{
+ const f=await fixture(t),registry=new ToolRegistry();let result={state:'failed',exitCode:134,signal:null,output:'wineboot aborted under emulation',truncated:false};
+ registry.registerModule({id:'builtin.docker',version:'1.0.0',register:r=>{for(const method of require('../lib/node/harness/modules/docker-tools').dockerMethods)r.register(new DockerToolMethod(method,f.provider,async request=>{request.execution?.update({state:result.state,exitCode:result.exitCode,signal:result.signal});return result;}));}});registry.registerFamily(require('../lib/node/harness/modules/builtin-families').BuiltinFamilies.find(x=>x.id==='docker'));
+ const policies=new ToolPolicies(registry),tools=new ProjectTools(registry,policies,path.join(f.root,'failed-executions.sqlite'));registerCleanup(t,async()=>{await tools.onStop();tools.close();});let saved=await tools.get(f.project,'builtin.docker');await tools.save(f.project,{...saved.tool,policy:{...saved.tool.policy,'build--execute':'allow'}},saved.revision);
+ const {SqliteStore}=require('../lib/node/harness/storage/sqlite-store'),{TaskRuntime}=require('../lib/node/harness/core/runtime'),{OutputSizeLimit}=require('../lib/node/harness/modules/file-tools'),{scriptedProvider}=require('./scripted-provider.cjs'),{presentConversation}=require('../lib/common/conversation-document');
+ const store=new SqliteStore(path.join(f.root,'failed-tasks.sqlite'));let turn=0;const runtime=new TaskRuntime(store,new ModelProviderRegistry([scriptedProvider({id:'fixture',respond:async()=>++turn%2?{text:'',calls:[{id:'build-'+turn,tool:'docker',args:{call:{method:'build',arguments:{repository:'sample',arguments:['build','.']}}}}]}:{text:'Result received',calls:[]}})]),registry,policies,new OutputSizeLimit());registerCleanup(t,()=>{runtime.shutdown();store.close();});
+ for(const [state,exitCode,outcome] of [['failed',134,'failed'],['timed_out',null,'failed'],['cancelled',null,'cancelled'],['passed',0,'succeeded']]){
+  result={...result,state,exitCode};const task=runtime.create(f.project);runtime.send(task.id,'Verify','test-'+state);
+  for(let n=0;n<300&&store.task(task.id).state!=='completed';n++)await new Promise(r=>setTimeout(r,10));assert.equal(store.task(task.id).state,'completed');
+  const snapshot=runtime.snapshot(task.id),action=snapshot.actions[0];assert.equal(action.outcome.status,outcome);assert.equal(JSON.parse(action.result).exitCode,exitCode);assert.equal(tools.executions.lifecycle.get(f.project,action.executionId).state,state);
+  const entry=presentConversation(snapshot).entries.find(entry=>entry.id==='action:'+action.id);assert.equal(entry.status,outcome==='succeeded'?'Completed':outcome==='cancelled'?'Cancelled':'Stopped with an error');
+ }
+});
+test('Git and Docker use the same explicit native process outcome decoder',()=>{
+ const {nativeProcessResults}=require('../lib/node/harness/modules/native-process-results'),{GitCommand}=require('../lib/node/harness/modules/git-command');assert.equal(new GitCommand().results,nativeProcessResults);assert.equal(new DockerToolMethod('run').results,nativeProcessResults);assert.equal(new DockerToolMethod('connection').results,undefined);
+ for(const result of ['not json',JSON.stringify({state:'passed',exitCode:2}),JSON.stringify({state:'unknown',exitCode:0})])assert.equal(nativeProcessResults.outcome({result}).status,'failed');
+});

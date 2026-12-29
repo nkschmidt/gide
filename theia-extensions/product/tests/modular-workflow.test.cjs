@@ -18,13 +18,13 @@ async function fixture(t,steps,options={}){
 const report={status:'completed',summary:'Result assessed.',criteria:[],artifacts:[]};
 test('optional capability never adds result requirements and the engine never invokes it',async t=>{
  let executions=0;const f=await fixture(t,[step('any',{tools:['optional_writer']})]);f.tools.register({definition:{name:'optional_writer',description:'Optional',parameters:{}},workflowOperations:['changeset-write'],prepare:async()=>({}),execute:async()=>{executions++;return 'unused';}});
- f.engine.ready({criteria:[]},f.context);await f.engine.report(report,f.context);assert.equal(f.store.task(f.task.id).workflow.phase,'completed');assert.equal(executions,0);
+ await f.engine.ready({criteria:[]},f.context);await f.engine.report(report,f.context);assert.equal(f.store.task(f.task.id).workflow.phase,'completed');assert.equal(executions,0);
  const instructions=await f.engine.instructions({...f.task,workflow:f.engine.snapshot({id:'custom',name:'Custom',revision:1,steps:[step('x')]},'active')});assert.doesNotMatch(instructions,/ChangeSet|context_update|Git|branches/);
 });
 test('explicit result validators and artifacts work for a non-development domain and fail closed when missing',async t=>{
  let checks=0;const f=await fixture(t,[step('measure',{resultChecks:['calibration-receipt']})],{artifacts:{read:async(_project,file)=>({path:file,digest:'calibrated'})},validators:[{id:'calibration-receipt',name:'Calibration receipt',description:'Receipt',validate:async result=>{checks++;if(!result.artifacts.some(item=>item.path==='receipt.data'))throw new SafeToolError('Receipt required');}}]});
- f.engine.ready({criteria:[]},f.context);await assert.rejects(()=>f.engine.report(report,f.context),/Receipt required/);await f.engine.report({...report,artifacts:['receipt.data']},f.context);assert.equal(checks,2);assert.equal(f.store.task(f.task.id).workflow.phase,'completed');
- const g=await fixture(t,[step('unknown',{resultChecks:['uninstalled']})]);g.engine.ready({criteria:[]},g.context);await assert.rejects(()=>g.engine.report(report,g.context),/not installed/);assert.equal(g.store.task(g.task.id).workflow.phase,'active');
+ await f.engine.ready({criteria:[]},f.context);await assert.rejects(()=>f.engine.report(report,f.context),/Receipt required/);await f.engine.report({...report,artifacts:['receipt.data']},f.context);assert.equal(checks,2);assert.equal(f.store.task(f.task.id).workflow.phase,'completed');
+ const g=await fixture(t,[step('unknown',{resultChecks:['uninstalled']})]);await g.engine.ready({criteria:[]},g.context);await assert.rejects(()=>g.engine.report(report,g.context),/not installed/);assert.equal(g.store.task(g.task.id).workflow.phase,'active');
 });
 test('rework invalidates only dependent evidence while model assessments and independent criteria stay intact',async t=>{
  const f=await fixture(t,[step('api'),step('docs',{dependsOn:[]}),step('review',{dependsOn:['api']})]);const task=f.store.task(f.task.id);task.workflow.index=2;task.workflow.results=[{stepId:'api',revision:1,inputs:{},ready:[],done:[],artifacts:[],summary:'API'},{stepId:'docs',revision:2,inputs:{},ready:[],done:[],artifacts:[],summary:'Docs'}];f.store.putTask(task);
@@ -36,4 +36,16 @@ test('rework invalidates only dependent evidence while model assessments and ind
 });
 test('feature state remains opaque, isolated and read-only through the state port',async t=>{
  const f=await fixture(t,[step('x')]),state=new JournalWorkflowState(f.store);state.write(f.context,'calibration',{sensor:'A'});const value=state.read(f.store.task(f.task.id).workflow,'calibration');value.sensor='B';assert.deepEqual(state.read(f.store.task(f.task.id).workflow,'calibration'),{sensor:'A'});assert.equal(f.store.task(f.task.id).workflow.branches,undefined);
+});
+test('asynchronous dependency validation preserves a concurrent draft and rejects a replaced step',async t=>{
+ for(const replaceStep of [false,true]){
+  let release,entered,block=false;const enteredPromise=new Promise(resolve=>entered=resolve);
+  const artifacts={read:async(_project,file)=>{if(block){entered();await new Promise(resolve=>release=resolve);}return{path:file,digest:'same-artifact'};}};
+  const f=await fixture(t,[step('first',{outputs:['report','artifacts']}),step('second',{dependsOn:['first'],inputBindings:{first:['artifacts']}})],{artifacts});
+  await f.engine.ready({criteria:[]},f.context);await f.engine.report({...report,artifacts:['receipt.data']},f.context);
+  block=true;const pending=f.engine.ready({criteria:[]},f.context);await enteredPromise;
+  const current=f.store.task(f.task.id);current.draft='Typed while validation was running.';if(replaceStep){current.workflow.revision++;current.workflow.index=0;}f.store.putTask(current);release();
+  if(replaceStep)await assert.rejects(pending,/step changed/);else await pending;
+  assert.equal(f.store.task(f.task.id).draft,'Typed while validation was running.');assert.equal(f.store.task(f.task.id).workflow.index,replaceStep?0:1);
+ }
 });

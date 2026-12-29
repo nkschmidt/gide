@@ -2,7 +2,7 @@ import { RepositoryAccess, RepositoryLifecycleParticipant, RepositoryRemoval } f
 import { projectMutations } from '../storage/mutation-queue';
 import { repositoryIdentity } from './repository-identity';
 import { contextCoverage } from './research-draft';
-import { currentEnvironment } from '../../environments/execution-environment';
+import { currentEnvironment } from '../core/execution-context';
 import { constants } from 'fs';
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';

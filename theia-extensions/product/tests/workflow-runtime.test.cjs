@@ -103,7 +103,7 @@ test('workflow selection remains a changeable draft until sending the first mess
     assert.equal(f.store.task(f.task.id).workflow.phase, 'draft'); assert.equal(calls, 0);
     assert.equal(f.store.runs(f.task.id).length, 0); assert.equal(f.store.messages(f.task.id).length, 0);
     assert.ok(!f.store.events(f.task.id).some(event => event.type === 'workflow.started'));
-    assert.throws(() => f.engine.ready({ criteria: [] }, f.context), /No active workflow/);
+    await assert.rejects(() => f.engine.ready({ criteria: [] }, f.context), /No active workflow/);
     await f.runtime.setWorkflow(f.task.id, 'chat'); assert.equal(f.store.task(f.task.id).workflow, undefined);
     await f.runtime.setWorkflow(f.task.id, 'auto'); assert.equal(f.store.task(f.task.id).workflowMode, 'auto');
     await f.runtime.setWorkflow(f.task.id, 'custom');
@@ -188,10 +188,10 @@ test('an out-of-contract workflow message fails visibly without hidden retries o
 });
 
 async function approvedPlan(f) {
-    await f.engine.select(f.task.id, 'custom'); f.engine.start(f.task.id); f.engine.ready({ criteria: [] }, f.context);
+    await f.engine.select(f.task.id, 'custom'); f.engine.start(f.task.id); await f.engine.ready({ criteria: [] }, f.context);
     const doc = await f.execute('changeset_write', { name: 'feature.md', body: '# Feature\n\nChange app.ts to expose value 2.', scope: [{ repository: 'back', paths: ['app.ts', 'new/note.ts', 'link.ts', 'hard.ts'], baseBranch: '' }], expectedDigest: null });
     await f.engine.report(report('Review the scoped plan.', [], [doc.path]), f.context);
-    await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); f.engine.ready({ criteria: [] }, f.context);
+    await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); await f.engine.ready({ criteria: [] }, f.context);
     return doc;
 }
 
@@ -218,7 +218,7 @@ const editSteps = () => [step('plan', ['changeset-write'], true), step('branches
 async function branch(f) {
     const state = await f.execute('git_status', { repository: 'back' });
     const result = await f.execute('git_branch_create', { repository: 'back', baseBranch: 'main', branch: 'feature/example', expectedHead: state.head, expectedState: state.fingerprint });
-    await f.engine.report(report('Feature branch prepared.'), f.context); f.engine.ready({ criteria: [] }, f.context); return result;
+    await f.engine.report(report('Feature branch prepared.'), f.context); await f.engine.ready({ criteria: [] }, f.context); return result;
 }
 
 test('registered Git tools create a clean scoped branch and edits compare original content before atomically applying', async t => {
@@ -246,13 +246,13 @@ test('dirty/unexpected Git state is blocked without stashing, resetting or disca
 });
 
 test('changed review documents invalidate approvals; changed plans invalidate mutation permissions but notes do not', async t => {
-    const f = await fixture(t, editSteps()); await f.engine.select(f.task.id, 'custom'); f.engine.start(f.task.id); f.engine.ready({ criteria: [] }, f.context);
+    const f = await fixture(t, editSteps()); await f.engine.select(f.task.id, 'custom'); f.engine.start(f.task.id); await f.engine.ready({ criteria: [] }, f.context);
     const doc = await f.execute('changeset_write', { name: 'feature.md', body: '# First plan', scope: [{ repository: 'back', paths: ['app.ts'] }], expectedDigest: null });
     await f.engine.report(report('Approve this revision.', [], [doc.path]), f.context); const revision = f.store.task(f.task.id).workflow.pending.revision;
     const changed = await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).write(f.project, 'feature.md', '# Changed plan', [{ repository: 'back', paths: ['app.ts'] }], doc.digest);
     await assert.rejects(() => f.engine.approve(f.task.id, revision), /changed after review/);
-    f.engine.feedback(f.task.id); f.engine.ready({criteria:[]},f.context); await f.engine.report(report('Approve the changed plan.', [], [doc.path]), f.context);
-    await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); f.engine.ready({ criteria: [] }, f.context);
+    f.engine.feedback(f.task.id); await f.engine.ready({criteria:[]},f.context); await f.engine.report(report('Approve the changed plan.', [], [doc.path]), f.context);
+    await f.engine.approve(f.task.id, f.store.task(f.task.id).workflow.pending.revision); await f.engine.ready({ criteria: [] }, f.context);
     await (new(require('../lib/node/harness/modules/changesets').ChangeSetStore)()).write(f.project, 'feature.md', '# Changed again', [{ repository: 'back', paths: ['app.ts'] }], changed.digest);
     await assert.rejects(() => new DevelopmentWorkflowAccess(f.engine).authorize(f.context, 'branch-create', 'back'), /approved ChangeSet changed/);
     f.engine.revise({ stepId: 'plan', reason: 'The plan changed.' }, f.context); assert.equal(f.store.task(f.task.id).workflow.results.length, 0);
@@ -389,14 +389,14 @@ test('review discussion cannot execute a selected mutating tool or turn prose in
 
 test('review safeguards survive reload and reject source changes at approval and later completion',async t=>{
  let identity='original';const observer={id:'fixture',name:'Fixture source',description:'Pin source.',capture:async()=>({fingerprint:identity,summary:'Changed files: app.ts',data:{files:['app.ts']}})};
- const f=await fixture(t,[{...step('review',[],true),reviewEvidence:['fixture']},step('verify')],undefined,[observer]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);await f.engine.report(report('Implementation ready.'),f.context);const revision=f.store.task(f.task.id).workflow.pending.revision;
+ const f=await fixture(t,[{...step('review',[],true),reviewEvidence:['fixture']},step('verify')],undefined,[observer]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('Implementation ready.'),f.context);const revision=f.store.task(f.task.id).workflow.pending.revision;
  const reopened=new SqliteStore(f.database);const engine=workflowEngine(reopened,f.definitions,f.tools,[observer]);identity='changed';await assert.rejects(()=>engine.approve(f.task.id,revision),/source state changed/);assert.equal(reopened.task(f.task.id).workflow.index,0);
- identity='original';await engine.approve(f.task.id,revision);assert.equal(reopened.task(f.task.id).workflow.index,1);engine.ready({criteria:[]},f.context);identity='changed';await assert.rejects(()=>engine.report(report('All verified.'),f.context),/Reviewed evidence/);assert.equal(reopened.task(f.task.id).closedAt,undefined);reopened.close();
+ identity='original';await engine.approve(f.task.id,revision);assert.equal(reopened.task(f.task.id).workflow.index,1);await engine.ready({criteria:[]},f.context);identity='changed';await assert.rejects(()=>engine.report(report('All verified.'),f.context),/Reviewed evidence/);assert.equal(reopened.task(f.task.id).closedAt,undefined);reopened.close();
 });
 
  test('repeat branch preparation revalidates the actual snapshot instead of creating a new branch',async t=>{
  const f=await fixture(t,editSteps());await approvedPlan(f);await branch(f);await f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:'value = 1',newText:'value = 2',expectedMatches:1}]});
- f.engine.revise({stepId:'branches',reason:'Revalidate setup for another pass.'},f.context);f.engine.ready({criteria:[]},f.context);const state=await f.execute('git_status',{repository:'back'});const result=await f.execute('git_branch_create',{repository:'back',baseBranch:'main',branch:'feature/example',expectedHead:state.head,expectedState:state.fingerprint});assert.equal(result.reused,true);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');
+ f.engine.revise({stepId:'branches',reason:'Revalidate setup for another pass.'},f.context);await f.engine.ready({criteria:[]},f.context);const state=await f.execute('git_status',{repository:'back'});const result=await f.execute('git_branch_create',{repository:'back',baseBranch:'main',branch:'feature/example',expectedHead:state.head,expectedState:state.fingerprint});assert.equal(result.reused,true);assert.equal(await fs.readFile(path.join(f.repo,'app.ts'),'utf8'),'export const value = 2;\n');
 });
 
 async function commitWithGit(f,message) {
@@ -409,10 +409,10 @@ test('ordinary Git commits support rework while the original task base and repor
  const f=await fixture(t,[...editSteps(),step('commit',['repository-commit']),step('later')]);await approvedPlan(f);await branch(f);
  const base=structuredClone(new RepositoryWorkflowState(f.store).branch(f.context,'back'));
  const replace=value=>f.execute('repository_replace',{repository:'back',path:'app.ts',replacements:[{oldText:`value = ${value-1}`,newText:`value = ${value}`,expectedMatches:1}]});
- await replace(2);await f.engine.report(report('First implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
+ await replace(2);await f.engine.report(report('First implementation.'),f.context);await f.engine.ready({criteria:[]},f.context);
  const first=await commitWithGit(f,'First task change');
- await f.engine.report(report('Committed first pass.'),f.context);f.engine.revise({stepId:'edit',reason:'User requested a focused follow-up change.'},f.context);f.engine.ready({criteria:[]},f.context);
- await replace(3);await f.engine.report(report('Revised implementation.'),f.context);f.engine.ready({criteria:[]},f.context);
+ await f.engine.report(report('Committed first pass.'),f.context);f.engine.revise({stepId:'edit',reason:'User requested a focused follow-up change.'},f.context);await f.engine.ready({criteria:[]},f.context);
+ await replace(3);await f.engine.report(report('Revised implementation.'),f.context);await f.engine.ready({criteria:[]},f.context);
  const second=await commitWithGit(f,'Address requested changes');assert.notEqual(second,first);assert.equal(execFileSync('git',['-C',f.repo,'rev-parse','HEAD^'],{encoding:'utf8'}).trim(),first);
  assert.deepEqual(new RepositoryWorkflowState(f.store).branch(f.context,'back'),base);assert.equal('edits' in f.store.task(f.task.id).workflow,false);
  assert.ok(f.store.task(f.task.id).workflow.history.length);
@@ -495,10 +495,10 @@ test('a source change during patch approval is preserved and cannot be overwritt
 });
 
 test('checklist progress preserves a real approved result and scope access, but material edits invalidate it',async t=>{
- const f=await fixture(t,editSteps());await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);
+ const f=await fixture(t,editSteps());await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);await f.engine.ready({criteria:[]},f.context);
  let doc=await f.execute('changeset_write',{name:'work.md',body:'- [ ] Implement app.ts\n- [X] Baseline verification',scope:[{repository:'back',paths:['app.ts']}],expectedDigest:null});
  await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Not approved yet'}],expectedDigest:doc.digest,expectedPlanDigest:doc.digest}),/approved|ready/);
- await f.engine.report(report('Approve plan',[],[doc.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);f.engine.ready({criteria:[]},f.context);
+ await f.engine.report(report('Approve plan',[],[doc.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);await f.engine.ready({criteria:[]},f.context);
  const approved=structuredClone(f.store.task(f.task.id).workflow.results[0]);doc=await f.execute('changeset_read',{name:'work.md'});
  await f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Actual source and checks inspected'},{id:'item-2',status:'pending',evidence:'Reverification required'}],expectedDigest:doc.digest,expectedPlanDigest:doc.planDigest});
  assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);await new DevelopmentWorkflowAccess(f.engine).authorize(f.context,'branch-create','back');
@@ -507,12 +507,58 @@ test('checklist progress preserves a real approved result and scope access, but 
  await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',updates:[{id:'item-1',status:'done',evidence:'Old approval'}],expectedDigest:after.digest,expectedPlanDigest:after.planDigest}),/approved, unchanged/);
 });
 test('Review can reconcile item assessments before reporting without approving itself or changing plan agreement',async t=>{
- const f=await fixture(t,[step('plan',['changeset-write'],true),step('review',[],true),step('commit')]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);f.engine.ready({criteria:[]},f.context);
+ const f=await fixture(t,[step('plan',['changeset-write'],true),step('review',[],true),step('commit')]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);await f.engine.ready({criteria:[]},f.context);
  const created=await f.execute('changeset_write',{name:'work.md',body:'- [ ] Write documentation\n- [ ] Run isolated runtime checks',scope:[{repository:'back',paths:['app.ts']}],expectedDigest:null});
- await f.engine.report(report('Approve plan',[],[created.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);f.engine.ready({criteria:[]},f.context);const approved=structuredClone(f.store.task(f.task.id).workflow.results[0]);
+ await f.engine.report(report('Approve plan',[],[created.path]),f.context);await f.engine.approve(f.task.id,f.store.task(f.task.id).workflow.pending.revision);await f.engine.ready({criteria:[]},f.context);const approved=structuredClone(f.store.task(f.task.id).workflow.results[0]);
  const document=await f.execute('changeset_read',{name:'work.md'});await f.execute('changeset_progress',{name:'work.md',expectedDigest:document.digest,expectedPlanDigest:document.planDigest,updates:[{id:'item-1',status:'done',evidence:'Documentation inspected against the agreed request'},{id:'item-2',status:'blocked',evidence:'Isolated test machine is not available'}]});
  assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);const current=await f.execute('changeset_read',{name:'work.md'});assert.equal(current.planDigest,document.planDigest);assert.deepEqual(current.items.map(i=>i.status),['done','blocked']);
  await f.engine.report(report('Documentation complete; runtime checks remain blocked.'),f.context);const pending=f.store.task(f.task.id).workflow.pending;assert.equal(f.store.task(f.task.id).workflow.phase,'review');assert.equal(f.store.task(f.task.id).workflow.index,1);assert.equal(pending.approvedAt,undefined);
  await assert.rejects(()=>f.execute('changeset_progress',{name:'work.md',expectedDigest:current.digest,expectedPlanDigest:current.planDigest,updates:[{id:'item-2',status:'done',evidence:'No user approval yet'}]}),/active ready/);
  await f.engine.approve(f.task.id,pending.revision);assert.equal(f.store.task(f.task.id).workflow.index,2);assert.deepEqual(f.store.task(f.task.id).workflow.results[0],approved);
+});
+
+test('a scoped decision uses the shared interaction protocol, stays in the step, and grants no tool policy or plan approval',async t=>{
+ let turn=0;const args={key:'verification-environment',title:'Use the test environment',summary:'Use the isolated test environment for verification only. No deployment.',artifacts:[]};
+ const f=await fixture(t,[step('checks'),step('finish')],async()=>++turn===1?call('workflow_decide',args):call('ask_user',{question:'What next?',options:[]}));
+ await f.runtime.setWorkflow(f.task.id,'custom');const before=structuredClone(f.store.task(f.task.id));f.runtime.send(f.task.id,'Verify in the test environment','start');
+ await until(()=>f.store.interactions(f.task.id).some(item=>item.kind==='workflow_decision'&&item.state==='pending'));
+ const request=f.store.interactions(f.task.id).find(item=>item.kind==='workflow_decision');
+ const card=require('../lib/common/conversation-document').conversationInteraction(request);assert.deepEqual(card.actions.map(action=>action.operation.response),[{approved:true},{approved:false}]);assert.ok(card.blocks.some(block=>block.kind==='markdown'&&block.text===args.summary));
+ assert.throws(()=>f.runtime.send(f.task.id,'approved','not-an-approval'),/Approve or deny/);
+ await f.runtime.respondInteraction(request.id,{approved:true});await until(()=>f.store.interactions(f.task.id).some(item=>item.kind==='question'&&item.state==='pending'));
+ const task=f.store.task(f.task.id);assert.equal(task.workflow.index,0);assert.equal(task.workflow.results.length,0);assert.equal(task.workflow.decisions.length,1);assert.equal(task.workflow.decisions[0].id,request.id);assert.deepEqual(task.approvalSettings,before.approvalSettings);assert.deepEqual(task.workflow.steps,before.workflow.steps);assert.equal(task.workflow.pending,undefined);
+ assert.equal(JSON.parse(f.store.interaction(request.id).result).toolPermissionsChanged,false);
+});
+test('denying or cancelling an in-step decision creates no authorization receipt',async t=>{
+ for(const approve of [false,'cancel']){
+ let turn=0;const f=await fixture(t,[step('checks')],async()=>++turn===1?call('workflow_decide',{key:'test-condition',title:'Test condition',summary:'Read test metadata only.',artifacts:[]}):call('ask_user',{question:'Next?',options:[]}));await f.runtime.setWorkflow(f.task.id,'custom');f.runtime.send(f.task.id,'Start','start');await until(()=>f.store.interactions(f.task.id).some(item=>item.kind==='workflow_decision'));
+ const request=f.store.interactions(f.task.id).find(item=>item.kind==='workflow_decision');if(approve==='cancel'){f.runtime.cancel(f.task.id);await assert.rejects(()=>f.runtime.respondInteraction(request.id,{approved:true}),/no longer/);}else{await f.runtime.respondInteraction(request.id,{approved:false});await until(()=>f.store.interactions(f.task.id).some(item=>item.kind==='question'));}
+ assert.equal(f.store.task(f.task.id).workflow.decisions?.length||0,0);assert.equal(f.store.task(f.task.id).workflow.results.length,0);
+ }
+});
+test('a decision rejects changed artifacts before approval and cannot reuse approval for a different statement',async t=>{
+ let turn=0;const f=await fixture(t,[step('checks',['changeset-write'])],async()=>++turn===1?call('workflow_decide',{key:'conditions',title:'Conditions',summary:'Read metadata only.',artifacts:['changesets/conditions.md']}):call('ask_user',{question:'Next?',options:[]}));
+ const {ChangeSetStore}=require('../lib/node/harness/modules/changesets');const documents=new ChangeSetStore();await documents.write(f.project,'conditions.md','# Conditions\n\nRead metadata only.\n',[],null);
+ await f.runtime.setWorkflow(f.task.id,'custom');f.runtime.send(f.task.id,'Start','start');await until(()=>f.store.interactions(f.task.id).some(item=>item.kind==='workflow_decision'));const request=f.store.interactions(f.task.id).find(item=>item.kind==='workflow_decision');const doc=await documents.read(f.project,'conditions.md');await documents.write(f.project,'conditions.md','# Conditions\n\nChanged scope.\n',[],doc.planDigest);
+ await assert.rejects(()=>f.runtime.respondInteraction(request.id,{approved:true}),/artifact changed/);assert.equal(f.store.task(f.task.id).workflow.decisions,undefined);assert.equal(f.store.interaction(request.id).state,'pending');
+});
+
+test('current prerequisite ordering is enforced even when no data dependency is declared',async t=>{
+ const f=await fixture(t,[{...step('first'),after:[],dependsOn:[]},{...step('second'),after:['first'],dependsOn:[]}]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);
+ const task=f.store.task(f.task.id);task.workflow.index=1;f.store.putTask(task);await assert.rejects(()=>f.engine.ready({criteria:[]},f.context),/current prerequisite/);assert.equal(f.store.task(f.task.id).workflow.ready,undefined);
+});
+test('unchanged revalidation restores only intact dependent acceptance evidence and preserves historical approvals',async t=>{
+ const f=await fixture(t,[step('a'),step('b'),step('finish')]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);
+ await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('A.'),f.context);await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('B.'),f.context);
+ let task=f.store.task(f.task.id);const dependencies=[{workflowRunId:task.workflow.instanceId,stepId:'b',revision:task.workflow.results[1].revision}];
+ const assessment={id:'verified',text:'Expected result verified.',status:'met',explanation:'Original verified evidence.',references:[],evidence:{freshness:'current',dependencies}};
+ task.acceptance={revision:1,criteria:[assessment]};f.store.putTask(task);const original=structuredClone(task.workflow.results[1]);
+ f.engine.revise({stepId:'a',reason:'Revalidate the same outcome.'},f.context);task=f.store.task(f.task.id);assert.equal(task.acceptance.criteria[0].evidence.freshness,'stale');assert.deepEqual(task.workflow.results[0],original);
+ await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('A.'),f.context);task=f.store.task(f.task.id);assert.equal(task.workflow.steps[task.workflow.index].id,'finish');assert.deepEqual(task.acceptance.criteria[0],assessment);assert.deepEqual(task.workflow.results.find(result=>result.stepId==='b'),original);assert.equal(task.workflow.history[0].result.stepId,'a');
+});
+test('live provider changes block downstream readiness and restore neither approval nor execution access',async t=>{
+ let fingerprint='source-one';const observer={id:'source-view',name:'Source',description:'Source evidence',capture:async()=>({fingerprint})};
+ const f=await fixture(t,[{...step('source'),outputs:['report','source-view']},{...step('verify'),dependsOn:['source'],inputBindings:{source:['source-view']}},step('finish')],undefined,[observer]);await f.engine.select(f.task.id,'custom');f.engine.start(f.task.id);await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('Source.'),f.context);
+ fingerprint='source-two';await assert.rejects(()=>f.engine.ready({criteria:[]},f.context),/dependency output changed/);assert.equal(f.store.task(f.task.id).workflow.ready,undefined);assert.equal(f.store.task(f.task.id).workflow.index,1);
+ f.engine.revise({stepId:'source',reason:'Inspect changed source.'},f.context);await f.engine.ready({criteria:[]},f.context);await f.engine.report(report('Source.'),f.context);await f.engine.ready({criteria:[]},f.context);assert.deepEqual(f.store.task(f.task.id).workflow.ready,[]);
 });

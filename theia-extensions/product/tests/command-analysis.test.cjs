@@ -106,9 +106,9 @@ test('declarative command modes distinguish listing patterns from write operands
  assert.equal(analyzeCommand(profile,['entry','--list','--replace','entry']).category,'change');
 });
 
-test('sync uses existing network permission for quiet pulls and read permission for branch patterns',()=>{
+test('sync uses separate integration permission for quiet pulls and read permission for branch patterns',()=>{
  const {DefaultPolicy,commandFlagAccess}=require('../lib/node/harness/core/tool-access');
- const access=commandFlagAccess({categories:[{id:'read',label:'Read',defaultDecision:'allow'},{id:'network',label:'Network',defaultDecision:'allow'},{id:'local',label:'Local',defaultDecision:'ask'},{id:'destructive',label:'Destructive',defaultDecision:'deny'}],analyze:args=>analyzeGitCommand(args.arguments),classify:args=>analyzeGitCommand(args.arguments).category});
+ const access=commandFlagAccess({categories:[{id:'read',label:'Read',defaultDecision:'allow'},{id:'integrate',label:'Integrate',defaultDecision:'allow'},{id:'local',label:'Local',defaultDecision:'ask'},{id:'destructive',label:'Destructive',defaultDecision:'deny'}],analyze:args=>analyzeGitCommand(args.arguments),classify:args=>analyzeGitCommand(args.arguments).category});
  const policy=new DefaultPolicy();
  for(const argv of [['pull','--ff-only','--quiet'],['pull','-q','--ff-only'],['branch','-avv','--list','*master','*retire-academy-web'],['branch','-lvv','*master']]){
   const operation=analyzeGitCommand(argv);assert.equal(operation.unrecognizedFlags,undefined);assert.equal(policy.check({args:{arguments:argv},prepared:{}},access),'allow');
@@ -157,4 +157,12 @@ test('Docker and GitHub profiles parse command-specific short aliases without ch
  assert.equal(analyzeDockerCommand(['build','-qtimage','.']).category,'build');assert.equal(analyzeDockerCommand(['build','-qoout','.']).category,'push');
  const connection=new DockerConnectionProvider();assert.throws(()=>connection.validateArguments(['run','-itHtcp://other','image']),/overrides/);assert.doesNotThrow(()=>connection.validateArguments(['run','-it','image','-Htcp://payload']));
  const gh=analyzeCommand(githubCommandProfile,['pr','list','-Rowner/repo','-L5','-sopen']);assert.equal(gh.category,'read');assert.equal(gh.unrecognizedFlags,undefined);assert.deepEqual(gh.effects,['read','network']);
+});
+
+test('read-only network access does not imply a source mutation, while other effects remain exclusive',()=>{
+ for(const effects of [['read'],['read','network']])assert.equal(isReadOnly({category:'fixture',effects}),true);
+ for(const effects of [[],['network'],['read','network','write'],['read','execute'],['read','unknown'],['read','delete'],['read','publish']])assert.equal(isReadOnly({category:'fixture',effects}),false);
+ const {GitCommand}=require('../lib/node/harness/modules/git-command'),tool=new GitCommand();
+ const read=tool.access.analyze({repository:'back',arguments:['ls-remote','--heads','origin']},{});assert.equal(read.category,'remote-read');assert.equal(read.resources[0].change,'read');
+ const fetch=tool.access.analyze({repository:'back',arguments:['fetch','origin','main']},{});assert.equal(fetch.resources[0].change,'update');
 });

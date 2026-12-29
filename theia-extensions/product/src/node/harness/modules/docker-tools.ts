@@ -1,5 +1,5 @@
 import { DockerCommandInputs, RepositoryDockerCommandInputs } from './docker-command-inputs';
-import { currentEnvironment } from '../../environments/execution-environment';
+import { currentEnvironment } from '../core/execution-context';
 import { ToolContext, ToolExecutor, ToolRegistry } from '../core/contracts';
 import { commandFlagAccess, ToolAccess } from '../core/tool-access';
 import { DockerConnectionProvider } from '../connections/docker';
@@ -7,6 +7,7 @@ import { SafeToolError } from './file-tools';
 import { gitRoot, repositoryMutation } from './git-tools';
 import { sourceIdentity } from './git-snapshot';
 import { runNative } from './native-process';
+import { nativeProcessResults } from './native-process-results';
 import { analyzeDockerCommand } from './command-profiles';
 import { hasOption, parseArguments } from '../core/command-analysis';
 
@@ -38,6 +39,7 @@ const descriptions: Record<DockerMethod, string> = {
     remove: 'Remove explicitly named containers after approval; container IDs are verified and pinned before deletion. Removing images, volumes, links or pruning resources uses a separate policy, denied by default. Prefer run --rm for one-shot checks; use unique names for detached verification containers and remove only the task’s own containers.', manage: 'Other Docker operations, including plugins, mutating Compose commands, authentication and configuration; denied by default.'
 };
 export class DockerToolMethod implements ToolExecutor {
+    get results(){return this.method==='connection'?undefined:nativeProcessResults;}
     readonly definition;
     readonly access: ToolAccess;
     constructor(readonly method: DockerMethod, private readonly connection = new DockerConnectionProvider(), private readonly runner = runNative, private readonly inputs: DockerCommandInputs = new RepositoryDockerCommandInputs()) {
@@ -82,7 +84,7 @@ export class DockerToolMethod implements ToolExecutor {
             const { connection, environment, target } = await this.inspect(args, context);
             if (JSON.stringify(target) !== JSON.stringify(prepared.target)) throw new SafeToolError('Docker connection, executable, container identity or repository source changed after review. Request the action again.');
             if (this.method === 'connection') return JSON.stringify({ connection: connection.label, endpoint: connection.target, program: connection.program });
-            const result = await this.runner({ program: connection.program, arguments: [...connection.argumentsPrefix, ...target.executionArguments], cwd: target.root!, environment, environmentMode: 'explicit', timeoutMs: this.timeout, outputLimit: 12000 }, context.signal);
+            const result = await this.runner({ program: connection.program, arguments: [...connection.argumentsPrefix, ...target.executionArguments], cwd: target.root!, environment, environmentMode: 'explicit', execution:context.execution, timeoutMs: this.timeout, outputLimit: 12000 }, context.signal);
             const sourceChanged = target.fingerprint !== undefined && target.fingerprint !== await sourceIdentity(String(args.repository), context);
             return JSON.stringify({ repository: args.repository, method: this.method, arguments: target.arguments, executedArguments: target.executionArguments, containers: target.containers, connection: connection.label, endpoint: connection.target, ...result, sourceChanged });
         };

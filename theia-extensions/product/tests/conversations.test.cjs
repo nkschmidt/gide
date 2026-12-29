@@ -6,7 +6,7 @@ const {ConversationPublisher}=require('../lib/node/conversations/channels');
 const snapshot=()=>({task:{id:'task',projectPath:'/project',executionId:'execution',title:'Task',state:'idle',createdAt:1,updatedAt:2},messages:[],actions:[],interactions:[],runs:[]});
 const question=()=>({id:'question',taskId:'task',executionId:'execution',kind:'question',state:'pending',createdAt:2,question:{question:'Which environment?',options:[{id:'dev',label:'Development',description:'Use local services.'}]}});
 test('all user interaction kinds project semantic controls with stale-request guards',()=>{
- for(const kind of ['question','workflow_selection','workflow_tools','workflow_approval','action_approval','tool_proposal']){
+ for(const kind of ['question','workflow_selection','workflow_tools','workflow_approval','workflow_decision','action_approval','tool_proposal']){
  const request={...question(),kind};if(!['question','workflow_selection'].includes(kind))delete request.question;
  if(kind==='workflow_tools')request.toolAccess={reason:'Run verification',stepTitle:'Verify',tools:[{id:'shell.run',label:'Shell',description:'Exact script approval',revision:'x'}]};
  if(kind==='tool_proposal')request.tool={id:'custom',methods:[]};
@@ -118,4 +118,19 @@ test('free text questions stay in current work even without buttons; stale cache
 test('IDE pending panel retains guarded controls next to a collapsed queue and does not render queued cards',()=>{
  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),{ConversationWorkPanel}=require('../lib/browser/conversation-work'),{ConversationCard}=require('../lib/browser/conversation-entry');const s=snapshot();s.interactions=[question()];s.actions=[{id:'queued',tool:'git',args:{repository:'back'},state:'requested',createdAt:3}];const doc=presentConversation(s);
  const html=renderToStaticMarkup(React.createElement(ConversationWorkPanel,{work:doc.work,renderEntry:entry=>React.createElement(ConversationCard,{entry:{...entry,blocks:entry.blocks.map(block=>block.kind==='markdown'?{...block,kind:'text'}:block)},busy:false,onAction:()=>{},onLink:()=>{}})}));assert.match(html,/Needs your attention/);assert.match(html,/Which environment/);assert.match(html,/1 action queued/);assert.ok(html.indexOf('Development')<html.indexOf('1 action queued'));assert.doesNotMatch(html,/<details[^>]*open[^>]*class="chat-work-queue"/);assert.equal((html.match(/chat-tool-card/g)||[]).length,0);assert.equal((html.match(/<button/g)||[]).length,1);
+});
+
+test('a broken conversation does not starve other approvals; failed deliveries retry without replaying successful idle tasks',async()=>{
+ const {ConversationDeliveryError}=require('../lib/node/conversations/channels');let broken=true;const seen=[],tasks=['bad','good'].map((id,index)=>({id,projectPath:'/project',state:'idle',updatedAt:2-index,executionId:id}));
+ const source={list:async()=>tasks,snapshot:async id=>({...snapshot(),task:tasks.find(t=>t.id===id),interactions:[{...question(),taskId:id,id:'q-'+id}]}),followUps:async()=>[]};
+ const publisher=new ConversationPublisher(source),adapter={id:'fixture',publish:async(d,_signal,p)=>{seen.push([d.taskId,p.mode]);if(d.taskId==='bad'&&broken)throw Error('One unavailable conversation');}};
+ await assert.rejects(publisher.publish('/project',adapter,new AbortController().signal),error=>error instanceof ConversationDeliveryError&&error.failures.length===1&&error.failures[0].taskId==='bad');
+ assert.ok(seen.some(([id,mode])=>id==='good'&&mode==='attention'));assert.ok(seen.some(([id,mode])=>id==='good'&&mode==='recent'));assert.ok(!seen.some(([id,mode])=>id==='bad'&&mode==='recent'));
+ broken=false;seen.length=0;await publisher.publish('/project',adapter,new AbortController().signal);assert.deepEqual(seen,[['bad','attention'],['bad','recent']]);
+});
+test('channel-wide delivery backoff and cancellation stop the channel without being downgraded to conversation failures',async()=>{
+ const backoff=Error('Channel throttled'),seen=[],tasks=['one','two'].map(id=>({id,projectPath:'/project',state:'running',updatedAt:1})),source={list:async()=>tasks,snapshot:async id=>({...snapshot(),task:tasks.find(t=>t.id===id),interactions:[{...question(),taskId:id}]}),followUps:async()=>[]};
+ const publisher=new ConversationPublisher(source),adapter={id:'fixture',failureScope:error=>error===backoff?'channel':'conversation',publish:async d=>{seen.push(d.taskId);throw backoff;}};
+ await assert.rejects(publisher.publish('/project',adapter,new AbortController().signal),e=>e===backoff);assert.deepEqual(seen,['one']);
+ await assert.rejects(publisher.publish('/project',adapter,AbortSignal.abort()),e=>e.name==='AbortError');assert.deepEqual(seen,['one']);
 });

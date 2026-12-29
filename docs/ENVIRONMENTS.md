@@ -38,48 +38,45 @@ SHELL_TOOL.md. Programs used by a script must exist on that machine.
 
 ## Execution interfaces
 
-`EnvironmentResolver` validates a project/profile snapshot and materializes its
-values only inside a launch scope. `AsyncLocalStorage` carries the scope through
-async execution, never mutating the IDE's global `process.env`. All native launches
-merge the same profile overlay, including Shell, separate Node/TS handlers, Docker,
-Git CLI and GitHub CLI. Internal Git/repository/context helpers also receive the
-profile. Loader variables, executable lookup paths and pinned tool connection
-variables remain managed by the host rather than being overridable by a profile.
-Profiles have portable size and Unicode constraints; limits fail before launch.
+`ToolEnvironments` is the kernel boundary for profile metadata and scoped callbacks.
+`runToolEnvironment` applies the selected snapshot to preparation, middleware,
+policy evaluation, execution and guarded interaction responses. Direct task
+invocations and manual execution adapters use the same boundary. The executor
+snapshot stays separate from presentation metadata and retains its approval binding.
 
-`KnownSecretMasker` and `OutputProtection` are separate from environment resolution.
-The former masks supplied values and common JSON/URL/base64 representations. The
-latter uses the shared local reviewer after deterministic masking. Both are
-pluggable components; environment storage does not implement AI review.
+`EnvironmentResolver` validates the project/profile revision before entering a
+scope and materializes values through `EnvironmentRepository` and `SecretStore`.
+Preparation and execution therefore see the same selected profile. After a pause,
+the profile is validated again; an edit rejects the old approval before effects.
+Values are not copied into task records. A nested scope may reuse an active scope
+only for the same canonical project, profile ID and revision, after revalidation.
+The deterministic masked-output publication scope survives that reuse. Another project or
+profile gets a separate scope. An invocation without a selected profile clears
+any inherited tool scope. New task/model scheduling also starts outside the
+creator tool's environment.
 
-For processes receiving secrets, raw stdout/stderr are buffered rather than
-streamed to execution records. They reach observers only after output protection
-succeeds. Truncated protected output is withheld, because a cut secret could evade
-exact-value replacement. Stop/failed review withhold output; they do not retry an
-already executed command. Internal machine-protocol streams (ripgrep JSON and
-pinned Docker container IDs) stay internal, rather than being modified before
-parsing. Known values are also masked in exported structured tool results.
+`AsyncLocalStorage` isolates concurrent invocations without changing global
+`process.env`. Tool scopes end before model calls or scheduling a continuation.
+Native launches merge the profile overlay, including Shell, separate Node/TS
+handlers, Docker, Git CLI and GitHub CLI. Loader variables, executable lookup
+paths and pinned connection variables remain managed by the host. Portable size
+and Unicode checks fail before launch.
 
-The core execution observer drops unreviewed direct writes within secret scopes.
-Shell's existing local-review middleware defers the local output stage to its
-result hook, avoiding duplicate inference; Node/native tools with secret profiles
-use the shared process output stage. Normal tools are not given script-risk
-settings. Native/TS code still has host user permissions, not OS isolation. Exact
-masking and AI review cannot guarantee detection of every transformed secret or
-prevent the process itself from transmitting data.
+## Output protection
 
-## Local review latency
+`KnownSecretMasker` masks configured secret values and common JSON/URL/base64
+representations deterministically through the execution scope's masking function. It does not invoke a model. Exported structured
+results, including interaction responses, retain valid JSON while known values
+are masked in strings and keys.
 
-The installed Qwen model is preloaded in the background during IDE startup. The
-status indicator reports warming, and requests retain the model for ten minutes.
-Ollama supports [preloading and keep_alive](https://docs.ollama.com/faq).
-Thinking is disabled; script summaries have a smaller output budget. Readiness is
-a lightweight model-presence check, not another generation. Identical completed
-requests have a bounded 30-second memory-only cache; cancelled calls cannot reuse
-it. Secret values and inference requests are never cached on disk.
+Process output receiving secrets is buffered before publication to execution
+records. Truncated protected output is withheld because an incomplete secret may
+evade replacement. Internal protocol streams remain internal rather than being
+modified before parsing. Unreviewed direct observer writes are withheld in secret
+scopes. These checks do not replay processes or roll back completed effects.
 
-Observed on the development Mac: cold script review about 39 seconds; fresh warm
-reviews about 4–13 seconds; repeated cached review about 130 ms; short redaction
-about 3.5 seconds. These are measurements, not fixed latency guarantees. Startup
-preloading moves cold loading out of the first command when startup has completed.
-The 8B model has not been silently replaced with a weaker model for speed.
+Shell has local preflight review; there is no post-execution AI scan or redaction.
+Native/TS code runs with host permissions, not OS isolation. Exact masking cannot
+identify every transformed or unexpected sensitive value or stop a process from
+transmitting it. See [Shell behavior](SHELL_TOOL.md) and
+[local inference](LOCAL-INFERENCE.md) for current review settings and measurements.

@@ -21,7 +21,6 @@ import { ProjectModelSettings } from './providers/project-model-settings';
 import { ClaudeCliConnection, ClaudeCliProvider } from './providers/claude-cli';
 import { OpenAiProvider } from './harness/modules/openai-provider';
 import { LocalScriptReviewer } from './harness/modules/local-script-review';
-import { KnownSecretOutputProtection } from './harness/core/output-protection';
 import { EnvironmentRepository } from './environments/environment-repository';
 import { EnvironmentResolver } from './environments/execution-environment';
 import { EnvironmentService, EnvironmentServicePath } from '../common/environment-service';
@@ -203,7 +202,7 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(LocalScriptReviewer).toConstantValue(new LocalScriptReviewer());
     bind(EnvironmentRepository).toDynamicValue(() => new EnvironmentRepository(governedDataDirectory('runtime','environments.sqlite'))).inSingletonScope();
     bind(EnvironmentService).toService(EnvironmentRepository);
-    bind(EnvironmentResolver).toDynamicValue(ctx => new EnvironmentResolver(ctx.container.get(EnvironmentRepository), new KnownSecretOutputProtection())).inSingletonScope();
+    bind(EnvironmentResolver).toDynamicValue(ctx => new EnvironmentResolver(ctx.container.get(EnvironmentRepository))).inSingletonScope();
     bind(ConnectionHandler).toDynamicValue(ctx => new RpcConnectionHandler(EnvironmentServicePath, () => ctx.container.get(EnvironmentService))).inSingletonScope();
     bind(ToolRegistry).toConstantValue(new ToolRegistry());
     bind(ToolPolicies).toDynamicValue(ctx => new ToolPolicies(ctx.container.get(ToolRegistry))).inSingletonScope();

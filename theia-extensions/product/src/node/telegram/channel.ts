@@ -5,10 +5,10 @@ import { presentConversation } from '../../common/conversation-document';
 import { ConversationVoiceInput } from '../conversations/media';
 import { LocalResourceLocks } from '../harness/core/resource-locks';
 import { TelegramBinding,TelegramRepository } from './repository';
-import { TelegramApi,TelegramMessage,TelegramUpdate,TelegramRateLimitError } from './api';
+import { TelegramApi,TelegramMessage,TelegramUpdate,TelegramRateLimitError,TelegramMessageUnavailableError,TelegramApiError } from './api';
 import { telegramEntry } from './render';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-interface Delivery {hash:string;ids:number[];complete:boolean;at?:number;buttonsExpireAt?:number;}
+interface Delivery {hash:string;ids:number[];complete:boolean;at?:number;buttonsExpireAt?:number;decision?:string;}
 interface Topic {taskId:string;threadId:number;name:string;}
 type Button={kind:'command';command:ConversationCommand;threadId:number}|{kind:'pending';taskId:string;threadId:number;entryId?:string;details?:boolean}|{kind:'new'}|{kind:'tasks';page?:number}|{kind:'history';taskId:string;threadId:number;executionId?:string;before?:string};
 const menu={keyboard:[[{text:'Tasks'},{text:'New task'}],[{text:'Pending actions'}]],resize_keyboard:true,is_persistent:true};
@@ -17,6 +17,12 @@ const escape=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 export class TelegramConversationAdapter implements ConversationAdapter {
     readonly id='telegram';private readonly locks=new LocalResourceLocks();private lastSend=0;
     constructor(readonly binding:TelegramBinding,private readonly repository:TelegramRepository,private readonly api:TelegramApi,private readonly conversations:ConversationService,private readonly voice:ConversationVoiceInput,private readonly intervalMs=1050){}
+    failureScope(error:unknown):'channel'|'conversation'{return error instanceof TelegramRateLimitError?'channel':error instanceof TelegramApiError?error.scope:'conversation';}
+    private async edit(method:'editMessageText'|'editMessageReplyMarkup',args:Record<string,unknown>,signal:AbortSignal):Promise<boolean>{
+        try{await this.output(method,args,signal);return true;}
+        catch(error){if(error instanceof TelegramMessageUnavailableError)return false;throw error;}
+    }
+    private async clearControls(id:number,signal:AbortSignal):Promise<void>{await this.edit('editMessageReplyMarkup',{message_id:id,reply_markup:{inline_keyboard:[]}},signal);}
     private clientId(){return this.id+':'+this.binding.id;}
     private current(){const value=this.repository.get(this.binding.project);if(!value?.enabled||value.revision!==this.binding.revision)throw Error('Telegram connection changed.');}
     private output<T>(method:string,args:Record<string,unknown>,signal:AbortSignal):Promise<T>{return this.locks.run([{key:'output',mode:'write'}],signal,async()=>{signal.throwIfAborted();const wait=Math.max(0,this.intervalMs-(Date.now()-this.lastSend));if(wait)await new Promise<void>((resolve,reject)=>{const abort=()=>{clearTimeout(timer);reject(signal.reason);};const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},wait);signal.addEventListener('abort',abort,{once:true});});signal.throwIfAborted();this.current();this.lastSend=Date.now();return this.api.call<T>(method,{chat_id:this.binding.userId,...args},signal);});}
@@ -47,7 +53,7 @@ export class TelegramConversationAdapter implements ConversationAdapter {
         if(!history){
             const previous=this.repository.state<string[]>(this.binding.id,controlKey)||[];
             this.repository.put(this.binding.id,controlKey,[...new Set([...previous,...currentControls])]);
-            for(const id of previous.filter(id=>!currentControls.includes(id))){const receipt=this.repository.state<Delivery>(this.binding.id,'delivery:'+document.taskId+':'+document.executionId+':'+id);if(receipt?.ids.length)await this.output('editMessageReplyMarkup',{message_id:receipt.ids[receipt.ids.length-1],reply_markup:{inline_keyboard:[]}},signal);}
+            for(const id of previous.filter(id=>!currentControls.includes(id))){const receipt=this.repository.state<Delivery>(this.binding.id,'delivery:'+document.taskId+':'+document.executionId+':'+id);if(receipt?.ids.length)await this.clearControls(receipt.ids[receipt.ids.length-1],signal);}
         }
 
         for(const entry of entries){signal.throwIfAborted();if(!history&&entry.kind==='message'&&entry.role==='user'&&entry.origin?.clientId===this.clientId()&&entry.origin.medium==='text')continue;const key=(history?'history-delivery:'+history.requestId+':':'delivery:')+document.taskId+':'+document.executionId+':'+entry.id,text=telegramEntry(entry),digest=hash({text,actions:entry.actions,...(entry.id==='task-controls'?{anchor:controlsAnchor}:{})}),saved=this.repository.state<Delivery>(this.binding.id,key);
@@ -57,9 +63,12 @@ export class TelegramConversationAdapter implements ConversationAdapter {
             if(!ids.length&&!history&&entry.replaces)ids=this.repository.state<Delivery>(this.binding.id,'delivery:'+document.taskId+':'+document.executionId+':'+entry.replaces)?.ids||[];
             const resume=saved?.hash===digest&&!saved.complete;
             const relocate=entry.id==='task-controls'&&saved?.hash!==digest&&entry.actions.some(action=>action.operation.kind!=='cancel');
-            if(!resume&&ids.length&&(relocate||ids.length!==text.length))await this.output('editMessageReplyMarkup',{message_id:ids[ids.length-1],reply_markup:{inline_keyboard:[]}},signal);
-            if(!resume&&!relocate&&ids.length===text.length){for(let i=0;i<text.length;i++)await this.output('editMessageText',{message_id:ids[i],text:text[i],parse_mode:'HTML',reply_markup:i===text.length-1?keyboard:{inline_keyboard:[]}},signal);}
-            else {if(!resume)ids=[];for(let i=ids.length;i<text.length;i++){ids.push(await this.send(text[i],signal,topic.threadId,i===text.length-1?keyboard:undefined));this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false,...(history?{at:Date.now()}:{})});}}
+            let replace=relocate||ids.length!==text.length;
+            if(!resume&&!replace&&ids.length)for(let i=0;i<text.length;i++){
+                if(!await this.edit('editMessageText',{message_id:ids[i],text:text[i],parse_mode:'HTML',reply_markup:i===text.length-1?keyboard:{inline_keyboard:[]}},signal)){replace=true;break;}
+            }
+            if(!resume&&replace&&ids.length){await this.clearControls(ids[ids.length-1],signal);ids=[];this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false});}
+            if(resume||replace||!ids.length)for(let i=ids.length;i<text.length;i++){ids.push(await this.send(text[i],signal,topic.threadId,i===text.length-1?keyboard:undefined));this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false,...(history?{at:Date.now()}:{})});}
             this.repository.put(this.binding.id,key,{hash:digest,ids,complete:true,...(history?{at:Date.now()}:{}),...(entry.actions.length?{buttonsExpireAt:Date.now()+86400000}:{})});
         }
         if(!history){
@@ -90,7 +99,10 @@ export class TelegramConversationAdapter implements ConversationAdapter {
             ...(document.work.queue.length?[{kind:'text' as const,text:`${document.work.queue.length} ${document.work.queue.length===1?'action':'actions'} queued.`}]:[])
         ],actions:selected?.actions||[]};
         const text=telegramEntry(entry).join('\n\n'),digest=hash({execution:document.executionId,text,actions:entry.actions,selection:selected?.id});
-        if(!reopen&&saved?.hash===digest&&saved.complete&&(saved.buttonsExpireAt||0)>Date.now())return;
+        const decision=selected?hash({execution:document.executionId,id:selected.id,actions:selected.actions}):undefined;
+        // A new decision must be visible after the latest transcript, not edit an old queue notice in place.
+        const relocate=!!decision&&saved?.decision!==decision;
+        if(!reopen&&!relocate&&saved?.hash===digest&&saved.complete&&(saved.buttonsExpireAt||0)>Date.now())return;
         const keyboard=await this.keyboard(document,entry.actions,threadId,signal);
         if(selected){
             keyboard.inline_keyboard.unshift([{text:'View details',callback_data:this.button({kind:'pending',taskId:document.taskId,threadId,entryId:selected.id,details:true})}]);
@@ -98,13 +110,13 @@ export class TelegramConversationAdapter implements ConversationAdapter {
         }
         keyboard.inline_keyboard.push([{text:'Pending actions',callback_data:this.button({kind:'pending',taskId:document.taskId,threadId})}]);
         let ids=saved?.ids||[];
-        if(reopen&&ids.length){
-            await this.output('editMessageReplyMarkup',{message_id:ids[ids.length-1],reply_markup:{inline_keyboard:[]}},signal);
-            ids=[];this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false});
+        if((reopen||relocate)&&ids.length){
+            await this.clearControls(ids[ids.length-1],signal);
+            ids=[];this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false,decision});
         }
-        if(ids.length)await this.output('editMessageText',{message_id:ids[0],text,parse_mode:'HTML',reply_markup:keyboard},signal);
-        else ids=[await this.send(text,signal,threadId,keyboard)];
-        this.repository.put(this.binding.id,key,{hash:digest,ids,complete:true,buttonsExpireAt:Date.now()+86400000});
+        if(ids.length&&!await this.edit('editMessageText',{message_id:ids[0],text,parse_mode:'HTML',reply_markup:keyboard},signal)){ids=[];this.repository.put(this.binding.id,key,{hash:digest,ids,complete:false,decision});}
+        if(!ids.length)ids=[await this.send(text,signal,threadId,keyboard)];
+        this.repository.put(this.binding.id,key,{hash:digest,ids,complete:true,buttonsExpireAt:Date.now()+86400000,decision});
         this.repository.put(this.binding.id,selectionKey,selected?.id||'');
     }
     private async showPending(taskId:string,threadId:number,receivedThread:number|undefined,signal:AbortSignal,entryId?:string,details=false):Promise<void>{

@@ -1,6 +1,6 @@
 import { ToolContext } from './core/contracts';
 import { EnvironmentSnapshot } from '../../common/environment-service';
-import { EnvironmentResolver, currentEnvironment } from '../environments/execution-environment';
+import { ToolEnvironments, runToolEnvironment } from './core/tool-environments';
 import { ToolJob, ToolPlan } from '../../common/project-tool-service';
 import { ExecutorRegistry } from './core/execution';
 import { ExecutionHandle, ToolExecutions } from './core/tool-executions';
@@ -13,17 +13,17 @@ export class ToolExecutionService {
     readonly lifecycle: ToolExecutions;
     private stopping = false;
     private readonly resources = new Map<string, { project: string; resource: string }>();
-    constructor(readonly repository: ProjectToolRepository, readonly executors: ExecutorRegistry, readonly store: ExecutionStore, private readonly environments?: EnvironmentResolver, private readonly contexts: (context: ToolContext) => ToolContext = context => context) { this.lifecycle = new ToolExecutions(store); }
+    constructor(readonly repository: ProjectToolRepository, readonly executors: ExecutorRegistry, readonly store: ExecutionStore, private readonly environments?: ToolEnvironments, private readonly contexts: (context: ToolContext) => ToolContext = context => context) { this.lifecycle = new ToolExecutions(store); }
     onStart(): void { this.store.open(); }
     async onStop(): Promise<void> { this.stopping = true; await this.lifecycle.stop(); }
     async plan(project: string, id: string, method?: string, inputs: Record<string, unknown> = {}, environment?: EnvironmentSnapshot, context?: ToolContext): Promise<ToolPlan> {
         project = await this.repository.project(project);
-        if (environment && this.environments && (await this.environments.repository.snapshot(project,environment.id)).revision !== environment.revision) throw new SafeToolError('Environment changed. Prepare the launch again.');
+        if (environment && this.environments && (await this.environments.snapshot(project,environment.id)).revision !== environment.revision) throw new SafeToolError('Environment changed. Prepare the launch again.');
         const saved = await this.repository.executable(project, id, method);
         const adapter = this.executors.get(saved.tool.implementation.executor); const inputSchema = adapter.inputSchemaFor?.(saved.tool) || adapter.inputSchema;
         if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) || (!inputSchema && Object.keys(inputs).length)) throw new SafeToolError('Invalid runtime inputs for this tool.');
-        const effective = this.contexts({ ...context, projectPath: project, signal: context?.signal || AbortSignal.timeout(30000) });
-        const target = await adapter.prepare(saved.tool, effective, inputs);
+        const effective = this.contexts({ ...context, environment, projectPath: project, signal: context?.signal || AbortSignal.timeout(30000) });
+        const target = await runToolEnvironment(this.environments, project, environment, effective.signal, () => adapter.prepare(saved.tool, effective, inputs));
         return { ...saved, project, ...(context?.taskId ? { scope: { taskId: context.taskId, ...(context.taskExecutionId ? { taskExecutionId: context.taskExecutionId } : {}) } } : {}), ...(environment ? { environment } : {}), ...(Object.keys(inputs).length ? { inputs: { ...inputs } } : {}), ...target };
     }
     async start(plan: ToolPlan): Promise<ToolJob> { return (await this.launch(plan)).job; }
@@ -36,7 +36,7 @@ export class ToolExecutionService {
         return projectMutations.run(`tool-launch:${resource}`, async () => {
             signal.throwIfAborted();
             if (plan.scope && taskId !== plan.scope.taskId) throw new SafeToolError('Tool plan belongs to another task.');
-            const scope = this.contexts({ projectPath: plan.project, signal, ...plan.scope, workspaceMode: plan.scope ? 'task' : 'project' });
+            const scope = this.contexts({ projectPath: plan.project, environment: plan.environment, signal, ...plan.scope, workspaceMode: plan.scope ? 'task' : 'project' });
             const current = await this.plan(plan.project, plan.tool.id, plan.method, plan.inputs, plan.environment, plan.scope ? scope : undefined); signal.throwIfAborted();
             if (this.stopping) throw new SafeToolError('The application is stopping. Nothing was run.');
             if (JSON.stringify(current) !== JSON.stringify(plan)) throw new SafeToolError('Tool, source, executable, environment or repository changed after review. Review the new run request.');
@@ -55,7 +55,7 @@ export class ToolExecutionService {
                     }); handle.update(result);
                 } catch (error) { handle.update({ state: handle.signal.aborted ? 'cancelled' : 'failed', error: error instanceof SafeToolError ? error.message : 'Executor could not complete the run.' }); }
             };
-            const operation = (handle: ExecutionHandle) => plan.environment && this.environments && currentEnvironment()?.snapshot.revision !== plan.environment.revision ? this.environments.run(plan.project, plan.environment, handle.signal, () => perform(handle)) : perform(handle);
+            const operation = (handle: ExecutionHandle) => runToolEnvironment(this.environments, plan.project, plan.environment, handle.signal, () => perform(handle));
             const work = parent ? operation(parent) : this.lifecycle.run({ project: plan.project, taskId, toolName: plan.functionName, method: plan.method }, signal, operation);
             const done = work.catch(error => { if (!id) throw error; }).then(() => this.lifecycle.get(plan.project, id!)!).finally(() => this.resources.delete(key));
             await Promise.race([ready, done]);

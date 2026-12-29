@@ -37,7 +37,7 @@ export function parseArguments(argv: readonly string[], syntax: ArgumentSyntax =
     return result;
 }
 export function hasOption(parsed: ParsedArguments, ...names: string[]): boolean { return parsed.options.some(option => names.includes(option.name)); }
-export function isReadOnly(operation: OperationAnalysis): boolean { return operation.effects.length > 0 && operation.effects.every(effect => effect === 'read'); }
+export function isReadOnly(operation: OperationAnalysis): boolean { return operation.effects.length > 0 && operation.effects.includes('read') && operation.effects.every(effect => effect === 'read' || effect === 'network'); }
 export interface CommandRule extends ArgumentSyntax { when?: (parsed: ParsedArguments) => boolean; command: readonly string[]; category: string; effects: readonly ToolEffect[]; unknownOptions?: 'accept' | 'conservative' | 'policy'; }
 export interface CommandProfile { id: string; rules: readonly CommandRule[]; fallback: OperationAnalysis; }
 export interface CommandAnalysis extends OperationAnalysis { profile: string; command: readonly string[]; parsed: ParsedArguments; }

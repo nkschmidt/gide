@@ -193,3 +193,23 @@ test('Git grep clusters run as reads while attached handler and file arguments r
  await fs.writeFile(path.join(f.base,'patterns.txt'),'original\n');await fs.symlink(f.base,path.join(f.repo,'outside'),'dir');
  await assert.rejects(()=>f.tool.prepare({repository:'back',arguments:['grep','-foutside/patterns.txt']},f.context),/link outside/);
 });
+
+test('remote reads, fetches and integration have distinct policy categories with destructive and flag controls intact',()=>{
+ const {analyzeGitCommand}=require('../lib/node/harness/modules/command-profiles'),{DefaultPolicy}=require('../lib/node/harness/core/tool-access');
+ const tool=new GitCommand(),policy=new DefaultPolicy();
+ for(const [argv,category,decision] of [
+  [['ls-remote','--heads','origin','master'],'remote-read','allow'],
+  [['fetch','-q','origin','master'],'fetch','allow'],
+  [['fetch','--depth','1','https://example.invalid/repo.git','master'],'fetch','allow'],
+  [['fetch','--depth','1','origin','main:refs/heads/main'],'destructive','approve'],
+  [['pull','-q','--ff-only'],'integrate','approve'],
+  [['pull','--rebase','origin','master'],'integrate','approve'],
+  [['fetch','--force','origin'],'destructive','approve'],
+  [['fetch','--prune','origin'],'destructive','approve'],
+  [['fetch','origin','+main:refs/heads/main'],'destructive','approve'],
+  [['fetch','origin','main:refs/heads/main'],'destructive','approve'],
+  [['push','origin','HEAD'],'publish','approve'],
+  [['fetch','--future-option','origin'],'fetch','approve']
+ ]){assert.equal(analyzeGitCommand(argv).category,category);assert.equal(policy.check({args:{repository:'back',arguments:argv},prepared:{}},tool.access),decision,argv.join(' '));}
+ assert.ok(!tool.access.categories.some(category=>category.id==='network'));
+});

@@ -47,7 +47,7 @@ test('preflight sends bounded environment names and sensitivity metadata, never 
 });
 
 test('raw preflight output requires a declared assessor and policy; bounded environment metadata cannot create an approval reason by itself',async()=>{
- const registry=new ToolMiddlewareRegistry();assert.throws(()=>registry.register({id:'invalid',version:'1.0.0',preflightOutput:true,validate:()=>{}}),/requires an assessment/);
+ const registry=new ToolMiddlewareRegistry();assert.throws(()=>registry.register({id:'invalid',version:'1.0.0',policy:()=>({decision:'allow',reasons:[]}),validate:()=>{}}),/requires an assessment/);
  const f=fixture(),item=tool(async()=> 'okay');const plan=await f.pipeline.prepare(item,{payload:'echo hi'},{...context(),environment:{id:'env',revision:'one',name:'Test',variables:Array.from({length:20},(_,n)=>'VAR_'+n),hasSecrets:false}});assert.ok(!('uncertain' in plan.assessments[0].data));assert.equal(f.pipeline.policy(item,policy(),plan.assessments).decision,'allow');
 });
 

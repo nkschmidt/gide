@@ -180,3 +180,44 @@ test('pending detail callbacks respect topic and user authorization and show ful
  await f.adapter.receive({update_id:191,callback_query:{id:'wrong-topic',from:{id:42},data:details.callback_data,message:f.message(191,'',999).message}},signal());assert.equal(f.dispatches.length,0);assert.ok(f.apiCalls.at(-1).args.text.includes('another task topic'));
  const before=f.apiCalls.length;await f.adapter.receive({update_id:192,callback_query:{id:'details',from:{id:42},data:details.callback_data,message:f.message(192,'',topic.threadId).message}},signal());const text=f.apiCalls.slice(before).filter(c=>c.method==='sendMessage').map(c=>c.args.text).join('');assert.equal([...text.matchAll(/<blockquote expandable>([\s\S]*?)<\/blockquote>/g)].map(match=>match[1]).join(''),script);assert.match(text,/<blockquote expandable>/);assert.ok(!text.includes('Execution review'));assert.equal(f.dispatches.length,0);
 });
+
+test('a new pending guard moves below a previous queue and transcript, retrying failed delivery without losing buttons',async t=>{
+ const {presentConversation}=require('../lib/common/conversation-document'),{TelegramRateLimitError}=require('../lib/node/telegram/api'),f=await fixture(t),s=workSnapshot(f);
+ const original=structuredClone(s);s.interactions=[];s.actions[0].state='preparing';
+ await f.adapter.publish(presentConversation(s),signal());const before=f.repo.state(f.binding.id,'work:one');
+ await f.adapter.publish(f.doc(),signal());const start=f.apiCalls.length;
+ const api=f.api.call;let fail=true;f.api.call=async(method,args,...rest)=>{if(method==='sendMessage'&&args.text.includes('Needs your attention')&&fail){fail=false;throw new TelegramRateLimitError(Date.now()+1);}return api(method,args,...rest);};
+ await assert.rejects(f.adapter.publish(presentConversation(original),signal()),TelegramRateLimitError);
+ assert.equal(f.repo.state(f.binding.id,'work:one').complete,false);
+ await f.adapter.publish(presentConversation(original),signal());const after=f.repo.state(f.binding.id,'work:one');assert.notEqual(after.ids[0],before.ids[0]);
+ const calls=f.apiCalls.slice(start),sent=calls.filter(c=>c.method==='sendMessage'&&c.args.text.includes('Needs your attention'));assert.equal(sent.length,1);assert.ok(sent[0].args.reply_markup.inline_keyboard.flat().some(b=>b.text==='Approve and run'));
+ assert.ok(calls.some(c=>c.method==='editMessageReplyMarkup'&&c.args.message_id===before.ids[0]&&c.args.reply_markup.inline_keyboard.length===0));
+ const count=f.apiCalls.length;await f.adapter.publish(presentConversation(original),signal());assert.equal(f.apiCalls.length,count);
+ const topic=f.repo.state(f.binding.id,'topic:one'),button=sent[0].args.reply_markup.inline_keyboard.flat().find(b=>b.text==='Approve and run');
+ await f.adapter.receive({update_id:300,callback_query:{id:'approve',from:{id:42},data:button.callback_data,message:f.message(300,'',topic.threadId).message}},signal());assert.equal(f.dispatches.length,1);assert.equal(f.dispatches[0].command.operation.guard,original.interactions[0]&&require('../lib/common/conversation-service').interactionGuard(original.interactions[0]));
+});
+
+test('missing or uneditable old Telegram messages cannot block new approval buttons or restored current work',async t=>{
+ const {presentConversation}=require('../lib/common/conversation-document'),{TelegramMessageUnavailableError}=require('../lib/node/telegram/api'),f=await fixture(t),s=workSnapshot(f);
+ const queued=structuredClone(s);queued.interactions=[];queued.actions[0].state='preparing';await f.adapter.publish(presentConversation(queued),signal());
+ const old=f.repo.state(f.binding.id,'work:one'),call=f.api.call;f.api.call=async(method,args,...rest)=>{if(method.startsWith('editMessage')&&args.message_id===old.ids[0])throw new TelegramMessageUnavailableError();return call(method,args,...rest);};
+ await f.adapter.publish(presentConversation(s),signal());const current=f.repo.state(f.binding.id,'work:one');assert.notEqual(current.ids[0],old.ids[0]);
+ let sent=f.apiCalls.filter(c=>c.method==='sendMessage'&&c.args.text.includes('Needs your attention')).at(-1);assert.ok(sent.args.reply_markup.inline_keyboard.flat().some(b=>b.text==='Approve and run'));
+ f.api.call=async(method,args,...rest)=>{if(method.startsWith('editMessage')&&args.message_id===current.ids[0])throw new TelegramMessageUnavailableError();return call(method,args,...rest);};
+ await f.adapter.publish(presentConversation(s),signal(),{mode:'pending'});assert.notEqual(f.repo.state(f.binding.id,'work:one').ids[0],current.ids[0]);assert.equal(f.dispatches.length,0);
+});
+test('missing transcript receipts are replaced and errors distinguish uneditable messages from rate limits and authorization failures',async t=>{
+ const {TelegramMessageUnavailableError,TelegramRateLimitError}=require('../lib/node/telegram/api'),f=await fixture(t);await f.adapter.publish(f.doc(),signal());
+ const receipt=f.repo.state(f.binding.id,'delivery:one:e1:message'),call=f.api.call;f.api.call=async(method,args,...rest)=>{if(method.startsWith('editMessage')&&args.message_id===receipt.ids[0])throw new TelegramMessageUnavailableError();return call(method,args,...rest);};
+ const doc=f.doc();doc.entries[0].blocks=[{kind:'text',text:'Updated message'}];await f.adapter.publish(doc,signal());assert.notEqual(f.repo.state(f.binding.id,'delivery:one:e1:message').ids[0],receipt.ids[0]);
+ for(const description of ['Bad Request: message to edit not found',"Bad Request: message can't be edited"]){const api=new TelegramHttpApi(token,async()=>new Response(JSON.stringify({ok:false,error_code:400,description}),{status:400}));await assert.rejects(api.call('editMessageText',{},signal()),TelegramMessageUnavailableError);}
+ const denied=new TelegramHttpApi(token,async()=>new Response(JSON.stringify({ok:false,error_code:403}),{status:403}));await assert.rejects(denied.call('editMessageText',{},signal()),e=>!(e instanceof TelegramMessageUnavailableError)&&/Open your bot/.test(e.message));assert.equal(f.adapter.failureScope(new TelegramRateLimitError(Date.now()+1000)),'channel');
+});
+
+test('Telegram classifies authentication and transport failures as channel-wide but message formatting as conversation-local',async t=>{
+ const {TelegramApiError}=require('../lib/node/telegram/api'),f=await fixture(t);
+ for(const [code,description,scope] of [[401,'Unauthorized','channel'],[403,'Forbidden','channel'],[409,'Conflict','channel'],[400,'Bad Request: cannot parse entities','conversation']]){
+  const api=new TelegramHttpApi(token,async()=>new Response(JSON.stringify({ok:false,error_code:code,description}),{status:code}));await assert.rejects(api.call('sendMessage',{},signal()),error=>error instanceof TelegramApiError&&error.scope===scope&&f.adapter.failureScope(error)===scope&&!error.message.includes(token));
+ }
+ const api=new TelegramHttpApi(token,async()=>{throw Error('Network failed at /bot'+token);});await assert.rejects(api.call('sendMessage',{},signal()),error=>error instanceof TelegramApiError&&error.scope==='channel'&&!error.message.includes(token));
+});
